@@ -194,6 +194,35 @@ def _dump_args(settings) -> list[str]:
     return args
 
 
+#: Required free space, as a multiple of the newest bundle's size. A dump of a
+#: growing catalogue is a little bigger each night; 1.5x leaves room for that
+#: plus the next night's prune lag without filling the disk mid-dump.
+HEADROOM_FACTOR = 1.5
+
+
+def _check_headroom(settings, status: dict) -> None:
+    """Refuse a run the disk cannot hold, judged by the newest bundle's size.
+
+    The diskguard floor only proves the disk is not ALREADY critical. Backups
+    became scheduled by default (review-3 L1), so an unattended dump must also
+    not be the write that crosses the floor: a pg_dump that dies at ENOSPC
+    leaves Postgres itself short of WAL space. First run (no bundle yet) has
+    no estimate and relies on the floor alone."""
+    free = status.get("free")
+    if free is None:
+        return
+    bundles = list_bundles(settings)
+    if not bundles:
+        return
+    need = int(bundles[0]["bytes"] * HEADROOM_FACTOR)
+    if free < need:
+        raise BackupError(
+            f"not enough free space for a backup: {free} bytes free, the last "
+            f"bundle was {bundles[0]['bytes']} bytes and a run needs {need} "
+            f"({HEADROOM_FACTOR}x). Free space or lower FILEARR_BACKUP_KEEP."
+        )
+
+
 async def run_backup(session: AsyncSession, settings, *, now=None) -> dict:
     """Produce one bundle; return its manifest dict.
 
@@ -210,7 +239,8 @@ async def run_backup(session: AsyncSession, settings, *, now=None) -> dict:
     # than filling the last of the disk with a dump. A backup is exactly the
     # kind of large unattended write that turns "low disk" into "Postgres
     # cannot write its WAL".
-    diskguard.guard_write(directory, settings)
+    status = diskguard.guard_write(directory, settings)
+    _check_headroom(settings, status)
 
     name = bundle_name(now)
     work = os.path.join(directory, name + ".partial")

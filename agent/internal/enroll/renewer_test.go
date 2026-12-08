@@ -10,11 +10,13 @@ import (
 	"errors"
 	"math/big"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/smallstep/certificates/api"
+	"go.step.sm/crypto/jose"
 )
 
 // errFakeTransient is returned by fakeRC for its leading failFor calls.
@@ -164,6 +166,121 @@ func TestRunRetriesThenRecovers(t *testing.T) {
 	}
 }
 
+// TestRenewOnceExpiredUsesToken: an expired leaf cannot complete an mTLS
+// handshake, so renewOnce must switch to the renew-after-expiry token, signed
+// by the current key with the claims step-ca checks.
+func TestRenewOnceExpiredUsesToken(t *testing.T) {
+	dir := t.TempDir()
+	store := NewCertStore(dir)
+	now := time.Now()
+	key, leaf1 := selfSignedValidity(t, "agent-1", now.Add(-3*time.Hour), now.Add(-time.Hour))
+	_, root := selfSigned(t, "root")
+	if err := store.SaveIdentity(Identity{Key: key, Leaf: leaf1, Roots: []*x509.Certificate{root}, State: State{AgentID: "a"}}); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	_, leaf2 := selfSigned(t, "v2")
+	fake := &fakeRC{
+		resp:  &api.SignResponse{ServerPEM: api.NewCertificate(leaf2), CertChainPEM: []api.Certificate{api.NewCertificate(leaf2)}},
+		roots: &api.RootsResponse{Certificates: []api.Certificate{api.NewCertificate(root)}},
+	}
+	r := &Renewer{
+		Store:         store,
+		CAURL:         "https://ca.example:9000/",
+		clientFactory: func(_, _ string) (RenewClient, error) { return fake, nil },
+	}
+	if err := r.renewOnce(context.Background()); err != nil {
+		t.Fatalf("renewOnce: %v", err)
+	}
+	if atomic.LoadInt32(&fake.calls) != 0 {
+		t.Fatal("an expired leaf must not attempt the mTLS renew")
+	}
+	if len(fake.tokens) != 1 {
+		t.Fatalf("want 1 token renew, got %d", len(fake.tokens))
+	}
+	jwt, err := jose.ParseSigned(fake.tokens[0])
+	if err != nil {
+		t.Fatalf("parse token: %v", err)
+	}
+	var claims jose.Claims
+	if err := jwt.Claims(leaf1.PublicKey, &claims); err != nil {
+		t.Fatalf("token not signed by the current key: %v", err)
+	}
+	if claims.Subject != "agent-1" || claims.Issuer != "step-ca-client/1.0" {
+		t.Fatalf("bad sub/iss: %q %q", claims.Subject, claims.Issuer)
+	}
+	if len(claims.Audience) != 1 || claims.Audience[0] != "https://ca.example:9000/1.0/renew" {
+		t.Fatalf("bad aud: %v", claims.Audience)
+	}
+	if claims.ID == "" {
+		t.Fatal("token needs a jti (step-ca rejects replays by it)")
+	}
+	loaded, _ := store.Load()
+	if !loaded.Leaf.Equal(leaf2) {
+		t.Fatal("renewed leaf was not persisted")
+	}
+}
+
+// TestRenewTokenAcceptedByRealCA: a real step-ca accepts the renew token the
+// agent builds (x5cInsecure chain, signature, sub/iss/aud/jti) and issues a new
+// leaf. The renewer's clock is moved past NotAfter so it takes the expired
+// branch; step-ca's own allowRenewalAfterExpiry check is upstream-tested, and
+// cannot be exercised with a really-expired cert here: step-ca verifies the
+// x5c chain at NotAfter-1m, which falls before NotBefore for a seconds-scale
+// cert, and a minute-scale one would make the test wait minutes.
+// Before this path existed an expired agent was locked out for good.
+func TestRenewTokenAcceptedByRealCA(t *testing.T) {
+	// 2 h leaves: minica's test intermediate only lives 24 h, and step-ca
+	// verifies the x5c chain at the leaf's NotAfter-1m.
+	ca := newTestCA(t, caParams{minTLS: "5m", defTLS: "2h", maxTLS: "72h", allowRenewalAfterExpiry: true})
+	mc := newMockCentral(t, ca)
+	tok := "fae_" + randToken()
+	mc.addToken(tok)
+
+	store := NewCertStore(t.TempDir())
+	e := &Enroller{Central: NewCentralClient(mc.URL()), Store: store, Token: tok, Hostname: "expired", Platform: "linux"}
+	if _, err := e.Enroll(context.Background()); err != nil {
+		t.Fatalf("enroll: %v", err)
+	}
+	before, _ := store.Load()
+
+	var tokens atomic.Int32
+	r := &Renewer{
+		Store: store, CAURL: ca.URL, RootSHA256: ca.RootSHA256,
+		now: func() time.Time { return before.Leaf.NotAfter.Add(time.Hour) },
+	}
+	r.clientFactory = func(caURL, sha string) (RenewClient, error) {
+		r2 := &Renewer{Store: store, CAURL: caURL, RootSHA256: sha}
+		c, err := r2.caClient()
+		if err != nil {
+			return nil, err
+		}
+		return &countingRC{RenewClient: c, tokens: &tokens}, nil
+	}
+	if err := r.renewOnce(context.Background()); err != nil {
+		t.Fatalf("token renew: %v", err)
+	}
+	if tokens.Load() != 1 {
+		t.Fatalf("expected the token path, got %d token renews", tokens.Load())
+	}
+	after, _ := store.Load()
+	if CertFingerprint(after.Leaf) == CertFingerprint(before.Leaf) {
+		t.Fatal("no new leaf was issued")
+	}
+	if after.Leaf.Subject.CommonName != before.Leaf.Subject.CommonName {
+		t.Fatalf("identity changed: %q -> %q", before.Leaf.Subject.CommonName, after.Leaf.Subject.CommonName)
+	}
+}
+
+type countingRC struct {
+	RenewClient
+	tokens *atomic.Int32
+}
+
+func (c *countingRC) RenewWithTokenAndContext(ctx context.Context, token string) (*api.SignResponse, error) {
+	c.tokens.Add(1)
+	return c.RenewClient.RenewWithTokenAndContext(ctx, token)
+}
+
 // --- real-CA renewal soak --------------------------------------------------
 
 // TestRenewalSoak enrolls against a seconds-scale CA and asserts the renewal
@@ -232,6 +349,8 @@ type fakeRC struct {
 	roots   *api.RootsResponse
 	failFor int32
 	calls   int32
+	mu      sync.Mutex
+	tokens  []string
 }
 
 func (f *fakeRC) RenewWithContext(_ context.Context, _ http.RoundTripper) (*api.SignResponse, error) {
@@ -239,6 +358,13 @@ func (f *fakeRC) RenewWithContext(_ context.Context, _ http.RoundTripper) (*api.
 	if n <= f.failFor {
 		return nil, errFakeTransient
 	}
+	return f.resp, nil
+}
+
+func (f *fakeRC) RenewWithTokenAndContext(_ context.Context, token string) (*api.SignResponse, error) {
+	f.mu.Lock()
+	f.tokens = append(f.tokens, token)
+	f.mu.Unlock()
 	return f.resp, nil
 }
 

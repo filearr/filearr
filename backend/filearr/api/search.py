@@ -741,7 +741,11 @@ async def search(
             result = await index.search(q, facets=None, **search_kwargs)
 
     total = result.estimated_total_hits or 0
-    next_cursor = _encode_cursor(offset + limit) if offset + limit < total else None
+    # Meili serves no hits past pagination.maxTotalHits (review-3 A7): stop the
+    # cursor there and say so, instead of handing out a cursor to an empty page.
+    reachable = min(total, s.meili_max_total_hits)
+    next_cursor = _encode_cursor(offset + limit) if offset + limit < reachable else None
+    truncated = total > s.meili_max_total_hits and offset + limit >= s.meili_max_total_hits
     # ``facet_stats`` (P3-T4): the SDK exposes per-numeric-facet min/max; pass it
     # through verbatim so the frontend range sliders derive bounds from real data.
     # A fake/older client that omits the attribute degrades to an empty dict.
@@ -788,6 +792,7 @@ async def search(
         facets=result.facet_distribution or {},
         facet_stats=facet_stats,
         next_cursor=next_cursor,
+        truncated=truncated,
     )
 
 

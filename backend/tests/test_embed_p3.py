@@ -566,6 +566,73 @@ async def test_embed_missing_caps_and_skips_current(db, monkeypatch):
     assert current not in recorded  # already-current item never re-embedded
 
 
+@pytest.mark.asyncio
+async def test_embed_item_skips_an_already_current_item(db, monkeypatch):
+    """The scheduled backfill can re-select an item whose queued embed has not
+    run yet; the duplicate must not pay a second inference."""
+    import filearr.tasks.embed as embed_task
+
+    s = get_settings()
+    monkeypatch.setattr(s, "semantic_enabled", True)
+    monkeypatch.setattr(s, "embed_model", "m")
+    monkeypatch.setattr(s, "embed_dim", DIM)
+    monkeypatch.setattr(embed_task, "SessionLocal", db)
+
+    def _boom(*a, **k):
+        raise AssertionError("embed_texts must not run for a current item")
+
+    monkeypatch.setattr(embed_task, "embed_texts", _boom)
+    fp = embedder_fingerprint(s.embedder_config)
+    lib = await _mk_lib(db)
+    iid = await _mk_item(db, lib, "cur.pdf", meta={EMBEDDING_KEY: VEC, FINGERPRINT_KEY: fp})
+    assert await embed_task.embed_item(iid) is False
+
+
+@pytest.mark.asyncio
+async def test_embed_missing_waits_while_a_full_batch_is_queued(db, monkeypatch):
+    """Scheduled every 10 min: a run must not stack a second batch on top of
+    one the embed worker has not drained yet."""
+    import filearr.tasks.embed as embed_task
+
+    s = get_settings()
+    monkeypatch.setattr(s, "semantic_enabled", True)
+    monkeypatch.setattr(s, "embed_model", "m")
+    monkeypatch.setattr(s, "embed_dim", DIM)
+    monkeypatch.setattr(s, "embed_backfill_batch", 2)
+    monkeypatch.setattr(embed_task, "SessionLocal", db)
+    recorded: list = []
+
+    class _Deferrer:
+        async def defer_async(self, **kw):
+            recorded.append(kw["item_id"])
+
+    monkeypatch.setattr(embed_task.proc_app, "configure_task", lambda *a, **k: _Deferrer())
+    lib = await _mk_lib(db)
+    for i in range(3):
+        await _mk_item(db, lib, f"q{i}.pdf")
+
+    async def _two(_session):
+        return 2
+
+    monkeypatch.setattr(embed_task, "_outstanding_embed_jobs", _two)
+    assert await embed_task.embed_missing() == 0
+    assert recorded == []
+
+    async def _one(_session):
+        return 1
+
+    monkeypatch.setattr(embed_task, "_outstanding_embed_jobs", _one)
+    assert await embed_task.embed_missing() == 2
+
+
+def test_embed_backfill_is_scheduled():
+    from filearr.maintenance import MAINT_TASKS, TICK_SCHEDULED
+
+    spec = MAINT_TASKS["embed_missing"]
+    assert spec.default_cron == "*/10 * * * *"
+    assert spec.editable and spec in TICK_SCHEDULED
+
+
 # ------------------------------------------------------------- semantic stats
 @pytest.mark.asyncio
 async def test_semantic_snapshot_counts(db, monkeypatch):

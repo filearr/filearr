@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import logging
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, text
 
 from filearr.config import get_settings
 from filearr.db import SessionLocal
@@ -62,8 +62,14 @@ async def embed_item(item_id: str) -> bool:
         ).scalar_one_or_none()
         if item is None or item.status != ItemStatus.active:
             return False
-        text = embed_text_for_item(embed_source_from_item(item))
-        vec = embed_texts([text], cfg)[0]
+        meta = item.metadata_ or {}
+        if meta.get(FINGERPRINT_KEY) == fp and meta.get(EMBEDDING_KEY) is not None:
+            # Already current: a duplicate job (the scheduled backfill can
+            # re-select an item whose queued embed has not run yet) costs one
+            # row read, never a second ONNX inference.
+            return False
+        doc_text = embed_text_for_item(embed_source_from_item(item))
+        vec = embed_texts([doc_text], cfg)[0]
         item.metadata_ = {**item.metadata_, EMBEDDING_KEY: vec, FINGERPRINT_KEY: fp}
         await session.commit()
 
@@ -71,6 +77,27 @@ async def embed_item(item_id: str) -> bool:
 
     await sync_items.defer_async(item_ids=[item_id])
     return True
+
+
+async def _outstanding_embed_jobs(session) -> int:
+    """Queued or running ``embed_item`` jobs (0 before procrastinate's schema
+    exists, e.g. in unit-test databases)."""
+    if (
+        await session.execute(text("SELECT to_regclass('procrastinate_jobs')"))
+    ).scalar() is None:
+        return 0
+    return int(
+        (
+            await session.execute(
+                text(
+                    "SELECT count(*) FROM procrastinate_jobs "
+                    "WHERE task_name = 'filearr.tasks.embed.embed_item' "
+                    "AND status IN ('todo', 'doing')"
+                )
+            )
+        ).scalar()
+        or 0
+    )
 
 
 @proc_app.task(queue="embed", name="filearr.tasks.embed.embed_missing", retry=2)
@@ -81,13 +108,22 @@ async def embed_missing() -> int:
     "Missing" = the item has no ``_embedding_fp`` OR its stored fingerprint no
     longer matches the configured embedder (drift after a model change). Defers a
     low-priority ``embed_item`` per selected id and returns how many were deferred;
-    the operator (or a future periodic tick) re-runs it until it returns 0."""
+    Scheduled by the maintenance tick (review-3 L2: a manual-only backfill left
+    745k items unembedded for months). A run is skipped while a full batch of
+    ``embed_item`` jobs is still queued, so the drain paces itself to the embed
+    worker's throughput instead of stacking duplicate batches."""
     settings = get_settings()
     if not settings.semantic_enabled:
         return 0
     fp = embedder_fingerprint(settings.embedder_config)
     cap = settings.embed_backfill_batch
     async with SessionLocal() as session:
+        outstanding = await _outstanding_embed_jobs(session)
+        if outstanding >= cap:
+            logger.debug(
+                "embed_missing: %d embed_item job(s) still queued; skipping", outstanding
+            )
+            return 0
         rows = (
             (
                 await session.execute(

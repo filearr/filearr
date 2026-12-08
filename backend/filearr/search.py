@@ -13,6 +13,7 @@ from meilisearch_python_sdk.models.settings import (
     Filter,
     FilterableAttributeFeatures,
     FilterableAttributes,
+    Pagination,
     TypoTolerance,
 )
 
@@ -151,6 +152,7 @@ def _desired_settings(
             "sortFacetValuesBy": _facet_value_order(),
         },
         "searchCutoffMs": get_settings().meili_search_cutoff_ms,
+        "pagination": {"maxTotalHits": get_settings().meili_max_total_hits},
     }
 
 
@@ -188,6 +190,9 @@ def _project_current(cur: Any) -> dict[str, Any]:
             "sortFacetValuesBy": dict(fac.sort_facet_values_by or {}) if fac else {},
         },
         "searchCutoffMs": cur.search_cutoff_ms,
+        "pagination": {
+            "maxTotalHits": cur.pagination.max_total_hits if cur.pagination else None
+        },
     }
 
 
@@ -338,19 +343,35 @@ async def _apply_settings(
     drift = settings_drift(current, _desired_settings(cf_filterable, cf_sortable))
     if not drift:
         return []
-    infos = [
-        await index.update_searchable_attributes(list(SEARCHABLE_ATTRIBUTES)),
-        await index.update_filterable_attributes(_filterable_settings(cf_filterable)),
-        await index.update_sortable_attributes([*SORTABLE_ATTRIBUTES, *cf_sortable]),
+    # Only the drifted keys are re-sent (review-3 A10): re-sending an unchanged
+    # filterable/searchable list on a live 1.7M-doc index is an in-place
+    # reindex while serving, so a pagination-only drift must not trigger one.
+    appliers = {
+        "searchableAttributes": lambda: index.update_searchable_attributes(
+            list(SEARCHABLE_ATTRIBUTES)
+        ),
+        "filterableAttributes": lambda: index.update_filterable_attributes(
+            _filterable_settings(cf_filterable)
+        ),
+        "sortableAttributes": lambda: index.update_sortable_attributes(
+            [*SORTABLE_ATTRIBUTES, *cf_sortable]
+        ),
         # P3-T2 recency: custom ranking rule (recency_bucket:asc) after exactness
-        await index.update_ranking_rules(list(RANKING_RULES)),
+        "rankingRules": lambda: index.update_ranking_rules(list(RANKING_RULES)),
         # numeric/hash/structural fields must not fuzzy-match (SDK typed model)
-        await index.update_typo_tolerance(_typo_tolerance()),
+        "typoTolerance": lambda: index.update_typo_tolerance(_typo_tolerance()),
         # facet-value ordering: count for the type-ahead candidates (R2)
-        await index.update_faceting(_faceting()),
+        "faceting": lambda: index.update_faceting(_faceting()),
         # crafted-query DoS circuit-breaker (P9-T2): bound worst-case search time
-        await index.update_search_cutoff_ms(get_settings().meili_search_cutoff_ms),
-    ]
+        "searchCutoffMs": lambda: index.update_search_cutoff_ms(
+            get_settings().meili_search_cutoff_ms
+        ),
+        # how deep results can be paged (review-3 A7)
+        "pagination": lambda: index.update_pagination(
+            Pagination(max_total_hits=get_settings().meili_max_total_hits)
+        ),
+    }
+    infos = [await appliers[key]() for key in appliers if key in drift]
     if task_sink is not None:
         task_sink.extend(infos)
     return drift

@@ -75,6 +75,10 @@ class FakeIndex:
         self.settings.search_cutoff_ms = v
         return self._client._task(self.uid)
 
+    async def update_pagination(self, v):
+        self.settings.pagination = v
+        return self._client._task(self.uid)
+
     async def update_documents(self, docs, primary_key=None):
         assert primary_key == "id"  # P9-T5: explicit pk on every backfill batch
         for d in docs:
@@ -181,7 +185,7 @@ async def test_shadow_settings_match_live_desired_zero_drift():
     task_sink: list = []
     drift_applied = await search_mod._apply_settings(shadow, task_sink=task_sink)
     assert drift_applied  # a fresh index drifts from the target, so it applied
-    assert len(task_sink) == 7  # one task per settings-update call, all captured
+    assert len(task_sink) == 8  # one task per settings-update call, all captured
 
     projected = search_mod._project_current(await shadow.get_settings())
     assert settings_drift(projected, search_mod._desired_settings()) == []

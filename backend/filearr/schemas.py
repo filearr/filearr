@@ -573,6 +573,10 @@ class SearchResponse(BaseModel):
     # sliders; empty when the engine returns no stats (e.g. no matching docs).
     facet_stats: dict[str, dict[str, float]] = Field(default_factory=dict)
     next_cursor: str | None = None
+    # True on the last reachable page of a result set larger than the paging
+    # ceiling (FILEARR_MEILI_MAX_TOTAL_HITS): more matches exist but cannot be
+    # paged to; the client should ask for a narrower query.
+    truncated: bool = False
 
 
 class FederatedHit(BaseModel):

@@ -56,6 +56,9 @@ export interface SearchResponse {
   // range-slider bounds — never hardcoded.
   facet_stats: Record<string, { min: number; max: number }>;
   next_cursor: string | null;
+  // True on the last page a query can reach: more matches exist past the
+  // server's paging ceiling (FILEARR_MEILI_MAX_TOTAL_HITS).
+  truncated?: boolean;
 }
 
 /** API base path (shared by fetch requests and the SSE EventSource URL). */

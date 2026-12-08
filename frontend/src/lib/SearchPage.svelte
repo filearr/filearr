@@ -265,6 +265,8 @@
   let total = $state(0);
   let facets = $state<Record<string, Record<string, number>>>({});
   let nextCursor = $state<string | null>(null);
+  // More matches exist than the server lets a query page to (review-3 A7).
+  let truncated = $state(false);
   let error = $state("");
   let loading = $state(false);
   // A12: the params the last fresh search was sent with; loadMore pages with
@@ -736,6 +738,7 @@
     total = 0;
     facets = {};
     nextCursor = null;
+    truncated = false;
     pages.clear();
     loadMoreError = "";
     loadMoreBlocked = false;
@@ -901,6 +904,7 @@
     // Item 4: the old query's cursor dies now, so a failed fresh search can
     // never page the NEW query (pages.start below) from the old offset.
     nextCursor = null;
+    truncated = false;
     loadMoreError = "";
     loadMoreBlocked = false;
     copyCountsGen++;
@@ -931,6 +935,7 @@
       total = r.total;
       facets = r.facets;
       nextCursor = r.next_cursor;
+      truncated = r.truncated ?? false;
       selectedIndex = 0;
       applyStats(r, BOTH_PAIRS.filter((pr) => !probePairs.includes(pr)), narrowing);
       if (probe) {
@@ -967,6 +972,7 @@
       const before = hits.length;
       hits = mergeHits(hits, r.hits, hitId).hits;
       nextCursor = r.next_cursor;
+      truncated = r.truncated ?? false;
       loadMoreBlocked = false;
       refreshCopyCounts(hits.slice(before)); // badge the newly-appended rows too
     } catch (e) {
@@ -2351,6 +2357,11 @@
       <StateBlock state="error" compact message={loadMoreError} onRetry={() => loadMore(true)} />
     {:else if loading}
       <StateBlock state="loading" compact />
+    {:else if truncated && !nextCursor}
+      <p class="px-3 py-3 text-sm text-muted">
+        Showing the first {hits.length.toLocaleString()} of {total.toLocaleString()} matches.
+        Narrow the search or add a filter to reach the rest.
+      </p>
     {/if}
   {/if}
 

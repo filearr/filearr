@@ -290,10 +290,12 @@ _SPECS: tuple[MaintTaskSpec, ...] = (
     ),
     # BK-T3. Category `integrity` rather than `cleanup`: it produces state
     # rather than reclaiming it, and it is the only task here whose failure
-    # means an operator has no recovery path. NO default cron, on purpose —
-    # an unattended pg_dump that fills {config} is a worse outcome than no
-    # backup, so the schedule is opt-in. `editable=True` is what makes that
-    # opt-in possible (a cron set here is picked up by maintenance_tick).
+    # means an operator has no recovery path. Scheduled nightly by default
+    # since review-3 (live: a ~1.7M-item install had run for months with no
+    # backup ever taken, because the opt-in was never opted into). Disk-fill
+    # safety is in backup.run_backup: the diskguard floor plus a headroom
+    # check against the newest bundle's size, and FILEARR_BACKUP_KEEP
+    # retention. Operators can move or disable it on the Jobs page.
     MaintTaskSpec(
         key="backup_now",
         task_name="filearr.worker.backup_now",
@@ -304,9 +306,10 @@ _SPECS: tuple[MaintTaskSpec, ...] = (
             "backup on its own: a container cannot read the host .env (which "
             "holds FILEARR_SECRET_KEY) or the step-ca volume — copy those "
             "separately, or run scripts/backup.sh on the host, which does "
-            "both. No schedule by default; set one here to run it unattended."
+            "both. Runs nightly by default and skips a run the disk cannot "
+            "hold; keeps the newest FILEARR_BACKUP_KEEP bundles."
         ),
-        category="integrity", default_cron=None,
+        category="integrity", default_cron="10 2 * * *",
         lock="backup-now", editable=True,
     ),
     # --- monitors (fixed 5-minute cadence; run-now allowed) -----------------
@@ -446,12 +449,14 @@ _SPECS: tuple[MaintTaskSpec, ...] = (
         task_name="filearr.tasks.embed.embed_missing",
         title="Semantic-embedding backfill",
         description=(
-            "Queues embedding jobs for every item missing a semantic vector. "
-            "No-op unless semantic search is enabled; a first run over a "
-            "large corpus is a long background pass."
+            "Queues embedding jobs for items missing a semantic vector, one "
+            "bounded batch (FILEARR_EMBED_BACKFILL_BATCH) per run, and skips a "
+            "run while the previous batch is still queued. Runs every 10 "
+            "minutes so a backlog drains on its own. No-op unless semantic "
+            "search is enabled."
         ),
-        category="ondemand", default_cron=None, queue="embed",
-        timestamp_arg=False,
+        category="integrity", default_cron="*/10 * * * *", queue="embed",
+        editable=True, timestamp_arg=False,
     ),
     MaintTaskSpec(
         key="chunk_missing",

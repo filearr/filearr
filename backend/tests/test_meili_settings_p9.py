@@ -8,6 +8,7 @@ from meilisearch_python_sdk.models.settings import (
     Faceting,
     FilterableAttributes,
     MeilisearchSettings,
+    Pagination,
     TypoTolerance,
 )
 
@@ -35,6 +36,7 @@ def _index_mock(current):
     index.update_typo_tolerance = AsyncMock()
     index.update_faceting = AsyncMock()
     index.update_search_cutoff_ms = AsyncMock()
+    index.update_pagination = AsyncMock()
     return index
 
 
@@ -111,11 +113,44 @@ async def test_ensure_index_is_idempotent_when_settings_match(monkeypatch):
         typo_tolerance=search_mod._typo_tolerance(),
         faceting=search_mod._faceting(),
         search_cutoff_ms=get_settings().meili_search_cutoff_ms,
+        pagination=Pagination(max_total_hits=get_settings().meili_max_total_hits),
     )
     index = _index_mock(current)
     monkeypatch.setattr(search_mod, "client", lambda: _client_for(index))
     await search_mod.ensure_index()
 
+    index.update_searchable_attributes.assert_not_called()
+    index.update_filterable_attributes.assert_not_called()
+    index.update_sortable_attributes.assert_not_called()
+    index.update_ranking_rules.assert_not_called()
+    index.update_typo_tolerance.assert_not_called()
+    index.update_faceting.assert_not_called()
+    index.update_search_cutoff_ms.assert_not_called()
+    index.update_pagination.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_pagination_drift_reapplies_only_pagination(monkeypatch):
+    """Review-3 A7 + A10: maxTotalHits defaults to 1000 in Meili, so the first
+    boot after this change sees pagination drift. Only pagination may be
+    re-sent; re-sending filterable/searchable would reindex the live index."""
+    current = MeilisearchSettings(
+        searchable_attributes=list(meili_ops.SEARCHABLE_ATTRIBUTES),
+        filterable_attributes=search_mod._filterable_settings(),
+        sortable_attributes=list(meili_ops.SORTABLE_ATTRIBUTES),
+        ranking_rules=list(search_mod.RANKING_RULES),
+        typo_tolerance=search_mod._typo_tolerance(),
+        faceting=search_mod._faceting(),
+        search_cutoff_ms=get_settings().meili_search_cutoff_ms,
+        pagination=Pagination(max_total_hits=1000),
+    )
+    index = _index_mock(current)
+    monkeypatch.setattr(search_mod, "client", lambda: _client_for(index))
+    await search_mod.ensure_index()
+
+    pag = index.update_pagination.call_args.args[0]
+    assert isinstance(pag, Pagination)
+    assert pag.max_total_hits == get_settings().meili_max_total_hits > 1000
     index.update_searchable_attributes.assert_not_called()
     index.update_filterable_attributes.assert_not_called()
     index.update_sortable_attributes.assert_not_called()

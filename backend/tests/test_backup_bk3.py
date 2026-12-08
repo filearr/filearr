@@ -299,22 +299,21 @@ async def test_trigger_returns_the_caveat_even_to_an_api_only_caller(client, mon
     assert "by itself, a disaster-recovery backup" in body["incomplete_note"]
 
 
-async def test_backup_task_is_in_the_registry_unscheduled_but_editable():
-    """No default cron (an unattended dump filling a disk is worse than no
-    dump) yet editable, so an operator CAN opt in — and the tick must actually
-    consider it, which the pre-BK-T3 TICK_SCHEDULED predicate did not."""
+async def test_backup_task_is_scheduled_nightly_and_editable():
+    """Review-3 L1: a live ~1.7M-item install ran for months with NO backup
+    because the opt-in schedule was never set. Default is now nightly; disk
+    safety is the run's job (floor + headroom), and the Jobs page can still
+    move or disable it."""
     from filearr.maintenance import MAINT_TASKS, TICK_SCHEDULED
 
     spec = MAINT_TASKS["backup_now"]
-    assert spec.default_cron is None
+    assert spec.default_cron == "10 2 * * *"
     assert spec.editable and spec.runnable
     assert spec.category == "integrity"
     assert spec in TICK_SCHEDULED
 
 
-async def test_unscheduled_editable_task_never_fires_on_its_own(ctx):
-    """The other half of that widening: a task with no effective cron must be
-    skipped by the tick, not crash it."""
+async def test_backup_fires_from_the_tick_at_its_default_time(ctx):
     from datetime import UTC, datetime
 
     from filearr.maintenance import run_maintenance_tick
@@ -324,9 +323,56 @@ async def test_unscheduled_editable_task_never_fires_on_its_own(ctx):
     async def _defer(spec, at):
         fired.append(spec.key)
 
+    await run_maintenance_tick(datetime(2026, 8, 12, 2, 10, tzinfo=UTC), defer=_defer)
+    assert "backup_now" in fired
+
+
+async def test_unscheduled_editable_task_never_fires_on_its_own(ctx):
+    """A task with no effective cron must be skipped by the tick, not crash it."""
+    from datetime import UTC, datetime
+
+    from filearr.maintenance import MAINT_TASKS, run_maintenance_tick
+
+    assert MAINT_TASKS["backfill_content_hashes"].default_cron is None
+    fired: list[str] = []
+
+    async def _defer(spec, at):
+        fired.append(spec.key)
+
     keys = await run_maintenance_tick(datetime(2026, 8, 12, 4, 0, tzinfo=UTC), defer=_defer)
-    assert "backup_now" not in keys
-    assert "backup_now" not in fired
+    assert "backfill_content_hashes" not in keys
+    assert "backfill_content_hashes" not in fired
+
+
+async def test_headroom_refuses_a_run_the_disk_cannot_hold(ctx):
+    """Scheduled by default means unattended: a dump must not be the write that
+    crosses the disk floor. Needs 1.5x the newest bundle free."""
+    maker, settings, monkeypatch, _ = ctx
+    _fake_exec(monkeypatch, payload=b"x" * 10_000)
+    from datetime import UTC, datetime
+
+    from filearr import diskguard
+
+    async with maker() as session:
+        await backup.run_backup(session, settings, now=datetime(2026, 8, 12, 2, 0, tzinfo=UTC))
+    last = backup.list_bundles(settings)[0]["bytes"]
+
+    monkeypatch.setattr(
+        diskguard, "guard_write", lambda *_a, **_k: {"status": "ok", "free": int(last * 1.2)}
+    )
+    async with maker() as session:
+        with pytest.raises(backup.BackupError, match="not enough free space"):
+            await backup.run_backup(
+                session, settings, now=datetime(2026, 8, 13, 2, 0, tzinfo=UTC)
+            )
+    assert len(backup.list_bundles(settings)) == 1
+
+    monkeypatch.setattr(
+        diskguard, "guard_write", lambda *_a, **_k: {"status": "ok", "free": last * 2}
+    )
+    async with maker() as session:
+        await backup.run_backup(session, settings, now=datetime(2026, 8, 13, 2, 0, tzinfo=UTC))
+    assert len(backup.list_bundles(settings)) == 2
 
 
 def test_backup_dir_is_under_config():

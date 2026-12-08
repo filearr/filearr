@@ -2109,10 +2109,9 @@ async def purge_report_exports(timestamp: int) -> int:
         return await exports.purge_expired_exports(session, get_settings())
 
 
-# BK-T3. NOT periodic and NOT scheduled by default: an unattended pg_dump that
-# fills {config} is worse than no dump, so an operator opts in by setting a cron
-# on the Jobs page (the registry entry is `editable`, which is what makes an
-# override schedulable at all). No retry — a failed backup must be VISIBLE on
+# BK-T3. No static periodic: scheduled by maintenance_tick from the registry
+# (nightly default since review-3, editable/disableable on the Jobs page; disk
+# safety lives in backup.run_backup). No retry — a failed backup must be VISIBLE on
 # the failed-jobs list, not quietly re-attempted until it happens to fit.
 @proc_app.task(
     queue="maintenance",

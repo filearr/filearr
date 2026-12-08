@@ -56,12 +56,11 @@ async def client(db, monkeypatch):
         yield c
 
 
-#: BK-T3 widened "editable implies scheduled". `backup_now` is editable with NO
-#: default cron on purpose: an unattended pg_dump that fills {config} is worse
-#: than no backup, so the schedule is opt-in. Editable is exactly what makes
-#: opting in possible, and the tick now skips any task whose EFFECTIVE cron is
-#: still None. Anything added here must justify itself the same way.
-_EDITABLE_WITHOUT_DEFAULT_CRON = {"backup_now", "backfill_content_hashes"}
+#: BK-T3 widened "editable implies scheduled": an editable task may have NO
+#: default cron (opt-in), and the tick skips any task whose EFFECTIVE cron is
+#: still None. `backup_now` left this set in review-3 (nightly by default).
+#: Anything added here must justify itself.
+_EDITABLE_WITHOUT_DEFAULT_CRON = {"backfill_content_hashes"}
 
 
 async def test_registry_is_coherent():

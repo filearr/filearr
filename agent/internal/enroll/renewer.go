@@ -2,25 +2,43 @@ package enroll
 
 import (
 	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"log/slog"
-	"math/rand/v2"
+	mrand "math/rand/v2"
+	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/smallstep/certificates/api"
 	"github.com/smallstep/certificates/ca"
+	"go.step.sm/crypto/jose"
 )
 
 // RenewClient is the subset of *ca.Client the renewal daemon needs.
 // RenewWithContext performs the mTLS /renew (authenticated by the CURRENT cert
 // carried on the supplied transport — no new OTT, spike verdict 4); Roots
 // refreshes trust anchors after a CA rotation.
+//
+// RenewWithTokenAndContext is the renew-after-expiry path: a TLS server refuses
+// an expired client cert, so an expired leaf cannot use the mTLS renew at all
+// (live: an agent went dark for weeks after its 48 h leaf lapsed). Instead the
+// agent proves possession with an x5cInsecure JWT signed by the CURRENT key,
+// which step-ca accepts when the provisioner sets allowRenewalAfterExpiry.
 type RenewClient interface {
 	RenewWithContext(ctx context.Context, tr http.RoundTripper) (*api.SignResponse, error)
+	RenewWithTokenAndContext(ctx context.Context, token string) (*api.SignResponse, error)
 	Roots() (*api.RootsResponse, error)
 }
 
@@ -57,6 +75,12 @@ const (
 	defaultJitterFraction = 0.10
 	defaultBackoffMin     = 30 * time.Second
 	defaultBackoffMax     = 15 * time.Minute
+	// renewAttemptTimeout bounds one renewal round-trip so a black-holed
+	// connection to step-ca cannot stall the renewer until the cert expires.
+	renewAttemptTimeout = 60 * time.Second
+	// renewTokenTTL is the validity of a renew-after-expiry token. step-ca
+	// allows one minute of clock leeway on top.
+	renewTokenTTL = 5 * time.Minute
 )
 
 func (r *Renewer) logger() *slog.Logger {
@@ -102,8 +126,8 @@ func (r *Renewer) backoffMax() time.Duration {
 }
 
 // Run drives the renewal loop until ctx is cancelled, at which point it returns
-// ctx.Err() for a clean shutdown. It never returns nil while ctx is live: a
-// renewal failure is retried with backoff, not surfaced as a fatal error.
+// ctx.Err() for a clean shutdown. It never returns while ctx is live: a renewal
+// failure, or an unreadable cert file, is retried with backoff.
 func (r *Renewer) Run(ctx context.Context) error {
 	log := r.logger()
 	backoff := r.backoffMin()
@@ -112,8 +136,17 @@ func (r *Renewer) Run(ctx context.Context) error {
 	for {
 		leaf, err := r.currentLeaf()
 		if err != nil {
-			// No usable cert on disk is fatal for the daemon: nothing to renew.
-			return fmt.Errorf("renewer: load current cert: %w", err)
+			// Retried, never fatal: a transient read failure (an AV scanner or
+			// a reissue holding agent.crt open on Windows) used to end the
+			// renewer for good while the rest of the daemon ran on, so the
+			// cert then expired silently. A reissue fixes a truly missing cert
+			// and this loop picks it up.
+			log.Warn("renewer: cannot read current cert; retrying", "backoff", backoff.String(), "err", err)
+			if !sleepCtx(ctx, backoff) {
+				return ctx.Err()
+			}
+			backoff = nextBackoff(backoff, r.backoffMax())
+			continue
 		}
 
 		var wait time.Duration
@@ -161,20 +194,44 @@ func (r *Renewer) renewDelay(leaf *x509.Certificate) time.Duration {
 // transport, persists the new leaf+chain, and opportunistically refreshes the
 // trusted roots (a CA rotation changes them).
 func (r *Renewer) renewOnce(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, renewAttemptTimeout)
+	defer cancel()
 	client, err := r.caClient()
 	if err != nil {
 		return err
 	}
-	tr, err := r.mtlsTransport()
+	id, err := r.Store.Load()
 	if err != nil {
-		return err
+		return fmt.Errorf("load identity: %w", err)
 	}
-	// Ensure idle mTLS connections don't leak across renewals.
-	defer closeIdle(tr)
 
-	resp, err := client.RenewWithContext(ctx, tr)
-	if err != nil {
-		return fmt.Errorf("renew: %w", err)
+	var resp *api.SignResponse
+	if !r.clock().Before(id.Leaf.NotAfter) {
+		// Expired: mTLS cannot work, use the token path.
+		// Token times are wall-clock: they are checked by the CA, unlike the
+		// expiry decision above, which follows the renewer's clock seam.
+		token, terr := renewToken(id, r.CAURL, time.Now())
+		if terr != nil {
+			return fmt.Errorf("build renew token: %w", terr)
+		}
+		r.logger().Warn("certificate expired; renewing with a renew-after-expiry token",
+			"not_after", id.Leaf.NotAfter)
+		resp, err = client.RenewWithTokenAndContext(ctx, token)
+		if err != nil {
+			return fmt.Errorf("renew after expiry (run 'filearr-agent reissue' if the CA refuses): %w", err)
+		}
+	} else {
+		tr, terr := r.mtlsTransport()
+		if terr != nil {
+			return terr
+		}
+		// Ensure idle mTLS connections don't leak across renewals.
+		defer closeIdle(tr)
+
+		resp, err = client.RenewWithContext(ctx, tr)
+		if err != nil {
+			return fmt.Errorf("renew: %w", err)
+		}
 	}
 	leaf, chain, err := certsFromSignResponse(resp)
 	if err != nil {
@@ -222,6 +279,74 @@ func (r *Renewer) refreshRoots(client RenewClient) error {
 	return r.Store.SaveRoots(roots)
 }
 
+// renewToken builds step-ca's renew-after-expiry credential: a short-lived JWT
+// signed by the agent's current key, carrying the (expired) leaf + chain in the
+// x5cInsecure header. step-ca verifies the chain against its roots ignoring the
+// validity window, checks the signature with the leaf's public key, and then
+// applies the provisioner's allowRenewalAfterExpiry policy.
+func renewToken(id *Identity, caURL string, now time.Time) (string, error) {
+	signer, ok := id.Key.(crypto.Signer)
+	if !ok {
+		return "", fmt.Errorf("agent key type %T cannot sign", id.Key)
+	}
+	alg, err := jwsAlgorithm(signer)
+	if err != nil {
+		return "", err
+	}
+	x5c := make([]string, 0, 1+len(id.Chain))
+	x5c = append(x5c, base64.StdEncoding.EncodeToString(id.Leaf.Raw))
+	for _, c := range id.Chain {
+		x5c = append(x5c, base64.StdEncoding.EncodeToString(c.Raw))
+	}
+	so := new(jose.SignerOptions)
+	so.WithType("JWT")
+	so.WithHeader(jose.HeaderKey(jose.X5cInsecureKey), x5c)
+	sig, err := jose.NewSigner(jose.SigningKey{Algorithm: alg, Key: signer}, so)
+	if err != nil {
+		return "", err
+	}
+	jti := make([]byte, 16)
+	if _, err := rand.Read(jti); err != nil {
+		return "", err
+	}
+	claims := jose.Claims{
+		ID:        hex.EncodeToString(jti),
+		Issuer:    "step-ca-client/1.0",
+		Subject:   id.Leaf.Subject.CommonName,
+		Audience:  jose.Audience{renewAudience(caURL)},
+		NotBefore: jose.NewNumericDate(now),
+		IssuedAt:  jose.NewNumericDate(now),
+		Expiry:    jose.NewNumericDate(now.Add(renewTokenTTL)),
+	}
+	return jose.Signed(sig).Claims(claims).CompactSerialize()
+}
+
+// renewAudience is the CA's renew endpoint, as step-ca lists it in its renew
+// audiences (it compares with the port stripped).
+func renewAudience(caURL string) string {
+	return strings.TrimRight(caURL, "/") + "/1.0/renew"
+}
+
+func jwsAlgorithm(k crypto.Signer) (jose.SignatureAlgorithm, error) {
+	switch pub := k.Public().(type) {
+	case *ecdsa.PublicKey:
+		switch pub.Curve {
+		case elliptic.P256():
+			return jose.ES256, nil
+		case elliptic.P384():
+			return jose.ES384, nil
+		case elliptic.P521():
+			return jose.ES512, nil
+		}
+		return "", fmt.Errorf("unsupported ECDSA curve %s", pub.Curve.Params().Name)
+	case ed25519.PublicKey:
+		return jose.EdDSA, nil
+	case *rsa.PublicKey:
+		return jose.RS256, nil
+	}
+	return "", fmt.Errorf("unsupported agent key type %T", k.Public())
+}
+
 func (r *Renewer) currentLeaf() (*x509.Certificate, error) {
 	leaf, _, err := (&CertStore{Dir: r.Store.Dir}).loadCertChain()
 	return leaf, err
@@ -258,7 +383,11 @@ func (r *Renewer) caClient() (RenewClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	tr := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}
+	tr := &http.Transport{
+		TLSClientConfig:     &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+		DialContext:         (&net.Dialer{Timeout: 15 * time.Second}).DialContext,
+		TLSHandshakeTimeout: 15 * time.Second,
+	}
 	client, err := ca.NewClient(r.CAURL, ca.WithTransport(tr))
 	if err != nil {
 		return nil, fmt.Errorf("build CA client: %w", err)
@@ -274,7 +403,7 @@ func applyJitter(d time.Duration, frac float64) time.Duration {
 		return d
 	}
 	// rand.Float64() in [0,1) -> factor in [1-frac, 1+frac).
-	factor := 1 - frac + 2*frac*rand.Float64()
+	factor := 1 - frac + 2*frac*mrand.Float64()
 	return time.Duration(float64(d) * factor)
 }
 

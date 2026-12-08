@@ -64,6 +64,7 @@ async def test_ensure_index_sets_sidecar_filterable(monkeypatch):
     index.update_typo_tolerance = AsyncMock()
     index.update_faceting = AsyncMock()
     index.update_search_cutoff_ms = AsyncMock()
+    index.update_pagination = AsyncMock()
 
     fake_client = MagicMock()
     fake_client.get_or_create_index = AsyncMock(return_value=index)

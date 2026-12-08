@@ -301,10 +301,13 @@ but does not encode the spike's TLS-lifetime ruling. Set its claims to:
 }
 ```
 
-`allowRenewalAfterExpiry` lets a long-offline agent renew a just-expired cert
-over mTLS instead of re-enrolling; it is the CA-side half of the re-enrollment
-gap the re-issue endpoint (7.3) covers on the central side. Edit `ca.json` in
-the `stepca_data` volume and restart step-ca.
+`allowRenewalAfterExpiry` lets a long-offline agent renew an expired cert
+instead of re-enrolling. A TLS server refuses an expired client cert, so the
+agent does NOT use mTLS for this: once its leaf is past `NotAfter` it sends
+step-ca's renew-after-expiry token instead (an `x5cInsecure` JWT carrying the
+expired chain, signed by the agent's current key). Without this claim such an
+agent needs an operator reissue (7.3). Edit `ca.json` in the `stepca_data`
+volume and restart step-ca.
 
 ### 7.2 Extract the provisioner private JWK -> `FILEARR_CA_PROVISIONER_JWK`
 

@@ -162,6 +162,7 @@ async def test_ensure_index_applies_cf_filterable_via_settings_path(maker, monke
         "update_typo_tolerance",
         "update_faceting",
         "update_search_cutoff_ms",
+        "update_pagination",
     ):
         setattr(index, m, AsyncMock())
 

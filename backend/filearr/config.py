@@ -40,6 +40,12 @@ class Settings(BaseSettings):
     # ensure_index(); mirrors meili_ops.DEFAULT_SEARCH_CUTOFF_MS (kept in
     # lockstep by test_search_cutoff_setting_mirrors_meili_ops_default).
     meili_search_cutoff_ms: int = 1500
+    # pagination.maxTotalHits: how deep a result list can be paged. Meili's own
+    # default is 1000, which on a 1.7M catalogue dead-ended "load more" at row
+    # 1000 (review-3 A7). Deeper offsets cost Meili more per page, so this is a
+    # ceiling, not "everything"; past it the API reports ``truncated`` and the
+    # UI asks for a narrower query. Settings-only change (no reindex).
+    meili_max_total_hits: int = 100_000
 
     # P6-T3 RBAC search scoping: the maximum compiled Meilisearch scope-filter
     # expression length (chars) before ``tenant_tokens`` REFUSES compilation
