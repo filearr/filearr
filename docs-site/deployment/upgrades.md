@@ -47,6 +47,111 @@ The script verifies (via a build stamp) that the running image was actually buil
 from the source it just pushed, and runs a functional smoke test. If the stamp
 mismatches, retry with a forced clean build: `FORCE_REBUILD=1 bash proxmox/deploy-proxmox.sh`.
 
+## Upgrading to this release: admin, auth and agents hardening {#release-admin-hardening}
+
+This release changes behaviour that scripts, proxies and API keys can depend
+on. Read this list before you upgrade.
+
+**Cookie-authenticated changes now need a matching Origin.** Every POST, PUT,
+PATCH or DELETE made with the console's session cookie must carry an `Origin`
+(or `Referer`) header naming this instance. Anything else gets
+`403 origin_mismatch`. Requests with an API key (`Authorization: Bearer`) are
+exempt. The bundled Caddy configurations already work. If you run your own
+reverse proxy, it must either:
+
+- keep the browser's `Host` header (or send `X-Forwarded-Host`), **and**
+  send `X-Forwarded-Proto`; or
+- you set `FILEARR_PUBLIC_BASE_URL` to the address you browse to
+  (for example `https://filearr.example.com`).
+
+If the console is embedded in another site, list that site's origin in
+`FILEARR_ALLOWED_ORIGINS`. Symptom when this is wrong: you can sign in and
+browse, but every save in the console fails with "Request refused: its Origin
+does not match this Filearr instance". See
+[Security → Origin check](../security.md#origin-check).
+
+**API-key scopes expand.** `write` now implies `read`, and `admin` implies both,
+at mint time and on every request. An existing key that holds only `write` can
+now read. No key gains anything beyond what its highest scope already implied.
+
+**Some routes now need an `admin` key.** A `write` key now gets 403 on:
+
+- `GET /api/v1/system/logs`
+- `/api/v1/agent-commands` (list, get, cancel)
+- the fleet commands: suspend, maintenance, re-extract, reconcile, inventory,
+  rehash, triggering an agent self-update, and creating, cancelling or
+  promoting a release rollout
+
+Move any automation that calls these to an `admin` key.
+`GET /api/v1/system/about` still works with `read`, but omits host and agent
+details for non-admins.
+
+**The last admin cannot be removed.** Filearr refuses (`409 last_admin`) any
+change that would leave no enabled account with the admin scope: demoting,
+disabling or deleting it, or removing the admin scope from its role. This
+includes doing it to yourself. LDAP and OIDC logins follow the same rule. They
+re-apply the group-to-role map at every login, but if that would demote the
+last admin, the account keeps its current role. Filearr then logs a warning and
+writes a `role_demotion_refused` audit event. Fix the role map, or give another
+account an admin role first.
+
+If you are locked out anyway (for example, the only admin is a directory
+account you can no longer sign in with), restore admin rights to a local
+account from the database:
+
+```bash
+docker compose exec -T postgres psql -U filearr filearr -c \
+  "UPDATE principals SET global_role = 'admin', disabled_at = NULL
+     WHERE id = (SELECT principal_id FROM users WHERE username = 'admin');"
+```
+
+**Env-sourced directory endpoint passwords move into the database on first
+save.** If `FILEARR_LDAP_DIRECTORIES` supplies the AD directory-sync endpoints
+and their `bind_password`s, the first time you save the **AD directory sync**
+panel in the console, the endpoint list, including those passwords (encrypted
+with `FILEARR_SECRET_KEY`), is copied into the database. From then on the
+console copy wins. Later changes to `FILEARR_LDAP_DIRECTORIES` are ignored
+until you clear the console override.
+
+**Stored secrets do not follow a new server.** When you change the LDAP
+server URL or bind DN, or the OIDC issuer, you must re-enter the bind password
+or client secret, or explicitly clear it. Otherwise the save, Test and
+fetch-certificate actions are refused with `422 secret_rebind_required`.
+
+Directory-sync endpoints follow the same idea, with these rules:
+
+- An endpoint keeps its own stored password only while its `server` stays
+  the same. Change the `server` and you must enter the password again.
+- **Only an endpoint on the LDAP login server itself** (the same
+  `ldap_server`) uses the global service bind DN and password when it has
+  none of its own. Before this release, every endpoint without its own
+  `bind_dn` or `bind_password` used the global ones, whatever its server.
+  Now an endpoint on any other server binds with its own credentials or with
+  none, so the global service password is never sent to another host.
+- Adding an endpoint on another server without a `bind_password`, while a
+  global service password is set, is refused with
+  `422 secret_rebind_required`. Enter a password for that endpoint, or tick
+  **Save without a password** to save it without one.
+
+**Action:** a cross-forest endpoint that used to rely on the global service
+account now syncs without credentials, and usually fails with a bind error
+in the sync results. Give each such endpoint its own `bind_dn` and
+`bind_password`.
+
+Smaller API changes in the same release:
+
+- Publishing a config group while one of its rollouts is live is refused with
+  `409 rollout_active` unless the request sets `"supersede_rollout": true`.
+  That cancels the live rollout in the same transaction.
+- Config groups and presets accept `if_version`; a stale edit gets
+  `409 version_conflict`.
+- Deleting a role that is still assigned gets `409 role_in_use`.
+- Commands to a still-`pending` agent get `409 agent_pending`.
+- An LLM key's `path_scope` must be blank (unscoped) or an ltree path that
+  starts with the library label `lib_<32 hex>`. Anything else is a 422.
+- Starting the API with more than one worker (`WEB_CONCURRENCY` or
+  `--workers` > 1) logs an error. Single-process is the supported deployment.
+
 ## Migration behavior (Alembic)
 
 The bootstrap, `scripts/init_db.py`, is **idempotent** and handles every state:

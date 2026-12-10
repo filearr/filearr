@@ -51,6 +51,35 @@ convenience only. The **first admin is always a local account**, which is your
 break-glass path if a federated provider locks everyone out. See
 [Operations → authentication](operations.md#enabling-authentication).
 
+### Origin check {#origin-check}
+
+`SameSite` is not the only CSRF guard. Every POST, PUT, PATCH or DELETE that
+the session cookie authenticates must carry an `Origin` header naming this
+instance. A `Referer` is accepted when there is no `Origin`. Anything else is
+refused with `403 {"detail": {"code": "origin_mismatch", ...}}`. Requests with
+an API key are exempt. Login and bootstrap are refused only when a foreign
+`Origin` is present, so a scripted login without browser headers still works.
+
+Filearr works out its own origin from, in order:
+
+1. `FILEARR_PUBLIC_BASE_URL`, when it is set;
+2. `X-Forwarded-Proto` together with `X-Forwarded-Host` (or the `Host`
+   header) from your reverse proxy;
+3. the `Host` header of the request itself.
+
+So a reverse proxy in front of Filearr must **keep the `Host` header (or send
+`X-Forwarded-Host`) and send `X-Forwarded-Proto`**. If it rewrites `Host` to
+the backend's address or terminates TLS without `X-Forwarded-Proto`, every
+console save fails with `origin_mismatch`. Then either fix the proxy headers
+or set `FILEARR_PUBLIC_BASE_URL` to the address you browse to. The bundled
+Caddy configurations already send the right headers.
+
+If the console is embedded in, or proxied under, another site, list that
+site's origin(s) in `FILEARR_ALLOWED_ORIGINS` (comma-separated
+`scheme://host[:port]`). Keep the list short when
+`FILEARR_SESSION_COOKIE_SAMESITE=none`: every listed origin can make
+state-changing requests with a signed-in user's cookie.
+
 ### Federated login (optional)
 
 - **OIDC SSO** — Authlib relying party (authorization-code + PKCE, JWKS ID-token
@@ -367,7 +396,12 @@ missing service bind refuses enumeration rather than pulling a partial tree.
   no transitive enumeration across a trust. Configure a list of endpoints in
   `FILEARR_LDAP_DIRECTORIES` (JSON), each with its own `server`, `bind_dn`,
   `bind_password`, bases and `domain`; omitted keys fall back to the global
-  `ldap_*` config. Every endpoint feeds the one `directory_objects` table —
+  `ldap_*` config, **except the service bind**. Only an endpoint whose
+  `server` is the login `ldap_server` inherits the global `bind_dn` and
+  `bind_password`. Any other endpoint binds with its own credentials, or with
+  none, so the stored service password is never sent to another host. Adding
+  such an endpoint without a password, while a global service password is
+  set, is refused with `422 secret_rebind_required`. Every endpoint feeds the one `directory_objects` table —
   Windows SIDs are globally unique, so there is no collision, and each row is
   tagged with the endpoint that produced it.
 - **Fault isolation:** an unreachable forest records a per-endpoint error and is
@@ -589,6 +623,12 @@ Custom roles are created from scratch or **cloned** from an existing role
 Guardrails: builtin roles cannot be deleted, a role that is still assigned to
 users cannot be deleted (reassign them first), and the builtin `admin` role can
 never lose its admin scope — so you cannot lock yourself out by editing it.
+More generally, Filearr refuses (`409 last_admin`) any change that would leave
+no enabled account with the admin scope, including LDAP and OIDC logins whose
+role map would demote the last admin (the account keeps its role, and a
+`role_demotion_refused` audit event records it). For recovery if you are locked
+out anyway, see [Upgrades → upgrading to this
+release](deployment/upgrades.md#release-admin-hardening).
 
 The **Compare roles** view shows a matrix of every scope and action against
 every role, plus who currently holds each role, so you can pick the least

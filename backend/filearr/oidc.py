@@ -623,13 +623,21 @@ class OIDCProvider:
 # --------------------------------------------------------------------------- #
 # Login-state persistence (single-use, TTL)                                   #
 # --------------------------------------------------------------------------- #
+async def _effective(session: AsyncSession):
+    """Env settings with the console-saved auth config overlaid — the one
+    source every auth reader uses (``authconfig.effective_settings``)."""
+    from filearr import authconfig
+
+    return await authconfig.effective_settings(session)
+
+
 async def create_login_state(
     session: AsyncSession, *, state: str, nonce: str, code_verifier: str, return_to: str
 ) -> None:
     """Persist a login-state row and opportunistically sweep expired ones."""
     from filearr.models import OidcLoginState
 
-    cfg_ttl = get_settings().oidc_login_state_ttl_minutes
+    cfg_ttl = (await _effective(session)).oidc_login_state_ttl_minutes
     cutoff = datetime.now(UTC) - timedelta(minutes=cfg_ttl)
     await session.execute(delete(OidcLoginState).where(OidcLoginState.created_at < cutoff))
     session.add(
@@ -658,7 +666,7 @@ async def consume_login_state(session: AsyncSession, state: str):
     )
     await session.delete(row)
     await session.flush()
-    ttl = get_settings().oidc_login_state_ttl_minutes
+    ttl = (await _effective(session)).oidc_login_state_ttl_minutes
     created_aware = created if created.tzinfo else created.replace(tzinfo=UTC)
     if datetime.now(UTC) - created_aware > timedelta(minutes=ttl):
         raise OIDCError("expired_state", "login state expired")
@@ -673,6 +681,10 @@ class ProvisionResult:
     principal_id: str
     role_changed: bool
     groups_changed: bool
+    # Set when the mapped role would have demoted the last enabled admin and
+    # the current role was kept instead: {"from_role", "to_role"} (I-4). The
+    # login endpoint audits it after its commit.
+    role_demotion_refused: dict | None = None
 
 
 async def _unique_username(session: AsyncSession, base: str) -> str:
@@ -709,7 +721,9 @@ async def provision_principal(session: AsyncSession, auth_result) -> ProvisionRe
     disabled principal is refused. Role mapping is applied on EVERY login."""
     from filearr.models import Principal, User
 
-    settings = get_settings()
+    # Console-saved OIDC config (link-by-email, auto-provision) must apply at
+    # login, so read the GUI-over-env overlay, never raw env (CLAUDE.md).
+    settings = await _effective(session)
     hint = auth_result.session_hint
     issuer = hint["issuer"]
     subject = auth_result.external_subject
@@ -774,10 +788,16 @@ async def provision_principal(session: AsyncSession, auth_result) -> ProvisionRe
     if principal.disabled_at is not None:
         raise OIDCError("disabled", "account is disabled")
 
-    # Role mapping applied every login.
-    role_changed = principal.global_role != role
+    # Role mapping applied every login — except a demotion of the last enabled
+    # admin, which keeps the current role (I-4).
+    from filearr.admin_guard import sso_role_for_login
+
+    applied, demotion_refused = await sso_role_for_login(
+        session, principal, role, method="oidc"
+    )
+    role_changed = principal.global_role != applied
     if role_changed:
-        principal.global_role = role
+        principal.global_role = applied
     user.last_login_at = datetime.now(UTC)
 
     groups_changed = await _sync_groups(session, principal.id, auth_result.external_groups)
@@ -785,4 +805,5 @@ async def provision_principal(session: AsyncSession, auth_result) -> ProvisionRe
         principal_id=str(principal.id),
         role_changed=role_changed,
         groups_changed=groups_changed,
+        role_demotion_refused=demotion_refused,
     )

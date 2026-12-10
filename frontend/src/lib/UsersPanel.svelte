@@ -3,10 +3,14 @@
   import { onMount } from "svelte";
   import {
     listUsers, createUser, updateUser, deleteUser, listRoles,
-    friendlyError, type AuthPrincipal, type RoleDef,
+    errorStatus, friendlyError, type AuthPrincipal, type RoleDef,
   } from "./api";
-  import { numOrNull } from "./numInput";
+  import { refreshGate } from "./refreshGate";
   import { focusPanel, focusRowButton } from "./rowPanel";
+  import {
+    buildUserDetailsPatch, detailsDraft, resetPasswordError, withRow,
+    type UserDetailsDraft, type UserDetailsErrors,
+  } from "./userPayload";
   import { Alert, Badge, Button, DataTable, Field, Input, Select, confirm, toneForStatus } from "./ui";
 
   // P6-T12 user management (admin). Lists local + federated accounts with a
@@ -14,6 +18,11 @@
   // delete. Federated (ldap/oidc/saml) accounts have no local password, so the
   // reset action is hidden for them. The details and password-reset editors
   // render below the table, keyed by the selected user.
+  // P8 I7: role/disable edits are optimistic and revert on failure; the server
+  // refuses (409 last_admin) anything that would leave no enabled admin, and
+  // that reason shows beside the row. `me` marks the signed-in user's row.
+  let { me = null }: { me?: AuthPrincipal | null } = $props();
+
   let loadError = $state("");
   let loading = $state(false);
   let users = $state<AuthPrincipal[]>([]);
@@ -21,9 +30,10 @@
   let roles = $state<RoleDef[]>([]);
 
   // Action errors, each shown next to the control that triggered it.
-  let rowError = $state(""); // role change, enable/disable, delete (row actions)
+  let rowErrors = $state<Record<string, string>>({}); // by user id: role, enable/disable, delete
   let addError = $state("");
   let detailsError = $state("");
+  let detailsFieldErrors = $state<UserDetailsErrors>({});
   let resetError = $state("");
 
   // create form
@@ -32,18 +42,15 @@
   let nuRole = $state("user");
   let nuEmail = $state("");
 
-  // per-user details editor (profile + session-timeout overrides)
+  // per-user details editor (profile, email + session-timeout overrides)
   let openFor = $state<string | null>(null);
-  let dDisplay = $state("");
-  let dPhone = $state("");
-  // type="number" inputs: bind:value writes a number, or null when emptied.
-  let dIdle = $state<number | null>(null);
-  let dTtl = $state<number | null>(null);
+  let dDraft = $state<UserDetailsDraft>({ email: "", displayName: "", phone: "", idle: null, ttl: null });
   let dSaved = $state(false);
 
   // password reset
   let resetFor = $state<string | null>(null);
   let resetPass = $state("");
+  let resetConfirm = $state("");
 
   // Below-table panels: ids for aria-controls and focus (see rowPanel.ts).
   const uid = $props.id();
@@ -52,8 +59,9 @@
 
   const detailsUser = $derived(openFor ? users.find((u) => u.id === openFor) ?? null : null);
   const resetUser = $derived(resetFor ? users.find((u) => u.id === resetFor) ?? null : null);
+  const isMe = (u: AuthPrincipal) => !!me && me.id === u.id;
 
-  async function refresh() {
+  const refresh = refreshGate(async () => {
     loadError = "";
     loading = true;
     try {
@@ -68,24 +76,28 @@
     }
     loading = false;
     if (roles.length && !roles.some((r) => r.name === nuRole)) nuRole = roles[0].name;
+  });
+  onMount(() => void refresh());
+
+  function setRowError(id: string, text: string) {
+    const { [id]: _drop, ...rest } = rowErrors;
+    rowErrors = text ? { ...rest, [id]: text } : rest;
   }
-  onMount(refresh);
 
   function openDetails(u: AuthPrincipal) {
     if (openFor === u.id) { openFor = null; return; }
     openFor = u.id;
     dSaved = false;
     detailsError = "";
-    dDisplay = u.display_name ?? "";
-    dPhone = u.phone ?? "";
-    dIdle = u.session_inactivity_hours ?? null;
-    dTtl = u.session_ttl_hours ?? null;
+    detailsFieldErrors = {};
+    dDraft = detailsDraft(u);
     void focusPanel(detailsPanelId(u.id));
   }
 
   function toggleReset(u: AuthPrincipal) {
     resetFor = resetFor === u.id ? null : u.id;
     resetPass = "";
+    resetConfirm = "";
     resetError = "";
     if (resetFor) void focusPanel(resetPanelId(u.id));
   }
@@ -94,32 +106,24 @@
   function closeReset(u: AuthPrincipal) {
     resetFor = null;
     resetPass = "";
+    resetConfirm = "";
     resetError = "";
     void focusRowButton("data-reset-for", u.id);
-  }
-
-  /** Blank or 0 -> 0 (clears the override); otherwise the parsed hours. */
-  function hoursOrClear(v: number | null): number | null {
-    if (v === null) return 0;
-    const n = numOrNull(v);
-    return n !== null && n >= 0 ? n : null;
   }
 
   async function saveDetails(u: AuthPrincipal, e: Event) {
     e.preventDefault();
     detailsError = "";
-    const idle = hoursOrClear(dIdle);
-    const ttl = hoursOrClear(dTtl);
-    if (idle === null || ttl === null) { detailsError = "Timeouts must be numbers of hours (0 or blank clears)."; return; }
+    dSaved = false;
+    const { patch, errors } = buildUserDetailsPatch(u, dDraft);
+    detailsFieldErrors = errors;
+    if (!patch) return;
+    if (!Object.keys(patch).length) { dSaved = true; return; }
     try {
-      await updateUser(u.id, {
-        display_name: dDisplay.trim(),
-        phone: dPhone.trim(),
-        session_inactivity_hours: idle,
-        session_ttl_hours: ttl,
-      });
+      const saved = await updateUser(u.id, patch);
+      users = withRow(users, u.id, saved);
       dSaved = true;
-      await refresh();
+      await refresh({ force: true });
     } catch (err) {
       detailsError = friendlyError(err, "save");
     }
@@ -137,35 +141,60 @@
       });
       nuName = ""; nuPass = ""; nuEmail = "";
       nuRole = roles.some((r) => r.name === "user") ? "user" : (roles[0]?.name ?? "user");
-      await refresh();
+      await refresh({ force: true });
     } catch (e) {
       addError = friendlyError(e);
     }
   }
 
-  async function setRole(u: AuthPrincipal, role: string) {
-    rowError = "";
+  /** Apply `fields` to the row now, PATCH, and put the row back if the server
+   *  says no (I7: the select/badge must not keep a rejected value). */
+  async function optimistic(u: AuthPrincipal, fields: Partial<AuthPrincipal>, verb: string) {
+    setRowError(u.id, "");
+    const before: Partial<AuthPrincipal> = {};
+    for (const k of Object.keys(fields) as (keyof AuthPrincipal)[]) (before as Record<string, unknown>)[k] = u[k];
+    users = withRow(users, u.id, fields);
     try {
-      await updateUser(u.id, { global_role: role });
-      await refresh();
+      await updateUser(u.id, fields as Parameters<typeof updateUser>[1]);
     } catch (e) {
-      rowError = friendlyError(e);
+      users = withRow(users, u.id, before);
+      setRowError(u.id, friendlyError(e, verb));
     }
+    await refresh({ force: true });
+  }
+
+  async function setRole(u: AuthPrincipal, role: string, select: HTMLSelectElement) {
+    if (role === u.global_role) return;
+    if (isMe(u)) {
+      const ok = await confirm({
+        title: `Change your own role to "${role}"?`,
+        message: "You are signed out everywhere, and you may lose access to this page.",
+        confirmLabel: "Change my role",
+        tone: "danger",
+      });
+      // The <select> already shows the new value; put it back.
+      if (!ok) { select.value = u.global_role; return; }
+    }
+    await optimistic(u, { global_role: role }, "change this role");
   }
 
   async function toggleDisabled(u: AuthPrincipal) {
-    rowError = "";
-    try {
-      await updateUser(u.id, { disabled: !u.disabled });
-      await refresh();
-    } catch (e) {
-      rowError = friendlyError(e);
+    if (isMe(u) && !u.disabled) {
+      const ok = await confirm({
+        title: "Disable your own account?",
+        message: "You are signed out at once and cannot sign back in until another admin enables you.",
+        confirmLabel: "Disable me",
+        tone: "danger",
+      });
+      if (!ok) return;
     }
+    await optimistic(u, { disabled: !u.disabled }, u.disabled ? "enable this user" : "disable this user");
   }
 
   async function doReset(u: AuthPrincipal, e: Event) {
     e.preventDefault();
-    resetError = "";
+    resetError = resetPasswordError(resetPass, resetConfirm);
+    if (resetError) return;
     try {
       await updateUser(u.id, { password: resetPass });
       closeReset(u);
@@ -176,19 +205,22 @@
 
   async function remove(u: AuthPrincipal) {
     const ok = await confirm({
-      title: `Delete user "${u.username}"?`,
-      message: "This cannot be undone.",
-      confirmLabel: "Delete user",
+      title: isMe(u) ? "Delete your own account?" : `Delete user "${u.username}"?`,
+      message: isMe(u) ? "You are signed out at once. This cannot be undone." : "This cannot be undone.",
+      confirmLabel: isMe(u) ? "Delete me" : "Delete user",
       tone: "danger",
     });
     if (!ok) return;
-    rowError = "";
+    setRowError(u.id, "");
     try {
       await deleteUser(u.id);
-      await refresh();
+      if (openFor === u.id) openFor = null;
+      if (resetFor === u.id) resetFor = null;
     } catch (e) {
-      rowError = friendlyError(e);
+      // 404: already deleted elsewhere — the outcome asked for.
+      if (errorStatus(e) !== 404) setRowError(u.id, friendlyError(e, "delete this user"));
     }
+    await refresh({ force: true });
   }
 
   function providerBadge(p: string | undefined): string {
@@ -199,10 +231,10 @@
 
 {#snippet userCell(u: AuthPrincipal)}
   {#if u.display_name}
-    <span class="font-medium">{u.display_name}</span>
+    <span class="font-medium">{u.display_name}</span>{#if isMe(u)} <span class="text-xs text-muted">(you)</span>{/if}
     <div class="text-xs text-muted">{u.username}{#if u.email} · {u.email}{/if}</div>
   {:else}
-    <span class="font-medium">{u.username}</span>
+    <span class="font-medium">{u.username}</span>{#if isMe(u)} <span class="text-xs text-muted">(you)</span>{/if}
     {#if u.email}<span class="ml-1 text-xs text-muted">{u.email}</span>{/if}
   {/if}
 {/snippet}
@@ -214,7 +246,7 @@
 
 {#snippet roleCell(u: AuthPrincipal)}
   <Select size="sm" aria-label="Role for {u.username}" value={u.global_role}
-    onchange={(e) => setRole(u, e.currentTarget.value)}>
+    onchange={(e) => setRole(u, e.currentTarget.value, e.currentTarget)}>
     {#each roles as r (r.name)}
       <option value={r.name}>{r.display_name || r.name}</option>
     {/each}
@@ -250,6 +282,9 @@
     {/if}
     <Button size="sm" variant="danger" onclick={() => remove(u)}>delete</Button>
   </div>
+  {#if rowErrors[u.id]}
+    <Alert tone="danger" class="mt-1 text-left" onDismiss={() => setRowError(u.id, "")}>{rowErrors[u.id]}</Alert>
+  {/if}
 {/snippet}
 
 <section class="mt-8">
@@ -275,12 +310,9 @@
     rowKey={(u) => u.id}
     {loading}
     error={loadError || null}
-    onRetry={refresh}
+    onRetry={() => void refresh({ force: true })}
     emptyMessage="No users yet. Add one with the form below."
   />
-  {#if rowError}
-    <Alert tone="danger" class="mt-2" onDismiss={() => (rowError = "")}>{rowError}</Alert>
-  {/if}
 
   {#if resetUser}
     {#key resetUser.id}
@@ -292,7 +324,10 @@
           <Field label="New password (min 8)" class="w-64">
             <Input type="password" autocomplete="new-password" bind:value={resetPass} />
           </Field>
-          <Button type="submit" variant="primary" disabled={resetPass.length < 8}>save</Button>
+          <Field label="Confirm new password" class="w-64">
+            <Input type="password" autocomplete="new-password" bind:value={resetConfirm} />
+          </Field>
+          <Button type="submit" variant="primary" disabled={resetPass.length < 8 || !resetConfirm}>save</Button>
           <Button variant="secondary" onclick={() => closeReset(resetUser)}>cancel</Button>
         </div>
         {#if resetError}
@@ -309,13 +344,16 @@
         class="mt-3 rounded-control border border-border bg-surface-2 p-3">
         <h3 id="{detailsPanelId(u.id)}-heading" class="text-sm font-semibold">Details: {u.display_name || u.username}</h3>
         <form onsubmit={(e) => saveDetails(u, e)} class="mt-2 flex flex-wrap items-end gap-2">
-          <Field label="Display name"><Input bind:value={dDisplay} /></Field>
-          <Field label="Phone"><Input bind:value={dPhone} /></Field>
-          <Field label="Idle timeout (h)" class="w-28">
-            <Input type="number" min="0" step="any" placeholder="global" bind:value={dIdle} />
+          <Field label="Display name"><Input bind:value={dDraft.displayName} /></Field>
+          <Field label="Email" error={detailsFieldErrors.email}>
+            <Input type="email" autocomplete="off" bind:value={dDraft.email} />
           </Field>
-          <Field label="Absolute lifetime (h)" class="w-36">
-            <Input type="number" min="0" step="any" placeholder="global" bind:value={dTtl} />
+          <Field label="Phone"><Input bind:value={dDraft.phone} /></Field>
+          <Field label="Idle timeout (h)" class="w-28" error={detailsFieldErrors.idle}>
+            <Input type="number" min="0" step="any" placeholder="global" bind:value={dDraft.idle} />
+          </Field>
+          <Field label="Absolute lifetime (h)" class="w-36" error={detailsFieldErrors.ttl}>
+            <Input type="number" min="0" step="any" placeholder="global" bind:value={dDraft.ttl} />
           </Field>
           <Button type="submit" variant="primary">Save</Button>
           {#if dSaved}<span class="text-xs text-ok" role="status">saved</span>{/if}

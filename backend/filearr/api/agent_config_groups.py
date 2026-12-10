@@ -94,6 +94,22 @@ class ConfigGroupUpdateIn(BaseModel):
     #: Free-text note stored on the published snapshot ("why did this change?").
     note: str | None = Field(default=None, max_length=1024)
     rollout: RolloutRequestIn | None = None
+    #: P8 I19 optimistic concurrency: the ``latest_version`` the editor loaded
+    #: (the newest published snapshot). Absent = no precondition (last write
+    #: wins, as before); a mismatch is a 409 ``version_conflict``.
+    if_version: int | None = Field(default=None, ge=1)
+    #: P8 I26 (ruling 6): a publish on a group with a live rollout is refused
+    #: (409 ``rollout_active``) unless this is set, in which case the live
+    #: rollout is cancelled in the same transaction as the publish.
+    supersede_rollout: bool = False
+
+
+class ReorderIn(BaseModel):
+    """P8 I19: the COMPLETE non-system group set in the new merge order —
+    index 0 merges first (lowest priority, just above Global), the last entry
+    wins. Exactly the ids ``GET /agents/config-groups`` lists minus Global."""
+
+    group_ids: list[uuid.UUID] = Field(max_length=10_000)
 
 
 class RollbackIn(BaseModel):
@@ -123,6 +139,11 @@ class ConfigGroupOut(BaseModel):
     priority: int
     is_system: bool
     current_version: int
+    #: The NEWEST published snapshot version (P8 I19 review fix). Equals
+    #: ``current_version`` unless a version was published behind a rollout —
+    #: live, or since cancelled — in which case the group's documents above ARE
+    #: that newer snapshot. This is the value to send back as ``if_version``.
+    latest_version: int
     #: Explicit members. For **Global** this is the total agent count — its
     #: membership is implicit, so a literal count of join rows would say 0 for
     #: the group every agent is in.
@@ -317,8 +338,21 @@ def _active_rollout_out(rollout: AgentConfigRollout | None) -> ActiveRolloutOut 
     )
 
 
+async def _latest_versions(
+    session: AsyncSession, group_ids: list[uuid.UUID] | None = None
+) -> dict[uuid.UUID, int]:
+    """``max(version)`` per group over the snapshot history — one grouped query."""
+    q = select(AgentConfigGroupVersion.group_id, func.max(AgentConfigGroupVersion.version))
+    if group_ids is not None:
+        q = q.where(AgentConfigGroupVersion.group_id.in_(group_ids))
+    return dict((await session.execute(q.group_by(AgentConfigGroupVersion.group_id))).all())
+
+
 def _group_out(
-    row: AgentConfigGroup, member_count: int, rollout: AgentConfigRollout | None
+    row: AgentConfigGroup,
+    member_count: int,
+    rollout: AgentConfigRollout | None,
+    latest_version: int | None = None,
 ) -> ConfigGroupOut:
     return ConfigGroupOut(
         id=row.id,
@@ -329,6 +363,7 @@ def _group_out(
         priority=row.priority,
         is_system=row.is_system,
         current_version=row.current_version,
+        latest_version=max(latest_version or 0, row.current_version),
         member_count=member_count,
         active_rollout=_active_rollout_out(rollout),
         created_at=row.created_at,
@@ -553,12 +588,23 @@ async def list_config_rollouts(
 async def _get_rollout(
     session: AsyncSession, rollout_id: uuid.UUID
 ) -> tuple[AgentConfigRollout, AgentConfigGroup]:
-    rollout = await session.get(AgentConfigRollout, rollout_id)
-    if rollout is None:
+    """The rollout and its group, both locked ``FOR UPDATE`` in the order every
+    rollout writer uses (group row first, then the rollout — PATCH publish,
+    rollback and the worker tick), so cancel/promote never act on a status a
+    concurrent writer has already changed (ledger 43)."""
+    group_id = (
+        await session.execute(
+            select(AgentConfigRollout.group_id).where(AgentConfigRollout.id == rollout_id)
+        )
+    ).scalar_one_or_none()
+    if group_id is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "no such rollout")
-    group = await session.get(AgentConfigGroup, rollout.group_id)
-    if group is None:  # pragma: no cover — FK CASCADE makes this unreachable
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "no such config group")
+    group = await session.get(AgentConfigGroup, group_id, with_for_update=True)
+    rollout = await session.get(
+        AgentConfigRollout, rollout_id, with_for_update=True, populate_existing=True
+    )
+    if group is None or rollout is None:  # pragma: no cover — deleted mid-request
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "no such rollout")
     return rollout, group
 
 
@@ -634,7 +680,9 @@ async def promote_config_rollout(
     if rollout.current_tier >= len(tiers) - 1:
         rollout.status = "completed"
         rollout.finished_at = now
-        group.current_version = rollout.target_version
+        # Forward-only, like the worker tick (ledger 43).
+        if (group.current_version or 0) < rollout.target_version:
+            group.current_version = rollout.target_version
     await session.commit()
     await audit.emit(
         audit.AGENT_CONFIG_ROLLOUT_PROMOTED,
@@ -665,6 +713,10 @@ async def list_config_groups(
     """Every config group in MERGE ORDER (ascending priority, then name) with its
     member count and live rollout — the same order resolution applies them in, so
     the table reads top-to-bottom as "what overrides what"."""
+    return await _all_group_outs(session)
+
+
+async def _all_group_outs(session: AsyncSession) -> list[ConfigGroupOut]:
     rows = list(
         (
             await session.execute(
@@ -686,11 +738,13 @@ async def list_config_groups(
             )
         ).scalars()
     }
+    latest = await _latest_versions(session)
     return [
         _group_out(
             r,
             total_agents if r.is_system else counts.get(r.id, 0),
             live.get(r.id),
+            latest.get(r.id),
         )
         for r in rows
     ]
@@ -747,7 +801,76 @@ async def create_config_group(
             "generation": snapshot.seq,
         },
     )
-    return _group_out(row, 0, None)
+    return _group_out(row, 0, None, snapshot.version)
+
+
+@router.post(
+    "/agents/config-groups/reorder",
+    response_model=list[ConfigGroupOut],
+    dependencies=[Depends(require_agents_enabled), Depends(require_scope("admin"))],
+)
+async def reorder_config_groups(
+    body: ReorderIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> list[ConfigGroupOut]:
+    """Replace the merge order of every non-system group in ONE transaction
+    (P8 I19) — the console's up/down arrows used to issue two priority PATCHes,
+    which could fail half-way (leaving a tie) or collide with a third group.
+
+    ``group_ids`` must be exactly the current non-system set (422 otherwise:
+    missing, duplicate, unknown, or Global — the permanent bottom layer is not
+    reorderable). The groups' existing priority values are kept as a pool and
+    handed out in the new order, bumped to be strictly ascending, so a swap
+    moves two numbers and never lands on a third group's. Every group row is
+    locked for the duration. One audit entry; no version is published
+    (priority is not part of a snapshot) and agents pick the new merge order up
+    on their next poll, exactly like a priority PATCH. Returns the full list,
+    as ``GET /agents/config-groups`` would."""
+    rows = list(
+        (
+            await session.execute(
+                select(AgentConfigGroup)
+                .where(AgentConfigGroup.is_system.is_(False))
+                .order_by(AgentConfigGroup.id)
+                .with_for_update()
+            )
+        ).scalars()
+    )
+    by_id = {r.id: r for r in rows}
+    ids = body.group_ids
+    if len(set(ids)) != len(ids):
+        raise HTTPException(422, "group_ids contains a duplicate id")
+    if set(ids) != set(by_id):
+        raise HTTPException(
+            422,
+            "group_ids must list every non-system config group exactly once "
+            "(the Global group is not reorderable) — reload the list and retry",
+        )
+    pool = sorted(r.priority for r in rows)
+    changes: list[dict[str, Any]] = []
+    prev = 0  # Global sits at 0: every other group stays strictly above it
+    for gid, base in zip(ids, pool, strict=True):
+        new = max(base, prev + 1)
+        prev = new
+        row = by_id[gid]
+        if row.priority != new:
+            changes.append({"group_id": str(gid), "from": row.priority, "to": new})
+            row.priority = new
+    if prev > 1_000_000:  # the PATCH bound; only reachable with priorities at the cap
+        await session.rollback()
+        raise HTTPException(
+            422,
+            "priorities are at their 1,000,000 ceiling — lower some first",
+        )
+    await session.commit()
+    await audit.emit(
+        audit.AGENT_CONFIG_GROUPS_REORDERED,
+        request=request,
+        principal_id=audit.actor_id(request),
+        details={"order": [str(g) for g in ids], "changes": changes},
+    )
+    return await _all_group_outs(session)
 
 
 @router.get(
@@ -777,7 +900,12 @@ async def get_config_group(
             )
         ).scalars()
     )
-    base = _group_out(row, members, await _live_rollout(session, row.id))
+    base = _group_out(
+        row,
+        members,
+        await _live_rollout(session, row.id),
+        (await _latest_versions(session, [row.id])).get(row.id),
+    )
     return ConfigGroupDetailOut(
         **base.model_dump(), versions=[_version_out(v) for v in versions]
     )
@@ -804,11 +932,18 @@ async def update_config_group(
     * **without** ``rollout`` — ``current_version`` moves to N+1 and every member
       picks it up on its next poll;
     * **with** ``rollout`` — ``current_version`` stays put and a rollout row
-      hands N+1 only to the agents inside the active tier. 409 if a live rollout
-      already exists for this group (two overlapping rollouts would each define a
-      different "active version" for the same agent). 422 if the tiers are
+      hands N+1 only to the agents inside the active tier. 422 if the tiers are
       malformed, or if a rollout is requested without a document change (there
       would be nothing to roll out).
+
+    Either kind of publish while this group has a LIVE rollout is a 409
+    ``{code: "rollout_active", rollout_id, target_version, rollout_status}``
+    unless ``supersede_rollout`` is true, which cancels that rollout in the same
+    transaction (P8 I26). ``if_version`` (the ``latest_version`` the editor
+    loaded) makes the edit conditional: 409 ``{code: "version_conflict",
+    current_version, latest_version}`` (both = the newest published version)
+    when it moved (P8 I19). An explicit ``description: null``
+    clears the description; an absent one keeps it.
 
     **Global** (``is_system``) rejects a ``name`` or ``priority`` change with 409
     — it is the permanent bottom layer and both properties are load-bearing. Its
@@ -817,9 +952,37 @@ async def update_config_group(
 
     A duplicate ``name`` is a 409. Nothing is pushed: agents pick the change up
     on their next poll (the ETag changes, so it is a 200, not a 304)."""
-    row = await session.get(AgentConfigGroup, group_id)
+    # Locked so the if_version check and the write are one atomic step.
+    row = await session.get(AgentConfigGroup, group_id, with_for_update=True)
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "no such config group")
+    if body.if_version is not None:
+        # Compare against the NEWEST published snapshot, not current_version:
+        # a phased publish (live or since cancelled) leaves current_version
+        # behind while the group's documents already hold the newer snapshot,
+        # so a stale editor would pass a current_version check and could then
+        # supersede the rollout, silently dropping that publish. max(snapshot
+        # version) rather than the live rollout's target also covers the
+        # cancelled case. Snapshot rows are only ever inserted under this row
+        # lock (publish / rollback), so the max is stable for this transaction.
+        latest = max(
+            (await _latest_versions(session, [row.id])).get(row.id, 0), row.current_version
+        )
+        if body.if_version != latest:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                {
+                    "code": "version_conflict",
+                    "message": (
+                        f"This group changed since you opened it (now version "
+                        f"{latest}, you edited version {body.if_version}). "
+                        "Reload it and re-apply your changes."
+                    ),
+                    # Both keys carry the newest published version.
+                    "current_version": latest,
+                    "latest_version": latest,
+                },
+            )
     if row.is_system and (body.name is not None or body.priority is not None):
         raise HTTPException(
             status.HTTP_409_CONFLICT,
@@ -836,8 +999,8 @@ async def update_config_group(
 
     if body.name is not None:
         row.name = body.name
-    if body.description is not None:
-        row.description = body.description
+    if "description" in body.model_fields_set:  # explicit null clears (P8 I19)
+        row.description = body.description or None
     if body.priority is not None:
         row.priority = body.priority
     if body.settings is not None:
@@ -849,16 +1012,35 @@ async def update_config_group(
 
     rollout: AgentConfigRollout | None = None
     snapshot: AgentConfigGroupVersion | None = None
+    superseded: AgentConfigRollout | None = None
     tiers: list[dict[str, int]] = []
     if document_changed:
         if body.rollout is not None:
             tiers = _validate_tiers_or_422(body.rollout.tiers)
-            if await _live_rollout(session, row.id) is not None:
+        # P8 I26 (ruling 6): ANY publish — immediate or phased — while a rollout
+        # is live would leave the covered slice on the rollout's older target
+        # (immediate) or define two active versions (phased). Refuse unless the
+        # editor explicitly supersedes it; then cancel it in this transaction.
+        live = await _live_rollout(session, row.id)
+        if live is not None:
+            if not body.supersede_rollout:
                 raise HTTPException(
                     status.HTTP_409_CONFLICT,
-                    "this group already has a live rollout — cancel or complete "
-                    "it before starting another",
+                    {
+                        "code": "rollout_active",
+                        "message": (
+                            f"A rollout of version {live.target_version} is in progress "
+                            "for this group. Cancel it and publish, or wait for it to "
+                            "complete."
+                        ),
+                        "rollout_id": str(live.id),
+                        "target_version": live.target_version,
+                        "rollout_status": live.status,
+                    },
                 )
+            live.status = "cancelled"
+            live.finished_at = datetime.now(UTC)
+            superseded = live
         snapshot = await _publish_version(
             session, row, actor=audit.actor_id(request), note=body.note
         )
@@ -904,6 +1086,19 @@ async def update_config_group(
                 "immediate": rollout is None,
             },
         )
+    if superseded is not None:
+        await audit.emit(
+            audit.AGENT_CONFIG_ROLLOUT_CANCELLED,
+            request=request,
+            principal_id=audit.actor_id(request),
+            details={
+                "rollout_id": str(superseded.id),
+                "group_id": str(row.id),
+                "group_name": row.name,
+                "target_version": superseded.target_version,
+                "reason": "superseded by publish",
+            },
+        )
     if rollout is not None:
         await audit.emit(
             audit.AGENT_CONFIG_ROLLOUT_CREATED,
@@ -919,7 +1114,12 @@ async def update_config_group(
         )
     counts = await _member_counts(session)
     members = await _agent_total(session) if row.is_system else counts.get(row.id, 0)
-    return _group_out(row, members, await _live_rollout(session, row.id))
+    return _group_out(
+        row,
+        members,
+        await _live_rollout(session, row.id),
+        (await _latest_versions(session, [row.id])).get(row.id),
+    )
 
 
 @router.delete(
@@ -1006,7 +1206,9 @@ async def rollback_config_group(
     wrong moment. For the same reason any LIVE rollout on this group is
     cancelled: leaving it running would keep handing the bad version to the
     covered slice while the rest recovered."""
-    group = await session.get(AgentConfigGroup, group_id)
+    # Locked like PATCH: snapshot inserts happen only under this row lock, so
+    # PATCH's if_version check against max(version) cannot race a rollback.
+    group = await session.get(AgentConfigGroup, group_id, with_for_update=True)
     if group is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "no such config group")
     target = (
@@ -1068,7 +1270,7 @@ async def rollback_config_group(
     members = (
         await _agent_total(session) if group.is_system else counts.get(group.id, 0)
     )
-    return _group_out(group, members, None)
+    return _group_out(group, members, None, snapshot.version)
 
 
 # --------------------------------------------------------------------------- #

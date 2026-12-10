@@ -211,6 +211,13 @@ async def oidc_callback(
         principal_id=result.principal_id,
         details={"method": "oidc"},
     )
+    if result.role_demotion_refused:
+        await audit.emit(
+            audit.ROLE_DEMOTION_REFUSED,
+            request=request,
+            principal_id=result.principal_id,
+            details={"method": "oidc", **result.role_demotion_refused},
+        )
     logger.info(
         "login success: principal=%s method=oidc ip=%s",
         result.principal_id,

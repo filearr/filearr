@@ -193,10 +193,12 @@ def endpoints_from_settings(s: Settings | None = None) -> list[DirectoryEndpoint
 
     ``ldap_directories`` (JSON list) → one endpoint per entry, each overriding
     the global ``ldap_*`` config for its own server/bind/bases/domain (omitted
-    keys fall back to the globals). EMPTY → a single endpoint from the global
-    ``ldap_directory_*`` config (back-compat). A malformed entry (no ``server``,
-    or an ``LdapConfig`` the transport policy rejects) raises :class:`LDAPError`
-    naming the offending endpoint, rather than silently dropping a forest."""
+    keys fall back to the globals — except the service bind DN/password, which
+    only an endpoint on the login ``ldap_server`` inherits). EMPTY → a single
+    endpoint from the global ``ldap_directory_*`` config (back-compat). A
+    malformed entry (no ``server``, or an ``LdapConfig`` the transport policy
+    rejects) raises :class:`LDAPError` naming the offending endpoint, rather
+    than silently dropping a forest."""
     s = s or get_settings()
     entries = s.ldap_directories or []
     if not entries:
@@ -212,13 +214,23 @@ def endpoints_from_settings(s: Settings | None = None) -> list[DirectoryEndpoint
         server = (entry.get("server") or "").strip()
         if not server:
             raise LDAPError("bad_directory", f"ldap_directories[{i}] has no 'server'")
+        # The global service bind (DN + password) is only inherited by an
+        # endpoint on the login server itself: falling back for any other
+        # server would hand the stored service password to whatever host an
+        # endpoint names (fix-wave re-review of I-3). Elsewhere an endpoint
+        # binds with its own credentials or none.
+        from filearr.authconfig import normalise_ldap_server
+
+        same = normalise_ldap_server(server) == normalise_ldap_server(s.ldap_server)
         # Build a per-endpoint Settings overlay so LdapConfig.from_settings keeps
         # owning the (security-critical) transport policy — no duplicate of it.
         overlay = {
             "ldap_enabled": True,
             "ldap_server": server,
-            "ldap_bind_dn": entry.get("bind_dn", s.ldap_bind_dn),
-            "ldap_bind_password": entry.get("bind_password", s.ldap_bind_password),
+            "ldap_bind_dn": entry.get("bind_dn", s.ldap_bind_dn if same else None),
+            "ldap_bind_password": entry.get(
+                "bind_password", s.ldap_bind_password if same else None
+            ),
             "ldap_start_tls": entry.get("start_tls", s.ldap_start_tls),
             "ldap_allow_plaintext": entry.get("allow_plaintext", s.ldap_allow_plaintext),
             "ldap_tls_verify": entry.get("tls_verify", s.ldap_tls_verify),

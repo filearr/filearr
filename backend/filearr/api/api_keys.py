@@ -57,8 +57,11 @@ class MintRequest(BaseModel):
                 raise ValueError(f"unknown scope {s!r}; valid: {', '.join(VALID_SCOPES)}")
             if s not in out:
                 out.append(s)
+        # P8 I9: store the implication explicitly (admin ⇒ write ⇒ read) so a
+        # key minted with only "write" can also read, as the scope help says.
+        expanded = security.expand_scopes(out)
         # Canonical order for display.
-        return [s for s in VALID_SCOPES if s in out]
+        return [s for s in VALID_SCOPES if s in expanded]
 
 
 def _row(k: ApiKey, owner_name: str | None = None) -> dict:

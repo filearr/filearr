@@ -2,9 +2,10 @@
   import { createRawSnippet, onMount, type Snippet } from "svelte";
   import RoleForm from "./RoleForm.svelte";
   import {
-    listRoles, compareRoles, deleteRole, friendlyError,
+    listRoles, compareRoles, deleteRole, errorStatus, friendlyError,
     type RoleDef, type RoleCompare,
   } from "./api";
+  import { refreshGate } from "./refreshGate";
   import { Alert, Badge, Button, DataTable, confirm } from "./ui";
 
   // Roles admin panel (2026-08-16): list/create/edit/delete roles and a
@@ -13,14 +14,16 @@
   // admin scope bypasses path grants entirely.
   let loadError = $state("");
   let loading = $state(false);
-  let deleteError = $state("");
+  // Delete failures, keyed by role name, shown beside that row's button.
+  let rowErrors = $state<Record<string, string>>({});
   let roles = $state<RoleDef[]>([]);
   let cmp = $state<RoleCompare | null>(null);
   let showCompare = $state(false);
   // null = closed, "new" = create form, otherwise the role name being edited
   let editing = $state<string | "new" | null>(null);
 
-  async function refresh() {
+  // One refresh at a time; an action's forced refresh runs after it (P8).
+  const refresh = refreshGate(async () => {
     loadError = "";
     loading = true;
     try {
@@ -29,33 +32,42 @@
       loadError = friendlyError(e);
     }
     loading = false;
-  }
-  onMount(refresh);
+  });
+  onMount(() => void refresh());
 
   const editRole = $derived(editing && editing !== "new" ? roles.find((r) => r.name === editing) ?? null : null);
 
+  // M11: only builtins are blocked client-side. The per-row user count can be
+  // stale after a user edit, so "in use" is the server's call (409
+  // role_in_use, a fresh count) and its message shows beside the row.
   function deleteReason(r: RoleDef): string {
-    if (r.builtin) return "Builtin roles cannot be deleted";
-    if (r.users > 0) return `In use by ${r.users} user${r.users === 1 ? "" : "s"} — reassign them first`;
-    return "";
+    return r.builtin ? "Builtin roles cannot be deleted" : "";
+  }
+  function setRowError(name: string, text: string) {
+    const { [name]: _drop, ...rest } = rowErrors;
+    rowErrors = text ? { ...rest, [name]: text } : rest;
   }
   async function remove(r: RoleDef) {
     const ok = await confirm({
       title: `Delete role "${r.display_name || r.name}"?`,
+      message: r.users > 0
+        ? `${r.users} user${r.users === 1 ? " was" : "s were"} on it at the last refresh — the server refuses while anyone still is.`
+        : undefined,
       confirmLabel: "Delete role",
       tone: "danger",
     });
     if (!ok) return;
-    deleteError = "";
+    setRowError(r.name, "");
     try {
       await deleteRole(r.name);
       if (editing === r.name) editing = null;
-      await refresh();
     } catch (e) {
-      deleteError = friendlyError(e, "delete");
+      // 404: already deleted elsewhere — the outcome asked for.
+      if (errorStatus(e) !== 404) setRowError(r.name, friendlyError(e, "delete this role"));
     }
+    await refresh({ force: true });
   }
-  function onFormDone() { editing = null; refresh(); }
+  function onFormDone() { editing = null; void refresh({ force: true }); }
 
   const cell = (role: string, key: string) => !!cmp?.matrix?.[role]?.[key];
 
@@ -153,6 +165,9 @@
     <Button size="sm" variant="danger" disabled={!!deleteReason(r)} title={deleteReason(r)}
       onclick={() => remove(r)}>delete</Button>
   </div>
+  {#if rowErrors[r.name]}
+    <Alert tone="danger" class="mt-1 text-left" onDismiss={() => setRowError(r.name, "")}>{rowErrors[r.name]}</Alert>
+  {/if}
 {/snippet}
 
 {#snippet permissionCell(row: MatrixRow)}
@@ -194,12 +209,9 @@
     rowKey={(r) => r.name}
     {loading}
     error={loadError || null}
-    onRetry={refresh}
+    onRetry={() => void refresh({ force: true })}
     emptyMessage="No roles yet. Create one with New role."
   />
-  {#if deleteError}
-    <Alert tone="danger" class="mt-2" onDismiss={() => (deleteError = "")}>{deleteError}</Alert>
-  {/if}
 
   {#if editing === "new"}
     <RoleForm {roles} meta={cmp} onDone={onFormDone} onCancel={() => (editing = null)} />

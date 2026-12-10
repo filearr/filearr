@@ -51,7 +51,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from filearr import agent_config, audit, update_gate
 from filearr.api import agent_dist
-from filearr.api.agent_commands import _authenticate_agent
+from filearr.api.agent_commands import _authenticate_agent, ensure_not_pending
 from filearr.api.agents import require_agents_enabled
 from filearr.config import Settings, get_settings
 from filearr.db import get_session
@@ -677,7 +677,7 @@ class SelfUpdateOut(BaseModel):
     "/agents/{agent_id}/self-update",
     response_model=SelfUpdateOut,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_agents_enabled), Depends(require_scope("write"))],
+    dependencies=[Depends(require_agents_enabled), Depends(require_scope("admin"))],
 )
 async def trigger_self_update(
     agent_id: uuid.UUID,
@@ -695,6 +695,7 @@ async def trigger_self_update(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "no such agent")
     if agent.revoked_at is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, "agent revoked")
+    ensure_not_pending(agent)
     if (agent.capabilities or {}).get("container"):
         raise HTTPException(
             status.HTTP_409_CONFLICT,

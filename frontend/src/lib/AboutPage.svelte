@@ -28,6 +28,7 @@
     serviceCell,
     shortSha,
     toolCell,
+    platformLabel,
     type About,
     type Cell,
     type FrontendStack,
@@ -150,10 +151,12 @@
             {app.python_version}
           </dd>
         </div>
-        <div class="flex gap-2">
-          <dt class="w-36 shrink-0 text-muted">Platform</dt>
-          <dd class="break-all text-slate-800 dark:text-slate-100">{app.platform} · {app.machine}</dd>
-        </div>
+        {#if platformLabel(app)}
+          <div class="flex gap-2">
+            <dt class="w-36 shrink-0 text-muted">Platform</dt>
+            <dd class="break-all text-slate-800 dark:text-slate-100">{platformLabel(app)}</dd>
+          </div>
+        {/if}
         <div class="flex gap-2">
           <dt class="w-36 shrink-0 text-muted">License</dt>
           <dd>
@@ -419,9 +422,9 @@
               <td class="py-1.5 break-all">
                 {#if e.downloaded}
                   <span class="text-slate-800 dark:text-slate-100">{formatBytes(e.size)}</span>
-                  <span class="font-mono text-slate-600 dark:text-slate-400"> · {e.path}</span>
+                  {#if e.path}<span class="font-mono text-slate-600 dark:text-slate-400"> · {e.path}</span>{/if}
                 {:else}
-                  <span class="text-slate-600 dark:text-slate-400">nothing cached under {e.cache_dir}</span>
+                  <span class="text-slate-600 dark:text-slate-400">nothing cached{e.cache_dir ? ` under ${e.cache_dir}` : ""}</span>
                 {/if}
               </td>
             </tr>

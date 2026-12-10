@@ -371,3 +371,55 @@ async def test_versions_query_is_scoped_to_the_agents_groups(maker):
             await resolve_effective_config(s, await s.get(Agent, agent_id))
         ).document
     assert "leaked" not in doc
+
+
+# --------------------------------------------------------------------------- #
+# Fix wave (ledger 43): the tick races a superseding publish                   #
+# --------------------------------------------------------------------------- #
+async def test_tick_does_not_resurrect_a_rollout_superseded_mid_tick(maker):
+    """A publish that supersedes the live rollout (PATCH: group row locked,
+    rollout cancelled, current_version moved on) commits WHILE the tick is
+    working on that rollout. The tick must wait for it, see ``cancelled`` and
+    leave both the rollout and ``current_version`` alone — never write
+    ``completed`` over the cancel or move the version backwards."""
+    import asyncio
+
+    gid = await _group_with_two_versions(maker)
+    rid = await _add_rollout(maker, gid, [{"percent": 100, "delay_minutes": 0}])
+    async with maker() as holder:
+        # The PATCH path's lock order: group row first, then the rollout.
+        g = (
+            await holder.execute(
+                select(AgentConfigGroup).where(AgentConfigGroup.id == gid).with_for_update()
+            )
+        ).scalar_one()
+        r = await holder.get(AgentConfigRollout, rid)
+        r.status = "cancelled"
+        r.finished_at = T0
+        holder.add(
+            AgentConfigGroupVersion(group_id=gid, version=3, settings={}, policy={})
+        )
+        g.current_version = 3
+        await holder.flush()
+        tick = asyncio.create_task(_advance_config_rollouts(T0))
+        await asyncio.sleep(0.5)  # the tick scans, then blocks on our locks
+        assert not tick.done()
+        await holder.commit()
+    advanced = await asyncio.wait_for(tick, timeout=10)
+    assert advanced == []
+    assert (await _rollout(maker, rid)).status == "cancelled"
+    async with maker() as s:
+        assert (await s.get(AgentConfigGroup, gid)).current_version == 3
+
+
+async def test_completion_never_moves_current_version_backwards(maker):
+    gid = await _group_with_two_versions(maker)
+    rid = await _add_rollout(maker, gid, [{"percent": 100, "delay_minutes": 0}])
+    async with maker() as s:
+        s.add(AgentConfigGroupVersion(group_id=gid, version=3, settings={}, policy={}))
+        (await s.get(AgentConfigGroup, gid)).current_version = 3
+        await s.commit()
+    assert await _advance_config_rollouts(T0) == [str(rid)]
+    assert (await _rollout(maker, rid)).status == "completed"
+    async with maker() as s:
+        assert (await s.get(AgentConfigGroup, gid)).current_version == 3

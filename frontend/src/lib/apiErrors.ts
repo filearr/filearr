@@ -94,10 +94,18 @@ function detailText(detail: unknown): string {
   if (typeof detail === "string") return detail.trim();
   if (Array.isArray(detail)) return detail.map(pydanticItem).filter(Boolean).join("; ");
   if (detail && typeof detail === "object") {
+    const m = (detail as { message?: unknown }).message;
+    if (typeof m === "string" && m.trim()) return m.trim();
     const v = (detail as { validation?: unknown }).validation;
     if (Array.isArray(v)) return v.map(validationItem).filter(Boolean).join("; ");
   }
   return "";
+}
+
+function structuredMessage(detail: unknown): string {
+  if (!detail || typeof detail !== "object" || Array.isArray(detail)) return "";
+  const m = (detail as { message?: unknown }).message;
+  return typeof m === "string" ? m.trim() : "";
 }
 
 function statusSentence(status: number, verb: string | undefined): string {
@@ -123,8 +131,11 @@ export function errorMessage(e: unknown, opts: { verb?: string } = {}): string {
       const text = detailText(e.detail).replace(/[.\s]+$/, "") || "Too many requests";
       return `${text}. Try again in ${e.retryAfter} s.`;
     }
-    // 401/403/404 always get the status sentence: the backend's detail there
-    // ("Missing bearer token") is not user language.
+    // A structured detail ({code, message}) is written for people: it wins on
+    // every status except 401 (the session sentence tells you to sign in).
+    if (e.status !== 401 && structuredMessage(e.detail)) return structuredMessage(e.detail);
+    // 401/403/404 otherwise get the status sentence: the backend's string
+    // detail there ("Missing bearer token") is not user language.
     if (e.status !== 401 && e.status !== 403 && e.status !== 404) {
       const text = detailText(e.detail);
       if (text) return text;
@@ -146,6 +157,15 @@ export function errorMessage(e: unknown, opts: { verb?: string } = {}): string {
 /** The HTTP status of an ApiError, else null. */
 export function errorStatus(e: unknown): number | null {
   return e instanceof ApiError ? e.status : null;
+}
+
+/** The machine code of a structured error (``detail.code``), else null. */
+export function errorCode(e: unknown): string | null {
+  if (!(e instanceof ApiError)) return null;
+  const d = e.detail;
+  if (!d || typeof d !== "object" || Array.isArray(d)) return null;
+  const c = (d as { code?: unknown }).code;
+  return typeof c === "string" && c ? c : null;
 }
 
 /** Legacy name kept for existing callers: ``errorMessage`` with a verb. */

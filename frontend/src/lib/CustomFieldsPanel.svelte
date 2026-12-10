@@ -13,6 +13,7 @@
     createCustomField,
     deleteCustomField,
     listCustomFields,
+    getTaxonomy,
     updateCustomField,
     type CustomField,
     type CustomFieldType,
@@ -38,6 +39,7 @@
   let cLabel = $state("");
   let cType = $state<CustomFieldType>("string");
   let cLibraryIds = $state<string[]>([]);
+  let cAppliesTo = $state<string[]>([]);
   let cFacetable = $state(false);
   let cSortable = $state(false);
   let cRequired = $state(false);
@@ -48,11 +50,21 @@
   let editing = $state<CustomField | null>(null);
   let eLabel = $state("");
   let eLibraryIds = $state<string[]>([]);
+  let eAppliesTo = $state<string[]>([]);
   let eFacetable = $state(false);
   let eSortable = $state(false);
   let eRequired = $state(false);
   let eSelectOptions = $state("");
   let saving = $state(false);
+
+  // applies_to is a list of file_category keys (the taxonomy's categories).
+  let categories = $state<{ key: string; label: string }[]>([]);
+  const catLabel = (key: string) => categories.find((c) => c.key === key)?.label ?? key;
+  // Keep a stored key that is no longer a category visible so it can be unchecked.
+  const catChoices = (selected: string[]) => [
+    ...categories,
+    ...selected.filter((k) => !categories.some((c) => c.key === k)).map((k) => ({ key: k, label: `${k} (unknown)` })),
+  ];
 
   const libName = (id: string) => libraries.find((l) => l.id === id)?.name ?? id;
 
@@ -68,7 +80,13 @@
     }
   }
 
-  onMount(refresh);
+  onMount(() => {
+    void refresh();
+    // Non-fatal: without the taxonomy the applies-to chips just stay empty.
+    getTaxonomy()
+      .then((t) => (categories = t.tree.map((n) => ({ key: n.category.key, label: n.category.label }))))
+      .catch(() => (categories = []));
+  });
 
   function toggle(list: string[], id: string): string[] {
     return list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
@@ -84,6 +102,7 @@
         label: cLabel || cName,
         data_type: cType,
         library_ids: cLibraryIds,
+        applies_to: cAppliesTo,
         facetable: cFacetable,
         sortable: cSortable,
         required: cRequired,
@@ -96,6 +115,7 @@
       cLabel = "";
       cType = "string";
       cLibraryIds = [];
+      cAppliesTo = [];
       cFacetable = cSortable = cRequired = false;
       cSelectOptions = "";
       invalidateCustomFields(); // A44: item details and the bulk bar refetch
@@ -112,6 +132,7 @@
     editing = f;
     eLabel = f.label;
     eLibraryIds = [...f.library_ids];
+    eAppliesTo = [...(f.applies_to ?? [])];
     eFacetable = f.facetable;
     eSortable = f.sortable;
     eRequired = f.required;
@@ -124,6 +145,7 @@
     !!editing &&
       (eLabel !== editing.label ||
         !sameIds(eLibraryIds, editing.library_ids) ||
+        !sameIds(eAppliesTo, editing.applies_to ?? []) ||
         eFacetable !== editing.facetable ||
         eSortable !== editing.sortable ||
         eRequired !== editing.required ||
@@ -138,6 +160,7 @@
       await updateCustomField(editing.id, {
         label: eLabel,
         library_ids: eLibraryIds,
+        applies_to: eAppliesTo,
         facetable: eFacetable,
         sortable: eSortable,
         required: eRequired,
@@ -182,6 +205,9 @@
 {#snippet librariesCell(f: CustomField)}
   <span class="text-xs text-muted">{f.library_ids.length === 0 ? "all" : f.library_ids.map(libName).join(", ")}</span>
 {/snippet}
+{#snippet appliesCell(f: CustomField)}
+  <span class="text-xs text-muted">{(f.applies_to ?? []).length === 0 ? "all" : f.applies_to.map(catLabel).join(", ")}</span>
+{/snippet}
 {#snippet facetCell(f: CustomField)}{f.facetable ? "✓" : "—"}{/snippet}
 {#snippet sortCell(f: CustomField)}{f.sortable ? "✓" : "—"}{/snippet}
 {#snippet reqCell(f: CustomField)}{f.required ? "✓" : "—"}{/snippet}
@@ -205,6 +231,18 @@
   </div>
 {/snippet}
 
+<!-- File-type (category) chips: same bespoke toggle as the library chips. -->
+{#snippet categoryChips(selected: string[], onToggle: (key: string) => void)}
+  <div class="flex flex-wrap gap-2">
+    {#each catChoices(selected) as c (c.key)}
+      <button type="button" aria-pressed={selected.includes(c.key)}
+        class="rounded-full border px-3 py-1 text-sm {selected.includes(c.key) ? 'border-transparent bg-accent text-accent-fg' : 'border-border-strong text-fg'}"
+        onclick={() => onToggle(c.key)}>{c.label}</button>
+    {/each}
+    <span class="self-center text-xs text-muted">(none = all file types)</span>
+  </div>
+{/snippet}
+
 <section class="mt-8">
   <h2 class="text-lg font-semibold">Custom fields</h2>
   <p class="mt-1 max-w-2xl text-xs text-slate-500">
@@ -222,6 +260,7 @@
       { key: "label", label: "Label" },
       { key: "data_type", label: "Type", cell: typeCell },
       { key: "library_ids", label: "Libraries", cell: librariesCell },
+      { key: "applies_to", label: "File types", cell: appliesCell },
       { key: "facetable", label: "Facet", cell: facetCell },
       { key: "sortable", label: "Sort", cell: sortCell },
       { key: "required", label: "Req", cell: reqCell },
@@ -249,7 +288,7 @@
       <span class="pt-0.5"><Help text={HELP.cf_name} label="custom field name" /></span>
     </div>
 
-    <Field label="Label">
+    <Field label="Label" hint="Blank uses the name.">
       <Input placeholder="Human-readable label" bind:value={cLabel} />
     </Field>
 
@@ -273,6 +312,11 @@
         Libraries <Help text={HELP.cf_libraries} label="custom field libraries" />
       </span>
       {@render libraryChips(cLibraryIds, (id) => (cLibraryIds = toggle(cLibraryIds, id)))}
+    </div>
+
+    <div class="flex flex-col gap-1">
+      <span class="text-xs font-medium text-fg">File types</span>
+      {@render categoryChips(cAppliesTo, (k) => (cAppliesTo = toggle(cAppliesTo, k)))}
     </div>
 
     <div class="flex flex-wrap items-center gap-4">
@@ -329,6 +373,11 @@
           Libraries <Help text={HELP.cf_libraries} label="custom field libraries" />
         </span>
         {@render libraryChips(eLibraryIds, (id) => (eLibraryIds = toggle(eLibraryIds, id)))}
+      </div>
+
+      <div class="flex flex-col gap-1">
+        <span class="text-xs font-medium text-fg">File types</span>
+        {@render categoryChips(eAppliesTo, (k) => (eAppliesTo = toggle(eAppliesTo, k)))}
       </div>
 
       <div class="flex flex-wrap items-center gap-4">

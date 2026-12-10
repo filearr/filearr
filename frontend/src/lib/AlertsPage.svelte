@@ -1,7 +1,9 @@
 <script lang="ts">
   // P8-T12/T13 — the Alerts admin surface: notification channels, alert rules
   // (file-watch + read-only is_system operational rules) and a recent-events
-  // view with failed-delivery surfacing. All admin-scope. Secret channel fields
+  // view with failed-delivery surfacing. Channels and rules are admin-scope
+  // (access.ts `alertConfig`): other roles get the events view only and no
+  // channel/rule request is made (F2). Secret channel fields
   // are password inputs whose decrypted value NEVER round-trips (empty on edit =
   // keep: the key is omitted and the server merges; alertConfig.ts). Every dynamic string renders as
   // text (Svelte auto-escapes) — a crafted path/error can't inject markup.
@@ -37,6 +39,7 @@
     type WebhookFormat,
     type Library,
     type TestFireResult,
+    type AuthPrincipal,
     errorMessage,
   } from "./api";
   import {
@@ -55,11 +58,20 @@
   import { HELP } from "./help";
   import Help from "./Help.svelte";
   import { usePolling } from "./polling";
+  import { canSeePanel } from "./access";
   import { focusPanel, focusRowButton } from "./rowPanel";
   import { Alert, Badge, Button, Checkbox, DataTable, Field, Input, Select, StateBlock, confirm, toast, type SortState, type Tone } from "./ui";
 
+  let { me = null, authDisabled = false }: { me?: AuthPrincipal | null; authDisabled?: boolean } = $props();
+  const canConfig = $derived(canSeePanel("alertConfig", me, authDisabled));
+
   type Tab = "channels" | "rules" | "events";
-  let tab = $state<Tab>("channels");
+  let picked = $state<Tab>("channels");
+  // Without the admin scope only the events view exists.
+  const tab = $derived<Tab>(canConfig ? picked : "events");
+  const TABS = $derived<[Tab, string][]>(
+    canConfig ? [["channels", "Channels"], ["rules", "Rules"], ["events", "Events"]] : [["events", "Events"]],
+  );
 
   let libraries = $state<Library[]>([]);
   let channels = $state<AlertChannel[]>([]);
@@ -78,7 +90,9 @@
   // Last-request-wins for both loaders: back-to-back mutations each refresh,
   // and filter flips each reload events; only the newest response lands.
   const configLoader = latest((signal) =>
-    Promise.all([listLibraries(signal), listAlertChannels(signal), listAlertRules(signal)]),
+    canConfig
+      ? Promise.all([listLibraries(signal), listAlertChannels(signal), listAlertRules(signal)])
+      : Promise.all([listLibraries(signal), [] as AlertChannel[], [] as AlertRule[]]),
   );
   const eventsLoader = latest(
     (signal, filters: Parameters<typeof listAlertEvents>[0]) => listAlertEvents(filters, signal),
@@ -723,12 +737,12 @@
     <div class="grow"></div>
     <!-- Section switch: segment chrome, not action buttons. -->
     <nav class="flex gap-1 text-sm" aria-label="Alerts sections">
-      {#each [["channels", "Channels"], ["rules", "Rules"], ["events", "Events"]] as [id, label] (id)}
+      {#each TABS as [id, label] (id)}
         <button
           type="button"
           class="rounded-control px-3 py-1 {tab === id ? 'bg-accent text-accent-fg' : 'text-muted hover:text-fg'}"
           aria-pressed={tab === id}
-          onclick={() => (tab = id as Tab)}>{label}</button>
+          onclick={() => (picked = id)}>{label}</button>
       {/each}
     </nav>
   </div>
@@ -743,7 +757,7 @@
       type="button"
       class="w-full rounded-control bg-warn-bg p-3 text-left text-sm text-warn"
       onclick={() => {
-        tab = "events";
+        picked = "events";
         // The count covers every rule, so the list drops any rule filter.
         evRule = "";
         evStatus = "failed";
@@ -1181,12 +1195,14 @@
   {:else}
     <!-- ============================= EVENTS ============================= -->
     <div class="flex flex-wrap items-end gap-3 text-sm">
-      <Field label="Rule">
-        <Select size="sm" bind:value={evRule}>
-          <option value="">All</option>
-          {#each rules as r (r.id)}<option value={r.id}>{r.name}</option>{/each}
-        </Select>
-      </Field>
+      {#if canConfig}
+        <Field label="Rule">
+          <Select size="sm" bind:value={evRule}>
+            <option value="">All</option>
+            {#each rules as r (r.id)}<option value={r.id}>{r.name}</option>{/each}
+          </Select>
+        </Field>
+      {/if}
       <Field label="Status">
         <Select size="sm" bind:value={evStatus}>
           <option value="">All</option>

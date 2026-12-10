@@ -367,3 +367,53 @@ async def test_find_similar_tool_gating_and_409(client, db_maker):
     assert "find_similar" in body["role"]["tools"]
     # the new hygiene/health reports ride run_report automatically
     assert {"library_health", "sidecar_hygiene", "empty_files"} <= set(body["reports"])
+
+
+@pytest.mark.parametrize(
+    "scope,expected",
+    [
+        ("", None),
+        ("   ", None),
+        (None, None),
+        ("  lib_0190f2c34d5e7abc8def1234567890ab.movies  ",
+         "lib_0190f2c34d5e7abc8def1234567890ab.movies"),
+        ("lib_0190f2c34d5e7abc8def1234567890ab", "lib_0190f2c34d5e7abc8def1234567890ab"),
+    ],
+)
+async def test_mint_path_scope_normalised(client, db_maker, scope, expected):
+    """Ledger 91: a blank scope is unscoped (None), never "" stored."""
+    await _seed(db_maker)
+    r = await client.post(
+        "/api/v1/llm-keys",
+        json={
+            "service_account_id": await _llm_acct(client),
+            "name": "p", "role": "librarian", "path_scope": scope,
+        },
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["path_scope"] == expected
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "movies",  # no library label
+        "lib_0190f2c3-4d5e-7abc-8def-1234567890ab.movies",  # dashed uuid
+        "lib_0190F2C34D5E7ABC8DEF1234567890AB",  # not uuid.hex
+        "lib_0190f2c34d5e7abc8def1234567890ab..movies",  # empty label
+        "lib_0190f2c34d5e7abc8def1234567890ab.mo vies",
+        "lib_0190f2c34d5e7abc8def1234567890ab.movies.",
+        "lib_0190f2c34d5e7abc8def1234567890ab.*",
+    ],
+)
+async def test_mint_path_scope_malformed_is_422(client, db_maker, scope):
+    await _seed(db_maker)
+    r = await client.post(
+        "/api/v1/llm-keys",
+        json={
+            "service_account_id": await _llm_acct(client),
+            "name": "p", "role": "librarian", "path_scope": scope,
+        },
+    )
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"][0]["loc"][-1] == "path_scope"

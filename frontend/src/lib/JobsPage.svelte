@@ -33,11 +33,16 @@
     errorStatus,
   } from "./api";
   import FeaturesPanel from "./FeaturesPanel.svelte";
+  import { canSeePanel } from "./access";
+  import type { AuthPrincipal } from "./api";
   import LogsPanel from "./LogsPanel.svelte";
   import UpdatesPanel from "./UpdatesPanel.svelte";
   import { help } from "./help";
   import { focusPanel, focusRowButton } from "./rowPanel";
   import { Alert, Badge, Button, DataTable, Field, Input, StateBlock, confirm, promptText, type Tone } from "./ui";
+
+  // `me` / `authDisabled` gate the admin-only Updates and Logs panels (access.ts).
+  let { me = null, authDisabled = false }: { me?: AuthPrincipal | null; authDisabled?: boolean } = $props();
 
   // UI-T10 — live job-system dashboard. Polls ONE composite endpoint
   // (`/system/jobs/summary`) every 4s, but ONLY while this tab is actually
@@ -242,8 +247,13 @@
 
   // --- BK-T3 in-app backup ------------------------------------------------
   // Fetched on its own 30s throttle with its own error state, so a failing
-  // maintenance list no longer hides it (B27). The list is admin-only: a
-  // read-scoped operator gets a 403 and simply sees an empty panel.
+  // maintenance list no longer hides it (B27). Every backup route is
+  // admin-only, so the card is not drawn and nothing is fetched for other
+  // roles (F2: no request that can only 403).
+  const showBackups = $derived(canSeePanel("backups", me, authDisabled));
+  // Admin-only operator controls (run now, schedule edit, priority, reap,
+  // clear failed, maintenance mode): hidden for other roles (review focus 2).
+  const canOperate = $derived(canSeePanel("jobControls", me, authDisabled));
   let backups = $state<BackupBundle[]>([]);
   let backupNote = $state("");
   let backupDir = $state("");
@@ -256,6 +266,7 @@
   let downloadError = $state<{ name: string; message: string } | null>(null);
 
   async function refreshBackups(force = false) {
+    if (!showBackups) return;
     if (!force && Date.now() - backupsFetched < MAINT_POLL_MS) return;
     backupsFetched = Date.now();
     try {
@@ -991,7 +1002,7 @@
     {/if}
     <div class="grow"></div>
     {#if reapMsg}<span class="text-xs text-muted">{reapMsg}</span>{/if}
-    {#if summary && !summary.maintenance?.active}
+    {#if canOperate && summary && !summary.maintenance?.active}
       <Button
         size="sm"
         onclick={toggleMaintenance}
@@ -999,12 +1010,14 @@
         title="Suspend all regular background processing (scan scheduling, nightly maintenance, report exports) and tell agents to pause replication — for long-running operator work like database maintenance. Safety reapers and alerts keep running.">
         {modeBusy ? "Switching…" : "Enter maintenance mode"}</Button>
     {/if}
-    <Button
-      size="sm"
-      onclick={reap}
-      disabled={reaping}
-      title="Requeue or fail jobs orphaned by a dead worker (also runs automatically every 5 minutes)">
-      {reaping ? "Reaping…" : "Reap now"}</Button>
+    {#if canOperate}
+      <Button
+        size="sm"
+        onclick={reap}
+        disabled={reaping}
+        title="Requeue or fail jobs orphaned by a dead worker (also runs automatically every 5 minutes)">
+        {reaping ? "Reaping…" : "Reap now"}</Button>
+    {/if}
     <Button size="sm" onclick={refresh} disabled={loading}>Refresh</Button>
   </div>
   {#if reapError}
@@ -1052,8 +1065,10 @@
               reaping and alert delivery keep running.
             </p>
           </div>
-          <Button size="sm" class="shrink-0" onclick={toggleMaintenance} disabled={modeBusy}>
-            {modeBusy ? "Switching…" : "Exit maintenance mode"}</Button>
+          {#if canOperate}
+            <Button size="sm" class="shrink-0" onclick={toggleMaintenance} disabled={modeBusy}>
+              {modeBusy ? "Switching…" : "Exit maintenance mode"}</Button>
+          {/if}
         </div>
       </Alert>
     {/if}
@@ -1394,55 +1409,61 @@
           <!-- UI-T14: per-queue priority stepper (admin). Shows the current default
                and applies a new priority to this queue's PENDING (todo) jobs;
                running jobs keep the priority they were fetched with. -->
-          <div class="mt-3 border-t border-border pt-2">
-            <div class="flex items-start gap-2">
-              <Field
-                label="priority"
-                hint="new jobs: {prioDefault(q)} (config); apply re-prioritises pending jobs only"
-                error={prioFieldErr[q] || undefined}>
-                <div class="flex items-center gap-1">
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    aria-label="Lower {q} priority"
-                    title="lower priority (runs later)"
-                    onclick={() => prioStep(q, -1)}
-                    disabled={prioBusy[q]}>−</Button>
-                  <div class="w-16">
-                    <Input
+          {#if canOperate}
+            <div class="mt-3 border-t border-border pt-2">
+              <div class="flex items-start gap-2">
+                <Field
+                  label="priority"
+                  hint="new jobs: {prioDefault(q)} (config); apply re-prioritises pending jobs only"
+                  error={prioFieldErr[q] || undefined}>
+                  <div class="flex items-center gap-1">
+                    <Button
                       size="sm"
-                      class="text-center tabular-nums"
-                      inputmode="numeric"
-                      value={prioText(q)}
-                      oninput={(e) => {
-                        prioInput[q] = (e.currentTarget as HTMLInputElement).value;
-                        prioFieldErr[q] = "";
-                      }}
-                      onblur={() => prioParse(q)}
-                      disabled={prioBusy[q]} />
+                      variant="ghost"
+                      aria-label="Lower {q} priority"
+                      title="lower priority (runs later)"
+                      onclick={() => prioStep(q, -1)}
+                      disabled={prioBusy[q]}>−</Button>
+                    <div class="w-16">
+                      <Input
+                        size="sm"
+                        class="text-center tabular-nums"
+                        inputmode="numeric"
+                        value={prioText(q)}
+                        oninput={(e) => {
+                          prioInput[q] = (e.currentTarget as HTMLInputElement).value;
+                          prioFieldErr[q] = "";
+                        }}
+                        onblur={() => prioParse(q)}
+                        disabled={prioBusy[q]} />
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label="Raise {q} priority"
+                      title="higher priority (runs sooner)"
+                      onclick={() => prioStep(q, 1)}
+                      disabled={prioBusy[q]}>+</Button>
                   </div>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    aria-label="Raise {q} priority"
-                    title="higher priority (runs sooner)"
-                    onclick={() => prioStep(q, 1)}
-                    disabled={prioBusy[q]}>+</Button>
-                </div>
-              </Field>
-              <Button
-                size="sm"
-                class="ml-auto mt-4"
-                onclick={() => applyPriority(q)}
-                disabled={prioBusy[q]}
-                title="Apply this priority to the queue's pending (todo) jobs — running jobs are unaffected.">
-                {prioBusy[q] ? "…" : `apply to ${qCount(q, "todo")}`}</Button>
+                </Field>
+                <Button
+                  size="sm"
+                  class="ml-auto mt-4"
+                  onclick={() => applyPriority(q)}
+                  disabled={prioBusy[q]}
+                  title="Apply this priority to the queue's pending (todo) jobs — running jobs are unaffected.">
+                  {prioBusy[q] ? "…" : `apply to ${qCount(q, "todo")}`}</Button>
+              </div>
+              {#if prioMsg[q]}<div class="mt-1 text-2xs text-muted">{prioMsg[q]}</div>{/if}
+              {#if prioErr[q]}
+                <Alert tone="danger" class="mt-1" onDismiss={() => (prioErr[q] = "")}>{prioErr[q]}</Alert>
+              {/if}
             </div>
-            {#if prioMsg[q]}<div class="mt-1 text-2xs text-muted">{prioMsg[q]}</div>{/if}
-            {#if prioErr[q]}
-              <Alert tone="danger" class="mt-1" onDismiss={() => (prioErr[q] = "")}>{prioErr[q]}</Alert>
-            {/if}
-          </div>
+          {:else}
+            <div class="mt-3 border-t border-border pt-2 text-2xs text-muted">
+              priority for new jobs: <span class="tabular-nums">{prioDefault(q)}</span>
+            </div>
+          {/if}
 
           <!-- Upcoming scheduled work for this queue (≤3 soonest). Rides the same
                poll (summary.upcoming). Omitted entirely when the queue has none. -->
@@ -1593,7 +1614,7 @@
         <span class="text-xs text-muted">{failuresTotal} total</span>
       {/if}
       <div class="grow"></div>
-      {#if failuresTotal > 0}
+      {#if canOperate && failuresTotal > 0}
         <Button
           size="sm"
           variant="danger"
@@ -1672,7 +1693,7 @@
             { key: "cron", label: "Schedule", cell: maintScheduleCell },
             { key: "next_run_at", label: "Next run", cell: maintNextCell },
             { key: "last_run", label: "Last run", cell: maintLastCell },
-            { key: "actions", label: "Actions", align: "right", cell: maintActionsCell },
+            ...(canOperate ? [{ key: "actions", label: "Actions", align: "right" as const, cell: maintActionsCell }] : []),
           ]}
           {rows}
           rowKey={(t) => t.key}
@@ -1732,69 +1753,75 @@
     (filearr.backup.INCOMPLETE_NOTE) so the wording here can never drift from
     the wording in the manifest inside the bundle.
   -->
-  <h3 class="mt-6 text-base font-semibold">Backups</h3>
-  <!-- Standing caveat, not news: no live role (it was role="note"). -->
-  <Alert tone="warn" class="mt-2" live={false}>
-    <p class="text-xs">
-      <span class="font-semibold">This is not, on its own, a disaster-recovery backup.</span>
-      {backupNote ||
-        "A backup taken inside the container cannot include the host .env (which holds FILEARR_SECRET_KEY) or the step-ca volume. Restoring this dump under a different secret key succeeds while leaving every encrypted alert-channel secret permanently undecryptable. Copy .env and the step-ca volume separately, or run scripts/backup.sh on the host, which does both."}
-    </p>
-  </Alert>
-  <div class="mt-2 flex flex-wrap items-center gap-3">
-    <Button
-      size="sm"
-      onclick={backupNow}
-      disabled={backupBusy || backupActive}
-      title={backupActive
-        ? "A backup is queued or running; the list refreshes until it finishes."
-        : "Queue a pg_dump + manifest bundle into the config volume (admin). Runs on the worker; the bundle appears below when it finishes."}>
-      {backupBusy ? "…" : backupActive ? "Backing up…" : "Back up now"}</Button>
-    {#if backupDir}
-      <span class="text-xs text-muted">
-        {backupDir} · keeping the newest {backupKeep}
-      </span>
-    {/if}
-    {#if backupMsg}<span class="text-xs text-muted" role="status">{backupMsg}</span>{/if}
-  </div>
-  {#if backupsError}
-    <Alert tone="danger" class="mt-2" onDismiss={() => (backupsError = "")}>{backupsError}</Alert>
-  {/if}
-  {#if backupError}
-    <Alert tone="danger" class="mt-2" onDismiss={() => (backupError = "")}>{backupError}</Alert>
-  {/if}
-  <DataTable
-    class="mt-2"
-    caption="Backup bundles"
-    captionHidden
-    columns={[
-      { key: "name", label: "Bundle", cell: bundleNameCell },
-      { key: "created_at", label: "Taken", cell: bundleTakenCell },
-      { key: "item_count", label: "Items", align: "right", cell: bundleItemsCell },
-      { key: "bytes", label: "Size", align: "right", cell: bundleSizeCell },
-      { key: "complete", label: "Covers", cell: bundleCoversCell },
-      { key: "actions", label: "Actions", align: "right", cell: bundleActionsCell },
-    ]}
-    rows={backups}
-    rowKey={(b) => b.name}
-    emptyMessage="No bundles yet. Back up now to write one; bundles live on the config volume, so download them or take them off the box another way. See the manual for the full restore procedure and for what else must be backed up."
-  />
-  {#if downloadError}
-    <Alert tone="danger" class="mt-2" onDismiss={() => (downloadError = null)}>
-      {downloadError.name}: {downloadError.message}
+  {#if showBackups}
+    <h3 class="mt-6 text-base font-semibold">Backups</h3>
+    <!-- Standing caveat, not news: no live role (it was role="note"). -->
+    <Alert tone="warn" class="mt-2" live={false}>
+      <p class="text-xs">
+        <span class="font-semibold">This is not, on its own, a disaster-recovery backup.</span>
+        {backupNote ||
+          "A backup taken inside the container cannot include the host .env (which holds FILEARR_SECRET_KEY) or the step-ca volume. Restoring this dump under a different secret key succeeds while leaving every encrypted alert-channel secret permanently undecryptable. Copy .env and the step-ca volume separately, or run scripts/backup.sh on the host, which does both."}
+      </p>
     </Alert>
+    <div class="mt-2 flex flex-wrap items-center gap-3">
+      <Button
+        size="sm"
+        onclick={backupNow}
+        disabled={backupBusy || backupActive}
+        title={backupActive
+          ? "A backup is queued or running; the list refreshes until it finishes."
+          : "Queue a pg_dump + manifest bundle into the config volume (admin). Runs on the worker; the bundle appears below when it finishes."}>
+        {backupBusy ? "…" : backupActive ? "Backing up…" : "Back up now"}</Button>
+      {#if backupDir}
+        <span class="text-xs text-muted">
+          {backupDir} · keeping the newest {backupKeep}
+        </span>
+      {/if}
+      {#if backupMsg}<span class="text-xs text-muted" role="status">{backupMsg}</span>{/if}
+    </div>
+    {#if backupsError}
+      <Alert tone="danger" class="mt-2" onDismiss={() => (backupsError = "")}>{backupsError}</Alert>
+    {/if}
+    {#if backupError}
+      <Alert tone="danger" class="mt-2" onDismiss={() => (backupError = "")}>{backupError}</Alert>
+    {/if}
+    <DataTable
+      class="mt-2"
+      caption="Backup bundles"
+      captionHidden
+      columns={[
+        { key: "name", label: "Bundle", cell: bundleNameCell },
+        { key: "created_at", label: "Taken", cell: bundleTakenCell },
+        { key: "item_count", label: "Items", align: "right", cell: bundleItemsCell },
+        { key: "bytes", label: "Size", align: "right", cell: bundleSizeCell },
+        { key: "complete", label: "Covers", cell: bundleCoversCell },
+        { key: "actions", label: "Actions", align: "right", cell: bundleActionsCell },
+      ]}
+      rows={backups}
+      rowKey={(b) => b.name}
+      emptyMessage="No bundles yet. Back up now to write one; bundles live on the config volume, so download them or take them off the box another way. See the manual for the full restore procedure and for what else must be backed up."
+    />
+    {#if downloadError}
+      <Alert tone="danger" class="mt-2" onDismiss={() => (downloadError = null)}>
+        {downloadError.name}: {downloadError.message}
+      </Alert>
+    {/if}
   {/if}
 
   <div class="mt-6">
     <FeaturesPanel />
   </div>
 
-  <div class="mt-6">
-    <UpdatesPanel />
-  </div>
+  {#if canSeePanel("updates", me, authDisabled)}
+    <div class="mt-6">
+      <UpdatesPanel />
+    </div>
+  {/if}
 
-  <div class="mt-6">
-    <LogsPanel />
-  </div>
+  {#if canSeePanel("logs", me, authDisabled)}
+    <div class="mt-6">
+      <LogsPanel />
+    </div>
+  {/if}
 
 </div>

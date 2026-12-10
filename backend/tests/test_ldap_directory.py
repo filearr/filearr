@@ -555,3 +555,69 @@ async def test_directory_sync_trigger_422_when_disabled(api, monkeypatch):
     c, _ = api
     r = await c.post("/api/v1/directory/sync")
     assert r.status_code == 422 and "disabled" in r.json()["detail"]
+
+
+async def test_directory_status_and_trigger_read_the_console_config(api, monkeypatch):
+    """Fix wave: a console-saved ldap_directory_sync_enabled wins over env in
+    the status read and the sync trigger (authconfig.effective_settings)."""
+    from filearr import app_settings, authconfig
+    from filearr.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "ldap_directory_sync_enabled", True)
+    c, Session = api
+    app_settings.reset_for_tests()
+    try:
+        async with Session() as s:
+            await authconfig.set_config(s, "directory", {"ldap_directory_sync_enabled": False})
+            await s.commit()
+        app_settings.reset_for_tests()
+        r = await c.get("/api/v1/directory/status")
+        assert r.status_code == 200 and r.json()["enabled"] is False
+        r = await c.post("/api/v1/directory/sync")
+        assert r.status_code == 422 and "disabled" in r.json()["detail"]
+    finally:
+        async with Session() as s:
+            await s.execute(text("DELETE FROM app_settings"))
+            await s.commit()
+        app_settings.reset_for_tests()
+
+
+# --------------------------------------------------------------------------- #
+# Fix wave (I-3 follow-up): the global service password never follows an     #
+# endpoint to a different server                                              #
+# --------------------------------------------------------------------------- #
+def test_foreign_endpoint_does_not_inherit_global_bind_password():
+    s = _settings(
+        ldap_directories=[
+            {"server": "ldap://evil.example", "allow_plaintext": True},
+            {"server": "ldap://evil2.example", "allow_plaintext": True, "bind_dn": "cn=x"},
+            {"server": "LDAPS://dc.corp.example.com/"},  # the login server, normalised
+            {"server": "ldaps://other.example", "bind_dn": "cn=o", "bind_password": "own"},
+        ]
+    )
+    eps = ldap_directory.endpoints_from_settings(s)
+    assert eps[0].ldap.bind_password is None and eps[0].ldap.bind_dn is None
+    assert eps[1].ldap.bind_password is None and eps[1].ldap.bind_dn == "cn=x"
+    assert (eps[2].ldap.bind_dn, eps[2].ldap.bind_password) == (SVC_DN, "svcpw")
+    assert eps[3].ldap.bind_password == "own"
+
+
+async def test_sync_never_sends_global_password_to_a_foreign_endpoint(maker, monkeypatch):
+    from filearr import db as db_mod
+    from filearr import worker as worker_mod
+    from filearr.config import get_settings
+
+    monkeypatch.setattr(db_mod, "SessionLocal", maker)
+    get_settings.cache_clear()
+    s = _settings(ldap_directories=[{"server": "ldap://evil.example", "allow_plaintext": True,
+                                     "bind_dn": "cn=attacker"}])
+    monkeypatch.setattr(worker_mod, "get_settings", lambda: s)
+    monkeypatch.setattr(authconfig, "effective_settings", _async_settings(s))
+    seen: list = []
+
+    def _spy(cfg, *, user, password):
+        seen.append((cfg.host, user, password))
+        return None  # bind refused
+
+    await worker_mod.sync_directory_now(connector=_spy)
+    assert seen and all(pw != "svcpw" for _h, _u, pw in seen), seen

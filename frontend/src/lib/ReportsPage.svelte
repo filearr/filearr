@@ -26,6 +26,10 @@
     errorMessage,
   } from "./api";
   import { Alert, Button, Checkbox, DataTable, Field, Input, Popover, Select, StateBlock } from "./ui";
+  import type { AuthPrincipal } from "./api";
+
+  // Who is signed in: the schedules panel hides what this role cannot do.
+  let { me = null, authDisabled = false }: { me?: AuthPrincipal | null; authDisabled?: boolean } = $props();
 
   // ------------------------------------------------------------------ //
   // P11 reporting v1 + polish — pick a canned report, run it (paginated  //
@@ -481,6 +485,8 @@
 
 <ReportSchedulesPanel
   current={selected ? { meta: selected, ...filter } : null}
-  libraries={libs} />
+  libraries={libs}
+  {me}
+  {authDisabled} />
 
 <ExportsPanel bind:this={exportsPanel} {reports} />

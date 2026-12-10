@@ -208,6 +208,10 @@ class ProvisionResult:
     principal_id: str
     role_changed: bool
     groups_changed: bool
+    # Set when the mapped role would have demoted the last enabled admin and
+    # the current role was kept instead: {"from_role", "to_role"} (I-4). The
+    # login endpoint audits it after its commit.
+    role_demotion_refused: dict | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -642,9 +646,14 @@ async def provision_ldap_principal(
     if principal.disabled_at is not None:
         raise LDAPError("disabled", "account is disabled")
 
-    role_changed = principal.global_role != role
+    from filearr.admin_guard import sso_role_for_login
+
+    applied, demotion_refused = await sso_role_for_login(
+        session, principal, role, method="ldap"
+    )
+    role_changed = principal.global_role != applied
     if role_changed:
-        principal.global_role = role
+        principal.global_role = applied
     user.last_login_at = datetime.now(UTC)
     # Identity details for the admin Users view (informational, re-synced on
     # every login). Display name follows the directory unless unset there.
@@ -673,6 +682,7 @@ async def provision_ldap_principal(
         principal_id=str(principal.id),
         role_changed=role_changed,
         groups_changed=groups_changed,
+        role_demotion_refused=demotion_refused,
     )
 
 

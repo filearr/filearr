@@ -337,6 +337,9 @@ class PresetOut(BaseModel):
     caveat: str | None = None
     #: P2-T7: builtins come from code and are fork-not-mutate; customs are editable.
     builtin: bool = True
+    #: P8 M12: a custom bundle's edit counter — send it back as the PATCH
+    #: ``if_version`` precondition. ``None`` for builtins (never editable).
+    version: int | None = None
 
 
 class PresetsResponse(BaseModel):

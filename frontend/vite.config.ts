@@ -154,6 +154,11 @@ export default defineConfig({
     }),
   ],
   server: {
-    proxy: { "/api": "http://localhost:8000" },
+    // Keep the browser's Host and say how it arrived: the backend's Origin
+    // check compares a cookie mutation's Origin with the request host, and the
+    // string shorthand implies changeOrigin (Host -> localhost:8000), which
+    // made every save from `npm run dev` 403 origin_mismatch. `vite preview`
+    // inherits this (preview.proxy defaults to server.proxy).
+    proxy: { "/api": { target: "http://localhost:8000", changeOrigin: false, xfwd: true } },
   },
 });

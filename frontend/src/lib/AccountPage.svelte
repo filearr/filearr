@@ -1,7 +1,7 @@
 <script lang="ts">
   // Self-service account page (#/account): profile, password, appearance
   // defaults (persisted server-side so they follow the person), session info.
-  import { onMount } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import {
     patchMyProfile,
     putMyPreferences,
@@ -13,7 +13,8 @@
     type MySessionTimeouts,
     type ProfilePatch,
   } from "./api";
-  import { theme, applyTheme, applyServerPreferences, DEFAULT_ACCENT, type Mode } from "./theme.svelte";
+  import { theme, applyTheme, renderTheme, revertTheme, applyServerPreferences, DEFAULT_ACCENT, type Mode } from "./theme.svelte";
+  import { mergePreferences } from "./preferences";
   import { shareFormat, setShareFormat, detectedPlatform } from "./osFormat.svelte";
   import type { FormatPref } from "./osFormat";
   import SessionsPanel from "./SessionsPanel.svelte";
@@ -42,7 +43,19 @@
     email = me.email ?? "";
     phone = me.phone ?? "";
   }
-  $effect(() => { loadProfile(); });
+  // Seed once per person (me.id) and again only after this form's own save.
+  // The effect tracks ONLY me.id: any other `me` update (saved preferences, the
+  // header's debounced save) must not wipe fields the person is still editing.
+  let seededFor: string | null = null;
+  $effect(() => {
+    const id = me.id;
+    untrack(() => {
+      if (seededFor !== id) {
+        seededFor = id;
+        loadProfile();
+      }
+    });
+  });
 
   const profileDirty = $derived(
     (isLocal && username.trim() !== me.username) ||
@@ -63,6 +76,11 @@
     try {
       const p = await patchMyProfile(body);
       onUpdated(p);
+      // Re-seed from the saved profile (the server may have normalised values).
+      username = p.username;
+      displayName = p.display_name ?? "";
+      email = p.email ?? "";
+      phone = p.phone ?? "";
       profileMsg = {
         ok: true,
         text: body.username
@@ -86,7 +104,7 @@
   let newPw = $state("");
   let confirmPw = $state("");
   let pwBusy = $state(false);
-  let pwMsg = $state<{ ok: boolean; text: string } | null>(null);
+  let pwMsg = $state<{ ok: false; text: string } | null>(null);
   // Shown on the field they concern (the length rule wins, as before).
   const newPwProblem = $derived(
     newPw.length > 0 && newPw.length < 8 ? "New password must be at least 8 characters." : undefined,
@@ -103,11 +121,10 @@
     try {
       await changeMyPassword(curPw, newPw);
       // Every session (this one included) is revoked: re-probe into the wall.
-      // The toast carries the message there, since this page unmounts.
-      const done = "Password changed. You have been signed out everywhere.";
-      pwMsg = { ok: true, text: done };
+      // ONE message, as a toast (this page unmounts); the app suppresses its
+      // "session expired" notice while this re-probe runs.
       curPw = newPw = confirmPw = "";
-      toast(done, { tone: "ok" });
+      toast("Password changed. You have been signed out everywhere.", { tone: "ok" });
       onSignedOut();
     } catch (e) {
       // 403 = wrong current password; 401 only means the session itself expired.
@@ -128,19 +145,29 @@
   const platformLabel =
     detectedPlatform === "windows" ? "Windows" : detectedPlatform === "mac" ? "Mac" : detectedPlatform === "linux" ? "Linux" : "other";
 
+  // A preview paints but never persists: only Save (applyTheme) writes
+  // localStorage, and leaving the page unsaved reverts to the stored choice.
+  let previewed = false;
   function previewTheme() {
     theme.mode = mode;
     theme.accent = accent;
-    applyTheme();
+    renderTheme();
+    previewed = true;
   }
+  onDestroy(() => {
+    if (previewed) revertTheme();
+  });
 
   async function savePrefs() {
     prefBusy = true;
     prefMsg = null;
-    previewTheme();
+    theme.mode = mode;
+    theme.accent = accent;
+    applyTheme();
+    previewed = false;
     setShareFormat(fmt);
     try {
-      const next = { ...(me.preferences ?? {}), theme: { mode, accent }, share_format: fmt };
+      const next = mergePreferences(me.preferences, { theme: { mode, accent }, share_format: fmt });
       const p = await putMyPreferences(next);
       applyServerPreferences(p.preferences);
       onUpdated(p);
@@ -237,11 +264,8 @@
           <Button variant="primary" disabled={!pwReady || pwBusy} onclick={savePassword}>
             {pwBusy ? "Changing…" : "Change password"}
           </Button>
-          {#if pwMsg?.ok}
-            <span class="text-xs text-ok" role="status">{pwMsg.text}</span>
-          {/if}
         </div>
-        {#if pwMsg && !pwMsg.ok}
+        {#if pwMsg}
           <Alert tone="danger" class="mt-2" onDismiss={() => (pwMsg = null)}>{pwMsg.text}</Alert>
         {/if}
       {/if}

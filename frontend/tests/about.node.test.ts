@@ -19,6 +19,7 @@ import {
   keyFingerprintBad,
   keyFingerprintLabel,
   packageCell,
+  platformLabel,
   serviceCell,
   shortSha,
   toolCell,
@@ -343,4 +344,22 @@ test("buildTitle names the build and where its identity came from", () => {
   assert.match(t, /^main-940000d \(container image, ref main, commit 940000d9e573, built /);
   const bare = buildTitle({ id: "0.1.0+unidentified", commit: null, ref: null, built_at: null, source: "runtime" });
   assert.equal(bare, "0.1.0+unidentified (unidentified build)");
+});
+
+test("platformLabel joins what the server sent and is null for a non-admin view", () => {
+  assert.equal(platformLabel({ platform: "Linux-6.1", machine: "x86_64" }), "Linux-6.1 · x86_64");
+  assert.equal(platformLabel({ machine: "arm64" }), "arm64");
+  assert.equal(platformLabel({}), null);
+  assert.equal(platformLabel({ platform: "  ", machine: "" }), null);
+});
+
+test("aboutMarkdown omits host rows a non-admin never received (no 'undefined')", () => {
+  const app = { ...ABOUT.application } as Record<string, unknown>;
+  delete app.platform;
+  delete app.system;
+  delete app.machine;
+  const out = aboutMarkdown({ ...ABOUT, application: app as About["application"] }, STACK, FIXED_NOW);
+  assert.ok(!out.includes("undefined"));
+  assert.ok(!out.includes("| Platform |"));
+  assert.ok(!out.includes("| Architecture |"));
 });

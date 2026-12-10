@@ -1,13 +1,14 @@
 <script lang="ts">
   import { fmtBytes } from "./format";
-  import { onMount } from "svelte";
+  import { onMount, onDestroy } from "svelte";
+  import { latest } from "./latest";
   import ItemDetail from "./ItemDetail.svelte";
   import DslHelp from "./DslHelp.svelte";
   import { COPY_FAILED, copyText } from "./clipboard";
   import { toast } from "./ui/toast.svelte";
   import { Alert, Button, Checkbox, DataTable, Field, Input, Select, StateBlock, Textarea } from "./ui";
   import { encodeSearchHash } from "./searchparams";
-  import { setReportPrefill, takeBuilderPrefill } from "./handoff";
+  import { setReportPrefill, setSearchNotice, takeBuilderPrefill } from "./handoff";
   import {
     assistQuery,
     previewQuery,
@@ -26,6 +27,8 @@
     dslToRows,
     conditionsToSearchParams,
     validateCondition,
+    describeUnmapped,
+    reportColumnsFromPreview,
     opsFor,
     defaultOp,
     type Condition,
@@ -97,9 +100,6 @@
   let loading = $state(false);
   let detailId = $state<string | null>(null);
 
-  // search-handoff warning
-  let unmappedWarn = $state<string[]>([]);
-
   const dsl = $derived(rawMode ? rawQuery.trim() : conditionsToDsl(conditions));
   // Distinguish "no rows at all" (matches everything) from "rows present but
   // none complete yet" (mid-typing) so the compiled pane never reads as an error.
@@ -142,39 +142,64 @@
     conditions = [...conditions];
   }
 
-  async function onTagInput(c: Condition, q: string) {
+  // Tag type-ahead: debounced, last-request-wins (a slow answer for "ar" never
+  // lands over the one for "arch"), cancelled on unmount.
+  const TAG_DEBOUNCE_MS = 250;
+  let tagTimer: ReturnType<typeof setTimeout> | undefined;
+  const tagLoader = latest((signal, q: string) => searchTags(q, {}, signal));
+  function onTagInput(c: Condition, q: string) {
     c.value = q;
     conditions = [...conditions];
-    try {
-      const res = await searchTags(q);
-      tagSuggest = { ...tagSuggest, [c.id]: res.tags.map((t) => t.value) };
-    } catch {
-      /* type-ahead is best-effort */
-    }
+    clearTimeout(tagTimer);
+    tagTimer = setTimeout(async () => {
+      try {
+        const res = await tagLoader.run(q);
+        if (res) tagSuggest = { ...tagSuggest, [c.id]: res.tags.map((t) => t.value) };
+      } catch {
+        /* type-ahead is best-effort */
+      }
+    }, TAG_DEBOUNCE_MS);
   }
+  onDestroy(() => {
+    clearTimeout(tagTimer);
+    tagLoader.cancel();
+  });
 
   // ------------------------------------------------------------------ //
   // Live preview (debounced)                                            //
   // ------------------------------------------------------------------ //
-  let debounce: ReturnType<typeof setTimeout> | undefined;
-  let previewSeq = 0;
+  const PAGE = 25;
+  // The page offset belongs to the DSL it was set for: editing the query drops
+  // back to page one without an effect that writes state.
+  let pager = $state({ dsl: "", offset: 0 });
+  const offset = $derived(pager.dsl === dsl ? pager.offset : 0);
+  function goto(next: number) {
+    pager = { dsl, offset: Math.max(0, next) };
+  }
+
+  const previewLoader = latest((signal, query: string, off: number) =>
+    previewQuery({ query, limit: PAGE, offset: off }, signal),
+  );
   $effect(() => {
     const current = dsl; // track
-    clearTimeout(debounce);
-    debounce = setTimeout(() => runPreview(current), 300);
+    const off = offset; // track
+    const timer = setTimeout(() => runPreview(current, off), 300);
+    // No preview after unmount, and a superseded edit never fires.
+    return () => clearTimeout(timer);
   });
+  onDestroy(() => previewLoader.cancel());
 
-  async function runPreview(query: string) {
-    const seq = ++previewSeq;
+  async function runPreview(query: string, off: number) {
     loading = true;
     previewError = "";
     vErrors = [];
     try {
-      const res = await previewQuery({ query, limit: 25 });
-      if (seq !== previewSeq) return;
+      const res = await previewLoader.run(query, off);
+      if (!res) return; // superseded or cancelled: the newer run owns the state
       preview = res;
+      loading = false;
     } catch (e) {
-      if (seq !== previewSeq) return;
+      loading = false;
       const errs = previewValidationErrors(e);
       if (errs) {
         vErrors = errs;
@@ -182,8 +207,6 @@
       } else {
         previewError = errorMessage(e);
       }
-    } finally {
-      if (seq === previewSeq) loading = false;
     }
   }
 
@@ -207,19 +230,17 @@
   }
 
   function saveAsReport() {
-    setReportPrefill({ query: dsl, columns: ["rel_path", "library", "size"] });
+    // The columns the preview actually projected (the old fixed trio ignored it).
+    setReportPrefill({ query: dsl, columns: reportColumnsFromPreview(preview?.columns) });
     location.hash = "#/reports";
   }
 
   function openInSearch() {
     if (rawMode) return;
     const { params, unmapped } = conditionsToSearchParams(conditions);
-    unmappedWarn = unmapped
-      .map((c) => {
-        const line = conditionsToDsl([c]);
-        return line || `${c.field} condition`;
-      })
-      .filter(Boolean);
+    // This page unmounts on navigation, so the warning rides the handoff and is
+    // shown by the Search page ("Not applied in search: ...").
+    setSearchNotice(describeUnmapped(unmapped));
     location.hash = encodeSearchHash(params);
   }
 
@@ -228,7 +249,6 @@
     rawMode = false;
     rawQuery = "";
     advancedBanner = false;
-    unmappedWarn = [];
     nlText = "";
     nlNotes = [];
     nlSource = "";
@@ -598,14 +618,6 @@
         <Button
           onclick={openInSearch} disabled={rawMode} title={rawMode ? "Switch back to rows to map into search" : ""}>Open in search</Button>
       </div>
-      {#if unmappedWarn.length}
-        <Alert tone="warn" class="mt-2">
-          Some conditions have no equivalent search filter and were dropped when opening search:
-          <ul class="mt-1 list-disc pl-5 font-mono text-xs">
-            {#each unmappedWarn as w (w)}<li>{w}</li>{/each}
-          </ul>
-        </Alert>
-      {/if}
     </div>
 
     <!-- RIGHT: live results -->
@@ -644,10 +656,16 @@
           accessor={(r, k) => cell(r.row, k)}
           {loading}
           error={previewError || null}
-          onRetry={() => runPreview(dsl)}
+          onRetry={() => runPreview(dsl, offset)}
           emptyMessage="No matches. Loosen or remove a condition to widen the result." />
-        {#if preview?.has_more}
-          <p class="mt-2 text-xs text-muted">Showing the first {preview.count}. Save as a custom report to export the full result.</p>
+        {#if preview && (offset > 0 || preview.has_more)}
+          <div class="mt-2 flex flex-wrap items-center gap-2">
+            <Button size="sm" onclick={() => goto(offset - PAGE)} disabled={offset === 0 || loading}>Prev</Button>
+            <span class="text-xs text-muted">
+              Showing {offset + 1}–{offset + preview.count}{preview.has_more ? "" : " (end)"}. Save as a custom report to export the full result.
+            </span>
+            <Button size="sm" onclick={() => goto(offset + PAGE)} disabled={!preview.has_more || loading}>Next</Button>
+          </div>
         {/if}
       {:else}
         <p class="text-sm text-muted">Add a condition to see matching items.</p>

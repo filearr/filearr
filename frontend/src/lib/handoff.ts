@@ -40,3 +40,17 @@ export function takeBuilderPrefill(): BuilderPrefill | null {
   _builderPrefill = null;
   return p;
 }
+
+// Builder -> Search: conditions that had no Search equivalent. The builder page
+// unmounts the instant it navigates, so a warning set there is never seen; the
+// Search page takes this once on mount and shows "Not applied in search: ...".
+let _searchNotice: string[] | null = null;
+
+export function setSearchNotice(unmapped: string[]): void {
+  _searchNotice = unmapped.length ? [...unmapped] : null;
+}
+export function takeSearchNotice(): string[] {
+  const n = _searchNotice ?? [];
+  _searchNotice = null;
+  return n;
+}

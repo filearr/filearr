@@ -475,7 +475,8 @@ async def test_purge_refused_while_agent_owns_data(client):
 
     d = await c.delete(f"/api/v1/agents/{aid}?purge=true")
     assert d.status_code == 409
-    assert "revoke" in d.json()["detail"]
+    assert d.json()["detail"]["code"] == "agent_owns_data"
+    assert "revoke" in d.json()["detail"]["message"]
     # plain revoke still works on the same agent
     assert (await c.delete(f"/api/v1/agents/{aid}")).status_code == 200
 

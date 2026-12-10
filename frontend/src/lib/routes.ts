@@ -86,7 +86,8 @@ const PAGE_LABELS: Record<Page, string> = {
 export function routeFromHash(hash: string): { page: Page; browseLib: string; browsePath: string } {
   const browse = parseBrowseHash(hash);
   if (browse) return { page: "browse", browseLib: browse.libraryId, browsePath: browse.path };
-  const name = hash.startsWith("#/") ? hash.slice(2) : "";
+  // A query string (`#/admin?tab=x`, `#/search?q=…`) is not part of the page name.
+  const name = hash.startsWith("#/") ? hash.slice(2).split("?", 1)[0] : "";
   const page = name !== "browse" && Object.hasOwn(PAGE_LABELS, name) ? (name as Page) : "search";
   return { page, browseLib: "", browsePath: "" };
 }

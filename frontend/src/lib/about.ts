@@ -22,9 +22,10 @@ export type AboutApplication = {
   license_url: string;
   python_version: string;
   python_implementation: string;
-  platform: string;
-  system: string;
-  machine: string;
+  /** Host details are omitted for non-admins (P8 backend): treat as optional. */
+  platform?: string;
+  system?: string;
+  machine?: string;
   /** BK-T1 key-fingerprint guard. Absent on an instance older than the guard. */
   key_fingerprints?: Record<string, KeyFingerprint>;
 };
@@ -86,7 +87,8 @@ export type AboutTool = {
   purpose: string;
   present: boolean;
   version: string | null;
-  path: string | null;
+  /** Omitted for non-admins. */
+  path?: string | null;
   url: string;
   /** The version Filearr recommends at minimum, or null when it publishes no
    *  opinion about this tool. */
@@ -114,13 +116,15 @@ export type AboutEmbedding = {
   repo: string;
   file: string;
   dimensions: number;
-  cache_dir: string;
+  /** Omitted for non-admins. */
+  cache_dir?: string;
   downloaded: boolean;
   revision: string | null;
   size: number | null;
   /** Local download time (blob mtime) — NOT the model's publication date. */
   downloaded_at: string | null;
-  path: string | null;
+  /** Omitted for non-admins. */
+  path?: string | null;
   model_url: string;
   revision_url: string | null;
   license_note: string;
@@ -256,7 +260,7 @@ export function toolCell(t: AboutTool): Cell {
 
 /** Join a tooltip's sentence and the resolved path, dropping whichever is
  *  missing. Returns undefined for "no tooltip" so the caller renders none. */
-function hint(sentence: string | null, path: string | null): string | undefined {
+function hint(sentence: string | null, path: string | null | undefined): string | undefined {
   const parts = [sentence, path].filter(Boolean);
   return parts.length ? parts.join(" ") : undefined;
 }
@@ -296,6 +300,13 @@ function mdTable(headers: string[], rows: string[][]): string {
 
 /** Escape the two characters that break a Markdown table cell. Versions and
  *  paths are third-party strings and a Windows path is full of backslashes. */
+/** "linux · x86_64" from whichever host fields the server sent; null when it
+ *  sent neither (a non-admin's view), so the page can skip the row. */
+export function platformLabel(app: { platform?: string; machine?: string }): string | null {
+  const parts = [app.platform, app.machine].map((v) => (v ?? "").trim()).filter(Boolean);
+  return parts.length ? parts.join(" · ") : null;
+}
+
 function md(value: string | null | undefined, fallback = "unknown"): string {
   const v = (value ?? "").trim();
   if (!v) return fallback;
@@ -328,8 +339,8 @@ export function aboutMarkdown(a: About, fe: FrontendStack | null, now = new Date
         ["License", link(app.license, app.license_url)],
         ["Source", md(app.source_url)],
         ["Python", `${md(app.python_implementation)} ${md(app.python_version)}`],
-        ["Platform", md(app.platform)],
-        ["Architecture", md(app.machine)],
+        ...(app.platform ? [["Platform", md(app.platform)]] : []),
+        ...(app.machine ? [["Architecture", md(app.machine)]] : []),
       ],
     ),
   );
@@ -410,7 +421,7 @@ export function aboutMarkdown(a: About, fe: FrontendStack | null, now = new Date
           "Downloaded to this machine",
           e.downloaded_at ? `${md(e.downloaded_at)} (local download time, not the model's release date)` : "never",
         ],
-        ["Cache directory", md(e.cache_dir)],
+        ...(e.cache_dir ? [["Cache directory", md(e.cache_dir)]] : []),
       ],
     ),
   );

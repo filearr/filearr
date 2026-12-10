@@ -276,6 +276,12 @@ Proxied tiers that is the whole of the networking configuration; skip to
     tier needs nothing here: `filearr-caddy` proves itself with the Proxy
     Shared Secret.
 
+    The proxy must also keep the browser's `Host` header (or send
+    `X-Forwarded-Host`) and send `X-Forwarded-Proto`, or every console save
+    fails with `403 origin_mismatch`. If it cannot, set the `filearr`
+    template's `FILEARR_PUBLIC_BASE_URL` to the address you browse to. See
+    [Security → Origin check](../security.md#origin-check).
+
 Only the full-parity tier has more to do, because of the proxy.
 
 #### The proxy has to be on two networks at once {#dual-homing}
@@ -1078,6 +1084,12 @@ Three options, in ascending order of effort:
 1. **A reverse proxy you already run** — SWAG, Nginx Proxy Manager, Unraid's
    built-in proxy. Real certificate, nothing new to trust, and it is the
    Unraid-native answer. Sufficient for everything except `mtls-header`.
+   The proxy must keep the browser's `Host` header (or send
+   `X-Forwarded-Host`) and send `X-Forwarded-Proto`. Otherwise you can sign in
+   but every console save fails with `403 origin_mismatch`. SWAG and NPM's
+   stock proxy settings normally do both. If yours does not, set
+   `FILEARR_PUBLIC_BASE_URL` to the address you browse to. See
+   [Security → Origin check](../security.md#origin-check).
 2. **`filearr-caddy` on the `internal` profile** — self-signed, LAN-only, no
    domain required. HTTPS in about a minute, at the cost of trusting the
    generated root on each client.

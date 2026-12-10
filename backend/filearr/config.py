@@ -111,6 +111,12 @@ class Settings(BaseSettings):
     # choice for exactly this reason. Kept configurable for operators who run
     # local-only (no SSO) and prefer ``strict``.
     session_cookie_samesite: str = "lax"  # 'lax' (default, SSO-safe) | 'strict' | 'none'
+    # P8 M5 Origin check: a mutating request authenticated by the session cookie
+    # must carry an Origin (or Referer) equal to this instance's own origin (the
+    # request host, honouring X-Forwarded-Proto/Host and FILEARR_PUBLIC_BASE_URL)
+    # or one listed here — comma-separated scheme://host[:port] entries, e.g.
+    # an embedding portal. Bearer-key requests are exempt. See origin_check.py.
+    allowed_origins: str | None = None
 
     # --- Phase 6 P6-T8: brute-force rate limiting + lockout --------------------
     # Postgres-backed fixed-window counter + lock (NO Redis, NO in-memory slowapi

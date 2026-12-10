@@ -23,6 +23,8 @@ import {
   scopedSummary,
   slowScan,
   statNum,
+  streamTargets,
+  MAX_SCAN_STREAMS,
   statStr,
 } from "../src/lib/libraryScanState.ts";
 
@@ -181,4 +183,27 @@ test("planStreams: open new active runs, close ended ones, keep backing-off ones
   assert.deepEqual(p.open, ["b"], "a is open (or backing off), c already ended");
   assert.deepEqual(p.close, ["x"]);
   assert.deepEqual(planStreams([], [], new Set()), { open: [], close: [] });
+});
+
+test("streamTargets: one run per library (the row's run), newest-first order kept", () => {
+  // 60 scoped runs newer than a running full scan on L1, plus one scoped run on L2.
+  const scoped = Array.from({ length: 60 }, (_, i) => run({ id: `sc${i}`, rel_path: `d/${i}` }));
+  const full = run({ id: "full" });
+  const other = run({ id: "o1", library_id: "L2", rel_path: "x" });
+  const ended = run({ id: "done", library_id: "L3", status: "finished" });
+  assert.deepEqual(streamTargets([...scoped, full, other, ended]), ["full", "o1"]);
+  assert.deepEqual(streamTargets([]), []);
+});
+
+test("planStreams: never more than max open; kept streams count against the cap", () => {
+  const ids = Array.from({ length: 10 }, (_, i) => `r${i}`);
+  const p = planStreams(ids, [], new Set(), MAX_SCAN_STREAMS);
+  assert.equal(p.open.length, MAX_SCAN_STREAMS);
+  assert.deepEqual(p.open, ids.slice(0, MAX_SCAN_STREAMS), "first targets win");
+  // Two already open (one no longer a target): close it, fill up to the cap.
+  const q = planStreams(["a", "b", "c", "d", "e"], ["b", "zz"], new Set(), 3);
+  assert.deepEqual(q.close, ["zz"]);
+  assert.deepEqual(q.open, ["a", "c"]);
+  // A browser keeps 6 HTTP/1.1 sockets per host; streams must leave room for fetches.
+  assert.ok(MAX_SCAN_STREAMS <= 3);
 });

@@ -11,10 +11,12 @@ long-polls this queue is P5-T4; the retrieve data plane that consumes a
 Two auth planes, both behind the ``FILEARR_AGENTS_ENABLED`` gate (404 when off,
 same as the enrollment surface):
 
-* **Operator/admin plane** — enqueue (``write``), list / get (``read``), cancel
-  (``write``). RBAC ``download``-gating of creation is Wave 4 (P6-T4 / R2); the
-  coarse ``write`` scope is the stand-in today, exactly as the transfer endpoints
-  do. Enqueue + cancel emit ``security_events``; per-poll churn does NOT (noise).
+* **Operator/admin plane** — per-item enqueue (``write`` + path RBAC); list /
+  get / cancel under ``/agent-commands*`` and every fleet command (suspend,
+  maintenance, re-extract, inventory, reconcile, rehash sweep) need ``admin``
+  (P8 ruling 2: they return/affect every agent's payloads and results). A
+  still-``pending`` agent is refused with 409 ``agent_pending`` (P8 M21).
+  Enqueue + cancel emit ``security_events``; per-poll churn does NOT (noise).
 * **Agent plane** — poll / ack / complete. Authenticated with the P5-T1 INTERIM
   agent-plane credential (the agent's bound ``cert_fingerprint`` as a bearer
   token — the only durable per-agent secret before mTLS). **mTLS replaces this in
@@ -374,6 +376,7 @@ async def enqueue_command(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "no such agent")
     if agent.revoked_at is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, "agent revoked")
+    ensure_not_pending(agent)
     if body.kind in _AGENT_SCOPED_KINDS:
         if body.item_id is not None:
             raise HTTPException(422, f"{body.kind} is agent-scoped; item_id must be absent")
@@ -421,12 +424,32 @@ class SuspendIn(BaseModel):
     suspended: bool
 
 
+AGENT_PENDING_MESSAGE = (
+    "This agent has not finished enrolling (no certificate bound yet), so it "
+    "cannot pick up commands. Finish enrollment on the machine, or delete the "
+    "pending registration."
+)
+
+
+def ensure_not_pending(agent: Agent) -> None:
+    """409 ``agent_pending`` for an agent still awaiting its cert (P8 M21): it
+    cannot authenticate to the agent plane, so a queued command would only sit
+    there until it expired — and ``suspend`` has no pending state to collapse
+    into, so repeated clicks would stack duplicates."""
+    if agentsync.agent_status(agent) == "pending":
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            {"code": "agent_pending", "message": AGENT_PENDING_MESSAGE, "agent_id": str(agent.id)},
+        )
+
+
 async def _live_agent(session: AsyncSession, agent_id: uuid.UUID) -> Agent:
     agent = await session.get(Agent, agent_id)
     if agent is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "no such agent")
     if agent.revoked_at is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, "agent revoked")
+    ensure_not_pending(agent)
     return agent
 
 
@@ -472,7 +495,7 @@ def _enqueue_agent_scoped(
     "/agents/{agent_id}/suspend",
     response_model=CommandOut,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_agents_enabled), Depends(require_scope("write"))],
+    dependencies=[Depends(require_agents_enabled), Depends(require_scope("admin"))],
 )
 async def suspend_agent(
     agent_id: uuid.UUID,
@@ -527,7 +550,7 @@ async def suspend_agent(
     "/agents/{agent_id}/maintenance",
     response_model=CommandOut,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_agents_enabled), Depends(require_scope("write"))],
+    dependencies=[Depends(require_agents_enabled), Depends(require_scope("admin"))],
 )
 async def run_agent_maintenance(
     agent_id: uuid.UUID,
@@ -606,7 +629,7 @@ class ReextractIn(BaseModel):
     "/agents/{agent_id}/reextract",
     response_model=CommandOut,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_agents_enabled), Depends(require_scope("write"))],
+    dependencies=[Depends(require_agents_enabled), Depends(require_scope("admin"))],
 )
 async def reextract_agent(
     agent_id: uuid.UUID,
@@ -791,7 +814,7 @@ class InventoryRunIn(BaseModel):
     "/agents/{agent_id}/inventory",
     response_model=CommandOut,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_agents_enabled), Depends(require_scope("write"))],
+    dependencies=[Depends(require_agents_enabled), Depends(require_scope("admin"))],
 )
 async def inventory_agent_now(
     agent_id: uuid.UUID,
@@ -919,7 +942,7 @@ async def inventory_agent_request(
     "/agents/{agent_id}/reconcile",
     response_model=CommandOut,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_agents_enabled), Depends(require_scope("write"))],
+    dependencies=[Depends(require_agents_enabled), Depends(require_scope("admin"))],
 )
 async def reconcile_agent(
     agent_id: uuid.UUID,
@@ -1103,7 +1126,7 @@ async def rehash_sweep_agent(
 @router.get(
     "/agent-commands",
     response_model=list[CommandOut],
-    dependencies=[Depends(require_agents_enabled), Depends(require_scope("read"))],
+    dependencies=[Depends(require_agents_enabled), Depends(require_scope("admin"))],
 )
 async def list_commands(
     session: AsyncSession = Depends(get_session),
@@ -1133,7 +1156,7 @@ async def list_commands(
 @router.get(
     "/agent-commands/{command_id}",
     response_model=CommandOut,
-    dependencies=[Depends(require_agents_enabled), Depends(require_scope("read"))],
+    dependencies=[Depends(require_agents_enabled), Depends(require_scope("admin"))],
 )
 async def get_command(
     command_id: uuid.UUID, session: AsyncSession = Depends(get_session)
@@ -1147,7 +1170,7 @@ async def get_command(
 @router.post(
     "/agent-commands/{command_id}/cancel",
     response_model=CommandOut,
-    dependencies=[Depends(require_agents_enabled), Depends(require_scope("write"))],
+    dependencies=[Depends(require_agents_enabled), Depends(require_scope("admin"))],
 )
 async def cancel_command(
     command_id: uuid.UUID,

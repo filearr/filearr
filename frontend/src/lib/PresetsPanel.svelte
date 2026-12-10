@@ -9,8 +9,10 @@
     patchPreset,
     deletePreset,
     friendlyError,
+    errorCode,
     type Preset,
   } from "./api";
+  import { checkPatterns } from "./presetLimits";
   import { Alert, Badge, Button, DataTable, Field, Input, Textarea, confirm } from "./ui";
 
   let presets = $state<Preset[]>([]);
@@ -26,6 +28,9 @@
   let fPatterns = $state("");
   let fCaveat = $state("");
   let busy = $state(false);
+  // The version the edit started from (sent as if_version) and the conflict flag.
+  let fVersion = $state<number | null>(null);
+  let conflict = $state(false);
 
   async function load() {
     try {
@@ -41,21 +46,32 @@
   });
 
   function openCreate() {
-    saveError = "";
+    saveError = ""; conflict = false; fVersion = null;
     editor = { mode: "create" };
     fName = ""; fLabel = ""; fPatterns = ""; fCaveat = "";
   }
   function openEdit(p: Preset) {
-    saveError = "";
+    saveError = ""; conflict = false; fVersion = p.version ?? null;
     editor = { mode: "edit", name: p.name };
     fName = p.name; fLabel = p.label; fPatterns = p.patterns.join("\n"); fCaveat = p.caveat ?? "";
   }
   function openFork(p: Preset) {
-    saveError = "";
+    saveError = ""; conflict = false; fVersion = null;
     editor = { mode: "fork", from: p.name };
     fName = `${p.name}-custom`; fLabel = `${p.label} (copy)`; fPatterns = p.patterns.join("\n"); fCaveat = p.caveat ?? "";
   }
-  const patternList = $derived(fPatterns.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#")));
+  const check = $derived(checkPatterns(fPatterns));
+  const patternList = $derived(check.patterns);
+  const patternError = $derived(check.errors.join(" "));
+
+  // Conflict: someone else saved first. Re-read the list and reopen the editor
+  // on the latest version (the local edits are discarded).
+  async function reloadEditor() {
+    const name = editor?.name;
+    await load();
+    const fresh = presets.find((p) => p.name === name);
+    if (fresh) openEdit(fresh); else editor = null;
+  }
 
   async function save() {
     if (!editor) return;
@@ -65,17 +81,24 @@
       if (editor.mode === "create") {
         await createPreset({ name: fName.trim(), label: fLabel.trim(), patterns: patternList, caveat: fCaveat.trim() || null });
       } else if (editor.mode === "fork") {
-        const made = await forkPreset(editor.from!, { name: fName.trim(), label: fLabel.trim() || null });
-        // a fork copies the source verbatim; apply the operator's edits on top
-        if (patternList.join("\n") !== made.patterns.join("\n") || (fCaveat.trim() || null) !== made.caveat)
-          await patchPreset(made.name, { patterns: patternList, caveat: fCaveat.trim() || null });
+        // One atomic call: an invalid pattern is a 422 that leaves nothing behind.
+        await forkPreset(editor.from!, {
+          name: fName.trim(), label: fLabel.trim(), patterns: patternList, caveat: fCaveat.trim() || null,
+        });
       } else {
-        await patchPreset(editor.name!, { label: fLabel.trim(), patterns: patternList, caveat: fCaveat.trim() || null });
+        await patchPreset(editor.name!, {
+          label: fLabel.trim(), patterns: patternList, caveat: fCaveat.trim() || null,
+          ...(fVersion != null ? { if_version: fVersion } : {}),
+        });
       }
       editor = null;
       await load();
     } catch (e) {
-      saveError = friendlyError(e, "save the preset");
+      if (errorCode(e) === "version_conflict") {
+        conflict = true;
+      } else {
+        saveError = friendlyError(e, "save the preset");
+      }
     } finally {
       busy = false;
     }
@@ -147,7 +170,9 @@
           <Input bind:value={fLabel} placeholder="No RAW photos" />
         </Field>
       </div>
-      <Field label="Patterns (one per line, gitignore syntax; # comments ignored)">
+      <Field label="Patterns (one per line, gitignore syntax; # comments ignored)"
+        error={patternError || undefined}
+        hint={`${patternList.length} pattern${patternList.length === 1 ? "" : "s"}`}>
         <Textarea rows={6} class="font-mono text-xs" bind:value={fPatterns} placeholder={"*.cr2\n*.nef\nRAW/"} />
       </Field>
       <Field label="Caveat (optional — shown next to the toggle)">
@@ -155,9 +180,15 @@
       </Field>
       <div class="flex gap-2">
         <Button variant="primary"
-          disabled={busy || !fName.trim() || !fLabel.trim() || patternList.length === 0} onclick={save}>Save</Button>
+          disabled={busy || conflict || !fName.trim() || !fLabel.trim() || patternList.length === 0 || check.errors.length > 0} onclick={save}>Save</Button>
         <Button onclick={() => (editor = null)}>Cancel</Button>
       </div>
+      {#if conflict}
+        <div class="flex flex-wrap items-start gap-2">
+          <Alert tone="warn" class="min-w-0 flex-1">Changed by someone else — reload to see the latest.</Alert>
+          <Button onclick={reloadEditor}>Reload</Button>
+        </div>
+      {/if}
       {#if saveError}
         <Alert tone="danger" onDismiss={() => (saveError = "")}>{saveError}</Alert>
       {/if}

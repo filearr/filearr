@@ -2,10 +2,12 @@
   import { fmtClock, fmtDate, fmtUtc } from "./format";
   // Console Logs panel: tails the unified app+worker log stream (app_logs).
   // Newest first with keyset "load older" paging; level/source/text filters;
-  // optional auto-refresh (re-fetches page one — a tail, not a live stream).
+  // optional auto-refresh (merges newer rows on top of what is loaded — a tail,
+  // not a live stream; older pages you paged in are kept).
   import { onDestroy, untrack } from "svelte";
   import { fetchLogs, friendlyError, type LogRow } from "./api";
   import { usePolling } from "./polling";
+  import { mergeLogRefresh } from "./logsMerge";
   import { latest } from "./latest";
   import { Alert, Badge, Button, Checkbox, DataTable, Input, ScrollRegion, Select, StateBlock, type Tone } from "./ui";
 
@@ -20,7 +22,7 @@
   let loaded = $state(false);
   let error = $state("");
 
-  let minLevel = $state<"info" | "warning" | "error">("info");
+  let minLevel = $state<"info" | "warning" | "error" | "critical">("info");
   let source = $state<"" | "app" | "worker">("");
   let search = $state("");
   let auto = $state(false);
@@ -39,7 +41,10 @@
     clearTimeout(searchTimer);
   });
 
-  async function load(older = false) {
+  // "reset": filter/first load, replaces; "older": appends the next page;
+  // "refresh": the poll/Refresh button, merges newer rows on top.
+  async function load(mode: "reset" | "older" | "refresh" = "reset") {
+    const older = mode === "older";
     loading = true;
     loadingOlder = older;
     try {
@@ -51,9 +56,15 @@
         before_id: older ? (nextBeforeId ?? undefined) : undefined,
       });
       if (res === undefined) return;
-      rows = older ? [...rows, ...res.logs] : res.logs;
+      if (mode === "refresh") {
+        const m = mergeLogRefresh(rows, nextBeforeId, res.logs, res.next_before_id);
+        rows = m.rows;
+        nextBeforeId = m.cursor;
+      } else {
+        rows = older ? [...rows, ...res.logs] : res.logs;
+        nextBeforeId = res.next_before_id;
+      }
       enabled = res.enabled;
-      nextBeforeId = res.next_before_id;
       error = "";
       loaded = true;
       loading = false;
@@ -84,7 +95,7 @@
   $effect(() => {
     if (!auto) return;
     // Returning the promise lets the poller skip ticks while a fetch is slow.
-    const poller = usePolling(() => load(), 10_000);
+    const poller = usePolling(() => (loadingOlder ? undefined : load("refresh")), 10_000);
     return () => poller.stop();
   });
 
@@ -137,6 +148,7 @@
         <option value="info">info+</option>
         <option value="warning">warning+</option>
         <option value="error">errors</option>
+        <option value="critical">critical</option>
       </Select>
     </div>
     <div>
@@ -160,7 +172,7 @@
     <Button
       size="sm"
       variant="ghost"
-      onclick={() => void load()}
+      onclick={() => void load("refresh")}
       disabled={loading}
       aria-label="Refresh"
       title="Refresh"><span aria-hidden="true">↻</span></Button>
@@ -202,7 +214,7 @@
         />
       </ScrollRegion>
       {#if nextBeforeId !== null}
-        <Button size="sm" class="mt-2" onclick={() => void load(true)} disabled={loading}>
+        <Button size="sm" class="mt-2" onclick={() => void load("older")} disabled={loading}>
           {loading ? "…" : "Load older"}</Button>
       {/if}
     {/if}

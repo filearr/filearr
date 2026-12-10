@@ -1,0 +1,216 @@
+// Agents page fleet table (P8 Task 8): online/last-seen from the server flag
+// and a ticking clock (I17), action gating for pending agents (M21), the
+// effective-config cache epochs (I18), the purge cascade keyed on the error
+// code (M22), action error text that never hides a structured refusal, and
+// the per-agent command history rows + keyset merge (I21).
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import type { AgentCommandOut } from "../src/lib/api";
+import { ApiError } from "../src/lib/apiErrors.ts";
+import {
+  COMMAND_HISTORY_LIMIT,
+  actionGate,
+  actionErrorText,
+  commandRow,
+  createEpochs,
+  createRefreshKinds,
+  invalidated,
+  lastSeenText,
+  mergeCommandHead,
+  onlineState,
+  purgeCascadeOffer,
+  refreshParts,
+} from "../src/lib/agentsFleet.ts";
+
+const NOW = Date.parse("2026-12-09T12:00:00Z");
+
+test("onlineState trusts the server's online flag; offline matters only for active agents", () => {
+  assert.equal(onlineState({ status: "active", online: true }), "online");
+  assert.equal(onlineState({ status: "active", online: false }), "offline");
+  // pending / revoked: expected to be offline, rendered muted.
+  assert.equal(onlineState({ status: "pending", online: false }), "idle");
+  assert.equal(onlineState({ status: "revoked", online: false }), "idle");
+  // A last_seen_at an hour old does not matter: the server decides.
+  assert.equal(onlineState({ status: "active", online: true }), "online");
+});
+
+test("lastSeenText moves with the supplied clock", () => {
+  const seen = "2026-12-09T11:58:00Z";
+  assert.equal(lastSeenText(seen, NOW), "2 min ago");
+  assert.equal(lastSeenText(seen, NOW + 10 * 60_000), "12 min ago");
+  assert.equal(lastSeenText(null, NOW), "never");
+});
+
+test("actionGate: commands only for active agents", () => {
+  assert.equal(actionGate("active"), "actions");
+  assert.equal(actionGate("pending"), "pending");
+  assert.equal(actionGate("revoked"), "none");
+});
+
+test("invalidated drops one agent or all of them", () => {
+  const cache = { a: 1, b: 2 };
+  assert.deepEqual(invalidated(cache, "a"), { b: 2 });
+  assert.deepEqual(invalidated(cache), {});
+  assert.deepEqual(cache, { a: 1, b: 2 }, "input untouched");
+  assert.deepEqual(invalidated(cache, "zzz"), { a: 1, b: 2 });
+});
+
+test("epochs: a load started before an invalidation is stale", () => {
+  const ep = createEpochs();
+  const t1 = ep.token("a");
+  assert.equal(ep.current("a", t1), true);
+  ep.invalidate("b");
+  assert.equal(ep.current("a", t1), true, "another agent's invalidation is irrelevant");
+  ep.invalidate("a");
+  assert.equal(ep.current("a", t1), false);
+  const t2 = ep.token("a");
+  ep.invalidate(); // all
+  assert.equal(ep.current("a", t2), false);
+  assert.equal(ep.current("a", ep.token("a")), true);
+});
+
+const ownsData = () =>
+  new ApiError(
+    409,
+    JSON.stringify({
+      detail: {
+        code: "agent_owns_data",
+        message: "agent owns replicated data (2 library(ies), 1500 item(s)) — revoke it instead",
+        library_count: 2,
+        item_count: 1500,
+      },
+    }),
+  );
+
+test("purgeCascadeOffer keys on the code and carries the counts", () => {
+  const o = purgeCascadeOffer(ownsData());
+  assert.ok(o);
+  assert.equal(o.libraries, 2);
+  assert.equal(o.items, 1500);
+  assert.match(o.message, /replicated data/);
+  assert.equal(o.detail, "Delete the agent AND its 2 libraries (1,500 items, scan history included)?");
+});
+
+test("purgeCascadeOffer ignores text that merely mentions replicated data", () => {
+  const plain = new ApiError(409, JSON.stringify({ detail: "agent owns replicated data" }));
+  assert.equal(purgeCascadeOffer(plain), null);
+  assert.equal(purgeCascadeOffer(new Error("replicated data")), null);
+  const one = new ApiError(
+    409,
+    JSON.stringify({ detail: { code: "agent_owns_data", message: "m", library_count: 1, item_count: 1 } }),
+  );
+  assert.equal(purgeCascadeOffer(one)?.detail, "Delete the agent AND its 1 library (1 item, scan history included)?");
+});
+
+test("actionErrorText: a structured refusal wins over the plain 409 explanation", () => {
+  const pending = new ApiError(
+    409,
+    JSON.stringify({ detail: { code: "agent_pending", message: "This agent has not finished enrolling.", agent_id: "x" } }),
+  );
+  assert.equal(actionErrorText(pending, "busy"), "This agent has not finished enrolling.");
+  const plain409 = new ApiError(409, JSON.stringify({ detail: "reconcile already queued" }));
+  assert.equal(actionErrorText(plain409, "busy"), "busy");
+  const e500 = new ApiError(500, "boom");
+  assert.equal(actionErrorText(e500, "busy"), "The server returned an error (500).");
+});
+
+const cmd = (o: Partial<AgentCommandOut>): AgentCommandOut => ({
+  id: "c1",
+  agent_id: "a1",
+  kind: "reextract",
+  item_id: null,
+  payload: {},
+  status: "pending",
+  attempts: 0,
+  created_at: "2026-12-09T11:00:00Z",
+  updated_at: "2026-12-09T11:00:00Z",
+  expires_at: "2026-12-10T11:00:00Z",
+  picked_up_at: null,
+  completed_at: null,
+  result: null,
+  requested_by: null,
+  ...o,
+});
+
+test("commandRow: queued is cancellable, finished shows its time", () => {
+  const q = commandRow(cmd({}));
+  assert.equal(q.kind, "re-extract");
+  assert.equal(q.state, "queued");
+  assert.equal(q.tone, "neutral");
+  assert.equal(q.cancellable, true);
+  assert.equal(q.finished, "—");
+  assert.equal(q.reason, "");
+  assert.ok(q.created.length > 1 && q.created !== "—");
+
+  const done = commandRow(cmd({ status: "done", kind: "self_update", completed_at: "2026-12-09T11:05:00Z" }));
+  assert.equal(done.kind, "update");
+  assert.equal(done.state, "done");
+  assert.equal(done.tone, "ok");
+  assert.equal(done.cancellable, false);
+  assert.notEqual(done.finished, "—");
+
+  const running = commandRow(cmd({ status: "picked_up", kind: "agent_maintenance" }));
+  assert.equal(running.kind, "maintenance");
+  assert.equal(running.state, "running");
+  assert.equal(running.tone, "info");
+  assert.equal(running.cancellable, false);
+});
+
+test("commandRow: failure reason from result.error, else a default per state", () => {
+  const f = commandRow(cmd({ status: "failed", result: { error: "reconcile unavailable on this agent build" } }));
+  assert.equal(f.tone, "danger");
+  assert.equal(f.reason, "reconcile unavailable on this agent build");
+  const capped = commandRow(cmd({ status: "failed", result: { error: "max_delivery_attempts", attempts: 5 } }));
+  assert.equal(capped.reason, "max_delivery_attempts");
+  const bare = commandRow(cmd({ status: "failed", result: null }));
+  assert.equal(bare.reason, "The agent reported a failure without a reason.");
+  const exp = commandRow(cmd({ status: "expired" }));
+  assert.equal(exp.tone, "warn");
+  assert.equal(exp.reason, "Expired before the agent picked it up.");
+  const unknown = commandRow(cmd({ kind: "future_kind" as AgentCommandOut["kind"] }));
+  assert.equal(unknown.kind, "future_kind");
+  assert.equal(commandRow(cmd({ kind: "suspend", payload: { suspended: false } })).kind, "resume");
+  assert.equal(commandRow(cmd({ kind: "suspend", payload: { suspended: true } })).kind, "suspend");
+});
+
+test("mergeCommandHead: the fresh head replaces the top, older pages stay", () => {
+  // ids are uuidv7 → lexicographic = time order; newest first.
+  const older = [cmd({ id: "05" }), cmd({ id: "04" }), cmd({ id: "03" }), cmd({ id: "02" })];
+  const head = [cmd({ id: "07" }), cmd({ id: "06" }), cmd({ id: "05", status: "done" })];
+  const merged = mergeCommandHead(older, head);
+  assert.deepEqual(merged.map((c) => c.id), ["07", "06", "05", "04", "03", "02"]);
+  assert.equal(merged[2].status, "done", "the head's copy wins");
+  assert.deepEqual(mergeCommandHead([], head).map((c) => c.id), ["07", "06", "05"]);
+  assert.deepEqual(mergeCommandHead(older, []).map((c) => c.id), []);
+  assert.equal(COMMAND_HISTORY_LIMIT, 20);
+});
+
+test("mergeCommandHead: a full head with no overlap drops the older pages (gap)", () => {
+  const older = [cmd({ id: "02" }), cmd({ id: "01" })];
+  const head = [cmd({ id: "09" }), cmd({ id: "08" })];
+  assert.deepEqual(mergeCommandHead(older, head, 2).map((c) => c.id), ["09", "08"]);
+  // Not full: the head is everything newer, so nothing is missing in between.
+  assert.deepEqual(mergeCommandHead(older, head, 3).map((c) => c.id), ["09", "08", "02", "01"]);
+});
+
+test("refreshParts: the poll never writes groups or tokens; a full refresh loads everything", () => {
+  const poll = refreshParts("poll");
+  for (const p of ["agents", "summary", "rollouts", "sweeps", "expanded"] as const) assert.ok(poll.has(p), p);
+  assert.equal(poll.has("groups"), false);
+  assert.equal(poll.has("tokens"), false);
+  const full = refreshParts("full");
+  for (const p of ["agents", "summary", "rollouts", "sweeps", "expanded", "groups", "tokens"] as const) {
+    assert.ok(full.has(p), p);
+  }
+});
+
+test("refreshKinds: a requested full refresh is taken by the next run, then it is a poll again", () => {
+  const k = createRefreshKinds();
+  assert.equal(k.take(), "poll");
+  k.request();
+  k.request(); // several mutations before the trailing run: still one full run
+  assert.equal(k.take(), "full");
+  assert.equal(k.take(), "poll");
+});

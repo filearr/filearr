@@ -1,49 +1,47 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { fmtDateTime } from "./format";
   // P6-T10: service accounts -- the non-human principals that own API keys.
+  // M9: the list lives in the shared store (one GET with the key panels).
   import {
-    listServiceAccounts,
     createServiceAccount,
     patchServiceAccount,
     deleteServiceAccount,
     friendlyError,
     type ServiceAccountOut,
   } from "./api";
+  import { isAlreadyGone } from "./keyMint";
+  import {
+    dropServiceAccount,
+    loadServiceAccounts,
+    refreshServiceAccounts,
+    serviceAccounts,
+    upsertServiceAccount,
+  } from "./serviceAccounts.svelte";
   import { Alert, Badge, Button, DataTable, Field, Input, confirm, toneForStatus } from "./ui";
 
-  let rows = $state<ServiceAccountOut[]>([]);
-  let loadError = $state("");
   let createError = $state("");
   let rowError = $state(""); // rename / enable-disable / delete
-  let loaded = $state(false);
   let newName = $state("");
   let newDesc = $state("");
   let editing = $state<string | null>(null);
   let editName = $state("");
   let editDesc = $state("");
 
-  async function load() {
-    try {
-      rows = (await listServiceAccounts()).service_accounts;
-      loaded = true;
-      loadError = "";
-    } catch (e) {
-      loadError = friendlyError(e, "load service accounts");
-    }
-  }
-  $effect(() => {
-    void load();
+  onMount(() => {
+    void loadServiceAccounts();
   });
 
   async function create(e: SubmitEvent) {
     e.preventDefault();
     createError = "";
     try {
-      await createServiceAccount({ name: newName.trim(), description: newDesc.trim() || null });
+      upsertServiceAccount(await createServiceAccount({ name: newName.trim(), description: newDesc.trim() || null }));
       newName = ""; newDesc = "";
-      await load();
     } catch (e2) {
       createError = friendlyError(e2, "create the service account");
+    } finally {
+      await refreshServiceAccounts();
     }
   }
   async function toggle(a: ServiceAccountOut) {
@@ -61,20 +59,22 @@
     if (!ok) return;
     rowError = "";
     try {
-      await patchServiceAccount(a.id, { disabled: !a.disabled });
-      await load();
+      upsertServiceAccount(await patchServiceAccount(a.id, { disabled: !a.disabled }));
     } catch (e2) {
       rowError = friendlyError(e2, "update the service account");
+    } finally {
+      await refreshServiceAccounts();
     }
   }
   async function saveEdit(a: ServiceAccountOut) {
     rowError = "";
     try {
-      await patchServiceAccount(a.id, { name: editName.trim(), description: editDesc.trim() || null });
+      upsertServiceAccount(await patchServiceAccount(a.id, { name: editName.trim(), description: editDesc.trim() || null }));
       editing = null;
-      await load();
     } catch (e2) {
       rowError = friendlyError(e2, "rename the service account");
+    } finally {
+      await refreshServiceAccounts();
     }
   }
   async function remove(a: ServiceAccountOut) {
@@ -89,9 +89,13 @@
     rowError = "";
     try {
       await deleteServiceAccount(a.id);
-      await load();
+      dropServiceAccount(a.id);
     } catch (e2) {
-      rowError = friendlyError(e2, "delete the service account");
+      // Already deleted elsewhere: the outcome the operator asked for.
+      if (isAlreadyGone(e2)) dropServiceAccount(a.id);
+      else rowError = friendlyError(e2, "delete the service account");
+    } finally {
+      await refreshServiceAccounts();
     }
   }
   function fmt(iso: string | null): string {
@@ -161,11 +165,11 @@
       { key: "disabled", label: "Status", cell: statusCell },
       { key: "actions", label: "Actions", align: "right", cell: actionsCell },
     ]}
-    {rows}
+    rows={serviceAccounts.rows}
     rowKey={(a) => a.id}
-    loading={!loaded}
-    error={loadError || null}
-    onRetry={load}
+    loading={!serviceAccounts.loaded && !serviceAccounts.error}
+    error={serviceAccounts.error || null}
+    onRetry={refreshServiceAccounts}
     emptyMessage="No service accounts yet — create one above, or from the API keys form."
   />
   {#if rowError}

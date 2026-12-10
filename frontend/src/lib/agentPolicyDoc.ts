@@ -20,6 +20,8 @@
 
 /** A policy document as stored. All known keys optional; the index signature
  *  carries forward-compat keys central does not model (preserved verbatim). */
+import { cronProblem } from "./scheduleNext.ts";
+
 export interface AgentPolicyDoc {
   presets?: string[];
   include_globs?: string[];
@@ -385,10 +387,10 @@ export const POLICY_FIELDS: PolicyFieldSpec[] = [
     label: "Hold updates until",
     kind: "text",
     section: "updates",
-    hint: "ISO-8601 date-time before which central offers nothing (naive = the central server's local time). 'Release now' = switch this back to Inherit or set a past time. Enforced by CENTRAL; the per-agent update action bypasses it. Example: 2026-08-23T02:00",
+    hint: "ISO-8601 date-time (YYYY-MM-DDTHH:MM, optional :SS and zone) before which central offers nothing. Add a zone — Z or ±HH:MM — or the time is read in the CENTRAL server's local zone, not yours. 'Release now' = switch this back to Inherit or set a past time. Enforced by CENTRAL; the per-agent update action bypasses it. Example: 2026-08-23T02:00+02:00",
     fallback: "no hold",
     enforcedBy: "central",
-    placeholder: "2026-08-23T02:00",
+    placeholder: "2026-08-23T02:00+02:00",
   },
   {
     key: "update_poll_interval_seconds",
@@ -565,18 +567,17 @@ export function buildPolicyDoc(
 // Client-side validation (mirrors the server bounds so a 422 is rare)           //
 // --------------------------------------------------------------------------- //
 
-/** Lenient 5-field cron shape check. cronsim on the server is the authority —
- *  this only catches the obvious wrong-field-count / stray-character typo. */
+/** `scan_cron` check: five fields (the agent's scheduler reads exactly five),
+ *  then the same parser the schedule previews use (./scheduleNext), so a value
+ *  the server's cronsim refuses — `?`, an out-of-range number, a date that
+ *  never occurs — fails here instead of as a 422 after Save. */
 export function cronShapeError(expr: string): string | null {
   const trimmed = expr.trim();
   if (!trimmed) return "cron expression is required";
   const fields = trimmed.split(/\s+/);
   if (fields.length !== 5)
     return `expected 5 fields (minute hour day month weekday), got ${fields.length}`;
-  for (const f of fields) {
-    if (!/^[0-9A-Za-z*/,\-?]+$/.test(f)) return `unexpected characters in "${f}"`;
-  }
-  return null;
+  return cronProblem(trimmed);
 }
 
 export const MAX_PATH_SCOPE_PREDICATES = 1000;
@@ -604,16 +605,102 @@ export function textShapeError(key: string, raw: string): string | null {
     if (`${m[2]}:${m[3]}` === `${m[4]}:${m[5]}`) return "start and end are the same minute";
     return null;
   }
-  if (key === "update_not_before") {
-    if (Number.isNaN(Date.parse(v))) return "not an ISO-8601 date-time (e.g. 2026-08-23T02:00)";
-    return null;
-  }
+  if (key === "update_not_before") return notBeforeError(v);
   return null;
+}
+
+// `update_not_before` is read by the server's datetime.fromisoformat (Python
+// 3.14), which Date.parse does not resemble ("Jan 5 2026" parses in a browser
+// and 422s on the server). The console mirrors the fromisoformat spellings an
+// operator or a script plausibly writes: a date, optionally "T" or a space and
+// HH[:MM[:SS[.ffffff]]], optionally a zone Z / ±HH / ±HHMM / ±HH:MM[:SS].
+const NOT_BEFORE_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2})(?::(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?)?(?:([Zz])|([+-])(\d{2})(?::?(\d{2})(?::(\d{2}))?)?)?)?$/;
+const NOT_BEFORE_HELP =
+  "not an ISO-8601 date-time: use YYYY-MM-DDTHH:MM, optionally :SS and a zone (Z or ±HH:MM), e.g. 2026-08-23T02:00+02:00";
+
+type NotBefore = { error: string | null; hasZone: boolean; hasTime: boolean };
+
+function parseNotBefore(raw: string): NotBefore {
+  const v = raw.trim();
+  const m = NOT_BEFORE_RE.exec(v);
+  if (!m) return { error: NOT_BEFORE_HELP, hasZone: false, hasTime: false };
+  const hasTime = m[4] !== undefined;
+  const hasZone = m[8] !== undefined || m[9] !== undefined;
+  const [y, mo, d] = [m[1], m[2], m[3]].map(Number);
+  const num = (x: string | undefined) => (x === undefined ? 0 : Number(x));
+  const daysInMonth = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+  let error: string | null = null;
+  if (mo < 1 || mo > 12 || d < 1 || d > daysInMonth) error = `date out of range in "${v}"`;
+  else if (num(m[4]) > 23 || num(m[5]) > 59 || num(m[6]) > 59) error = `time out of range in "${v}"`;
+  else if (m[9] && (num(m[10]) > 23 || num(m[11]) > 59 || num(m[12]) > 59))
+    error = `zone offset out of range in "${v}"`;
+  return { error, hasZone, hasTime };
+}
+
+function notBeforeError(v: string): string | null {
+  return parseNotBefore(v).error;
+}
+
+/** Whether a valid `update_not_before` value names its zone (Z or an offset).
+ *  Without one the server reads it in CENTRAL's local time zone. */
+export function hasZoneSuffix(raw: string): boolean {
+  const p = parseNotBefore(raw);
+  return p.error === null && p.hasZone;
+}
+
+/** Append a zone to a zone-less value: `offsetMinutes` east of UTC (the
+ *  browser's offset AT that date is `-new Date(value).getTimezoneOffset()`);
+ *  0 is written `Z`. A date-only value gets `T00:00` first (a zone needs a
+ *  time). A value that already has a zone is returned unchanged. */
+export function withZoneSuffix(raw: string, offsetMinutes: number): string {
+  let v = raw.trim();
+  const p = parseNotBefore(v);
+  if (p.hasZone) return v;
+  if (p.error === null && !p.hasTime) v = `${v}T00:00`;
+  if (offsetMinutes === 0) return `${v}Z`;
+  const abs = Math.abs(offsetMinutes);
+  const hh = String(Math.floor(abs / 60)).padStart(2, "0");
+  const mm = String(abs % 60).padStart(2, "0");
+  return `${v}${offsetMinutes < 0 ? "-" : "+"}${hh}:${mm}`;
+}
+
+/** Text keys whose value is exactly what is STORED: a client-side shape
+ *  complaint about them is a warning, never a save blocker — the server took
+ *  the value once, and an unrelated edit must not be held hostage by it. */
+function storedUnchanged(
+  key: string,
+  value: string,
+  stored: AgentPolicyDoc | null | undefined,
+): boolean {
+  const s = (stored as Record<string, unknown> | null | undefined)?.[key];
+  return typeof s === "string" && s === value;
+}
+
+/** Client-check complaints about stored, unedited text values (see
+ *  validatePolicyForm's `stored`): shown beside the field, never blocking. */
+export function policyWarnings(
+  form: PolicyFormState,
+  stored: AgentPolicyDoc | null | undefined,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const f of POLICY_FIELDS) {
+    const state = form[f.key];
+    if (!state?.set || f.kind !== "text" || !storedUnchanged(f.key, state.value, stored)) continue;
+    const err = textShapeError(f.key, state.value);
+    if (err) out[f.key] = err;
+  }
+  return out;
 }
 
 export function validatePolicyForm(
   form: PolicyFormState,
-  opts: { knownPresets?: readonly string[] } = {},
+  opts: {
+    knownPresets?: readonly string[];
+    /** The stored policy: an unedited stored text value never errors (it
+     *  only warns, via policyWarnings). */
+    stored?: AgentPolicyDoc | null;
+  } = {},
 ): Record<string, string> {
   const errors: Record<string, string> = {};
   for (const f of POLICY_FIELDS) {
@@ -636,6 +723,7 @@ export function validatePolicyForm(
       const err = cronShapeError(state.value);
       if (err) errors[f.key] = err;
     } else if (f.kind === "text") {
+      if (storedUnchanged(f.key, state.value, opts.stored)) continue;
       const err = textShapeError(f.key, state.value);
       if (err) errors[f.key] = err;
     } else if (f.kind === "presets") {

@@ -183,6 +183,15 @@ Caddy is exempt: it proves itself with the shared secret). Without it every
 login in the audit log shows the proxy's address. Serve HTTPS before relying on
 logins: the session cookie is `Secure`-only.
 
+The proxy must also **keep the browser's `Host` header (or send
+`X-Forwarded-Host`) and send `X-Forwarded-Proto`**. Filearr checks that every
+console save comes from its own origin, and it learns that origin from those
+headers. A proxy that rewrites `Host` to `app:8000`, or terminates TLS without
+`X-Forwarded-Proto`, lets you sign in but makes every save fail with
+`403 origin_mismatch`. If you cannot change the proxy, set
+`FILEARR_PUBLIC_BASE_URL=https://<the address you browse to>` instead. See
+[Security → Origin check](../security.md#origin-check).
+
 ## Verifying it works
 
 ```bash

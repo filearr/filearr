@@ -1,115 +1,32 @@
 <script lang="ts">
   import { fmtDate } from "./format";
-  import { onMount } from "svelte";
   import {
-    getAuthConfig, saveAuthConfig, testAuthProvider, fetchLdapCert, friendlyError,
-    SECRET_UNCHANGED, type AuthProviderConfig, type AuthTestResult,
-    type FetchCertResult,
+    getAuthConfig, saveAuthConfig, testAuthProvider, fetchLdapCert, friendlyError, errorCode,
+    ApiError, type AuthTestResult, type FetchCertResult,
   } from "./api";
-  import { numOrNull } from "./numInput";
-  import { Alert, Badge, Button, Checkbox, Field, Input, StateBlock, Textarea } from "./ui";
+  import {
+    PROVIDERS, buildAuthProviderPayload, canClearSecret, clearTypedSecrets, endpointErrorKey,
+    endpointRows, formFromConfig, hasSecret as storedHasSecret, sourceOf, testFailureLines,
+    type AuthForm, type FieldErrors, type ProviderDef, type StoredConfig,
+  } from "./authProviderPayload";
+  import { Alert, Badge, Button, Checkbox, Field, Input, StateBlock, Textarea, confirm } from "./ui";
 
   // Admin > Authentication (2026-08-20): GUI configuration of AD/LDAP login, the
   // AD directory sync, and OIDC SSO — previously env-only (FILEARR_LDAP_* /
   // FILEARR_OIDC_*). A value saved here OVERRIDES the matching env default per
-  // field; each field shows its source (gui | env). Secrets are write-only:
-  // the server returns has_* flags, and an untouched password field sends the
-  // SECRET_UNCHANGED sentinel so the stored value is kept.
+  // field; each field shows its source (gui | env). Save sends only the fields
+  // that changed; secrets are write-only and follow ruling 5 (blank = keep,
+  // explicit control = clear, a moved secret must be re-entered) — see
+  // authProviderPayload.ts. Typed secrets leave component state after every
+  // save/test, whatever the outcome (M19).
 
-  type FieldDef = {
-    key: string;
-    label: string;
-    type: "text" | "password" | "bool" | "number" | "longtext" | "json" | "pem";
-    help?: string;
-    secret?: boolean; // paired with a has_<key> flag from the server
-  };
-  type Provider = { id: string; title: string; blurb: string; test?: string; fields: FieldDef[] };
-
-  const PROVIDERS: Provider[] = [
-    {
-      id: "ldap", title: "LDAP / Active Directory login",
-      blurb: "Users sign in with their directory password via a real bind. Local accounts still work; LDAP is the fall-through.",
-      test: "Test bind",
-      fields: [
-        { key: "ldap_enabled", label: "Enable LDAP login", type: "bool" },
-        { key: "ldap_server", label: "Server URL", type: "text", help: "ldaps://dc.corp.example.com (TLS-first; ldap:// on a non-loopback host needs StartTLS)" },
-        { key: "ldap_start_tls", label: "StartTLS (upgrade ldap://)", type: "bool" },
-        { key: "ldap_tls_verify", label: "Verify server certificate", type: "bool" },
-        { key: "ldap_tls_ca_cert_file", label: "CA cert file path (optional)", type: "text", help: "For a mounted file. To paste or fetch instead, use the CA certificate (PEM) box below." },
-        { key: "ldap_tls_ca_cert_pem", label: "CA certificate (PEM)", type: "pem", help: "Paste the issuing-CA chain, or click 'Fetch from server' to pull it. No file mount needed." },
-        { key: "ldap_allow_plaintext", label: "Allow plaintext (discouraged)", type: "bool" },
-        { key: "ldap_timeout", label: "Timeout (seconds)", type: "number" },
-        { key: "ldap_bind_dn", label: "Service bind DN", type: "text", help: "cn=svc,ou=…,dc=… — used for search-then-bind and directory enumeration" },
-        { key: "ldap_bind_password", label: "Service bind password", type: "password", secret: true },
-        { key: "ldap_user_base", label: "User search base", type: "text" },
-        { key: "ldap_user_filter", label: "User filter", type: "text", help: "AD: (sAMAccountName={username})" },
-        { key: "ldap_user_dn_template", label: "User DN template (direct-bind)", type: "text", help: "uid={username},ou=people,dc=… — alternative to search-then-bind" },
-        { key: "ldap_attr_username", label: "Username attribute", type: "text", help: "AD: sAMAccountName" },
-        { key: "ldap_username_format", label: "Account name style", type: "text", help: "upn (eric@domain — default) · netbios (DOMAIN\\eric via msDS-PrincipalName) · attr (bare username attribute). Applied at every login; a renamed-away account heals when the styled name is free." },
-        { key: "ldap_attr_upn", label: "UPN attribute", type: "text", help: "AD: userPrincipalName" },
-        { key: "ldap_attr_display_name", label: "Display-name attribute", type: "text", help: "AD: displayName — synced onto the account at every login" },
-        { key: "ldap_attr_email", label: "Email attribute", type: "text" },
-        { key: "ldap_attr_uid", label: "Stable-id attribute", type: "text", help: "AD: objectGUID · OpenLDAP: entryUUID" },
-        { key: "ldap_use_memberof", label: "Read memberOf on the user entry", type: "bool" },
-        { key: "ldap_attr_memberof", label: "memberOf attribute", type: "text" },
-        { key: "ldap_group_base", label: "Group search base", type: "text" },
-        { key: "ldap_group_filter", label: "Group filter", type: "text", help: "AD: (member={user_dn})" },
-        { key: "ldap_role_map", label: "Group → role map", type: "longtext", help: "cn=admins,…=>admin;cn=staff,…=>user  (';'-separated, '=>' delimiter)" },
-        { key: "ldap_default_role", label: "Default role (empty = refuse unmapped)", type: "text" },
-        { key: "ldap_auto_provision", label: "Auto-provision on first login", type: "bool" },
-        { key: "ldap_group_sync", label: "Sync groups to principal groups", type: "bool" },
-      ],
-    },
-    {
-      id: "directory", title: "AD directory sync",
-      blurb: "Resolves the SIDs agents push in permission snapshots into named identities + group membership. Cross-forest via the endpoints list.",
-      test: "Test enumeration",
-      fields: [
-        { key: "ldap_directory_sync_enabled", label: "Enable directory sync", type: "bool" },
-        { key: "ldap_directory_user_base", label: "User base (falls back to login base)", type: "text" },
-        { key: "ldap_directory_group_base", label: "Group base (falls back to login base)", type: "text" },
-        { key: "ldap_directory_user_filter", label: "User filter", type: "text" },
-        { key: "ldap_directory_group_filter", label: "Group filter", type: "text" },
-        { key: "ldap_directory_domain", label: "Domain (NetBIOS, e.g. CORP)", type: "text", help: "Empty = derive from each object's DN" },
-        { key: "ldap_attr_object_sid", label: "objectSid attribute", type: "text" },
-        { key: "ldap_attr_object_guid", label: "objectGUID attribute", type: "text" },
-        { key: "ldap_attr_sam", label: "sAMAccountName attribute", type: "text" },
-        { key: "ldap_attr_display_name", label: "displayName attribute", type: "text" },
-        { key: "ldap_attr_upn", label: "userPrincipalName attribute", type: "text" },
-        { key: "ldap_attr_member_of_dir", label: "memberOf attribute", type: "text" },
-        { key: "ldap_directory_page_size", label: "Page size", type: "number" },
-        { key: "ldap_directory_max_objects", label: "Max objects per sync", type: "number" },
-        { key: "ldap_directories", label: "Cross-forest endpoints (JSON list)", type: "json", help: '[{"server":"ldaps://dc.acme:636","bind_dn":"…","bind_password":"…","user_base":"dc=acme,dc=com","domain":"ACME","label":"acme"}] — empty = use the single config above' },
-      ],
-    },
-    {
-      id: "oidc", title: "OIDC single sign-on",
-      blurb: "Authorization-code + PKCE against any OpenID Connect provider (Entra ID, Keycloak, Authentik, Okta…).",
-      test: "Fetch discovery",
-      fields: [
-        { key: "oidc_enabled", label: "Enable OIDC SSO", type: "bool" },
-        { key: "oidc_issuer", label: "Issuer URL", type: "text", help: "https://login.microsoftonline.com/<tenant>/v2.0 — the .well-known base" },
-        { key: "oidc_client_id", label: "Client ID", type: "text" },
-        { key: "oidc_client_secret", label: "Client secret", type: "password", secret: true },
-        { key: "oidc_scopes", label: "Scopes", type: "text", help: "must include openid" },
-        { key: "oidc_redirect_uri", label: "Redirect URI (optional override)", type: "text", help: "Empty = derived from the request; must match the IdP registration" },
-        { key: "oidc_role_claim", label: "Role/group claim", type: "text", help: "e.g. roles or groups" },
-        { key: "oidc_role_map", label: "Claim value → role map", type: "longtext", help: "admins:admin,staff:user  (','-separated, ':' delimiter)" },
-        { key: "oidc_default_role", label: "Default role (empty = refuse unmapped)", type: "text" },
-        { key: "oidc_username_claim", label: "Username claim", type: "text", help: "e.g. preferred_username" },
-        { key: "oidc_group_claim", label: "Group claim (for group sync)", type: "text" },
-        { key: "oidc_auto_provision", label: "Auto-provision on first login", type: "bool" },
-        { key: "oidc_link_by_email", label: "Link by verified email (account-takeover risk)", type: "bool" },
-        { key: "oidc_login_state_ttl_minutes", label: "Login-state TTL (minutes)", type: "number" },
-        { key: "oidc_http_timeout_s", label: "HTTP timeout (seconds)", type: "number" },
-      ],
-    },
-  ];
+  type Provider = ProviderDef;
 
   let open = $state<Record<string, boolean>>({});
-  let cfg = $state<Record<string, AuthProviderConfig | null>>({});
-  // Local edit buffer per provider (key -> value). Secrets stay empty unless typed.
-  let form = $state<Record<string, Record<string, unknown>>>({});
+  let cfg = $state<Record<string, StoredConfig | null>>({});
+  // Edit buffer per provider. Secrets stay empty unless typed.
+  let form = $state<Record<string, AuthForm>>({});
+  let fieldErrors = $state<Record<string, FieldErrors>>({});
   let busy = $state<Record<string, boolean>>({});
   let msg = $state<Record<string, string>>({});
   let testResult = $state<Record<string, AuthTestResult | null>>({});
@@ -121,12 +38,47 @@
   let actionError = $state<Record<string, string>>({});
   let fetchError = $state("");
 
+  /** The body for save/test/fetch, or null after showing the field errors. */
+  function payloadFor(p: Provider): Record<string, unknown> | null {
+    const r = buildAuthProviderPayload(p, form[p.id], cfg[p.id] ?? {});
+    if (!r.ok) {
+      fieldErrors[p.id] = r.errors;
+      actionError[p.id] = "Check the highlighted fields.";
+      return null;
+    }
+    fieldErrors[p.id] = {};
+    return r.payload;
+  }
+
+  /** I-3: the server refused to move a stored secret (422
+   *  secret_rebind_required): mark the secret field(s) or endpoint(s) it named. */
+  function markRebind(p: Provider, e: unknown) {
+    if (errorCode(e) !== "secret_rebind_required" || !(e instanceof ApiError)) return;
+    const named = (e.detail as { fields?: unknown }).fields;
+    const fields = Array.isArray(named) ? named.map(String) : [];
+    const msg = friendlyError(e);
+    const errs: FieldErrors = { ...(fieldErrors[p.id] ?? {}) };
+    for (const fld of p.fields) if (fld.secret && fields.includes(fld.key)) errs[fld.key] = msg;
+    // A new directory endpoint on another server without its own password:
+    // the message goes under that endpoint's password input.
+    const servers = (e.detail as { servers?: unknown }).servers;
+    if (Array.isArray(servers)) for (const srv of servers) errs[endpointErrorKey(String(srv))] = msg;
+    fieldErrors[p.id] = errs;
+  }
+
   async function fetchCert(p: Provider) {
-    fetchError = ""; fetched = null; fetchBusy = true;
+    fetchError = ""; fetched = null;
+    const body = payloadFor(p);
+    if (!body) {
+      // Report beside the Fetch button, not under Save.
+      fetchError = actionError[p.id]; actionError[p.id] = "";
+      return;
+    }
+    fetchBusy = true;
     try {
-      fetched = await fetchLdapCert(buildBody(p));
+      fetched = await fetchLdapCert(body);
     } catch (e) {
-      fetchError = friendlyError(e);
+      fetchError = friendlyError(e, "fetch the certificate");
     } finally {
       fetchBusy = false;
     }
@@ -134,25 +86,23 @@
 
   function useFetchedCert(p: Provider) {
     if (fetched?.suggested_ca_pem) {
-      form[p.id]["ldap_tls_ca_cert_pem"] = fetched.suggested_ca_pem;
+      form[p.id].values["ldap_tls_ca_cert_pem"] = fetched.suggested_ca_pem;
       fetched = null;
     }
+  }
+
+  function adopt(p: Provider, data: StoredConfig) {
+    cfg[p.id] = data;
+    form[p.id] = formFromConfig(p, data);
+    fieldErrors[p.id] = {};
   }
 
   async function load(p: Provider) {
     loadError[p.id] = "";
     try {
-      const data = await getAuthConfig(p.id);
-      cfg[p.id] = data;
-      const f: Record<string, unknown> = {};
-      for (const fld of p.fields) {
-        if (fld.secret) { f[fld.key] = ""; continue; } // never prefill a secret
-        const v = data[fld.key];
-        f[fld.key] = fld.type === "json" ? JSON.stringify(v ?? [], null, 2) : (v ?? "");
-      }
-      form[p.id] = f;
+      adopt(p, await getAuthConfig(p.id));
     } catch (e) {
-      loadError[p.id] = friendlyError(e);
+      loadError[p.id] = friendlyError(e, "load this configuration");
     }
   }
 
@@ -161,66 +111,64 @@
     if (open[p.id] && !cfg[p.id]) await load(p);
   }
 
-  function source(p: Provider, key: string): string {
-    return cfg[p.id]?._source?.[key] ?? "env";
-  }
-  function hasSecret(p: Provider, key: string): boolean {
-    return Boolean(cfg[p.id]?.[`has_${key}`]);
-  }
+  const source = (p: Provider, key: string): string => sourceOf(cfg[p.id], key);
+  const hasSecret = (p: Provider, key: string): boolean => storedHasSecret(cfg[p.id], key);
 
-  // Build the PUT/test body from the edit buffer, coercing types and applying
-  // secret semantics (empty + already-stored => keep sentinel).
-  function buildBody(p: Provider): Record<string, unknown> {
-    const out: Record<string, unknown> = {};
-    const f = form[p.id] ?? {};
-    for (const fld of p.fields) {
-      const raw = f[fld.key];
-      if (fld.secret) {
-        if (raw === "" || raw == null) {
-          out[fld.key] = hasSecret(p, fld.key) ? SECRET_UNCHANGED : "";
-        } else out[fld.key] = raw;
-        continue;
-      }
-      if (fld.type === "bool") out[fld.key] = Boolean(raw);
-      // An emptied type="number" binds null: send null (set_config pops the
-      // override so the env value applies; an omitted key stays unchanged),
-      // never Number(null) === 0.
-      else if (fld.type === "number") out[fld.key] = numOrNull(raw);
-      else if (fld.type === "json") {
-        try { out[fld.key] = JSON.parse((raw as string) || "[]"); }
-        catch { throw new Error(`${fld.label}: invalid JSON`); }
-      } else out[fld.key] = raw;
-    }
-    return out;
+  /** Checkbox writes. Turning on link-by-email asks first (I12e). */
+  async function setBool(p: Provider, key: string, v: boolean) {
+    const was = Boolean(form[p.id].values[key]);
+    form[p.id].values[key] = v;
+    if (key !== "oidc_link_by_email" || !v || was) return;
+    const ok = await confirm({
+      title: "Link SSO sign-ins to existing accounts by email?",
+      message:
+        "An OIDC sign-in whose email matches an existing local account signs in AS that account.",
+      details: [
+        "If your identity provider lets users set or change their own email without verifying it, anyone there can take over a Filearr account — including an admin — by claiming its email.",
+        "Only enable this when the IdP verifies every email address and users cannot edit it.",
+      ],
+      confirmLabel: "Enable linking",
+      tone: "danger",
+    });
+    if (!ok) form[p.id].values[key] = false;
   }
 
   async function save(p: Provider) {
-    actionError[p.id] = ""; msg[p.id] = ""; busy[p.id] = true;
+    actionError[p.id] = ""; msg[p.id] = "";
+    const body = payloadFor(p);
+    if (!body) return;
+    if (!Object.keys(body).length) {
+      msg[p.id] = "No changes.";
+      return;
+    }
+    busy[p.id] = true;
     try {
-      const body = buildBody(p);
-      cfg[p.id] = await saveAuthConfig(p.id, body);
-      // Reset secret fields (kept server-side) and re-sync from the redacted read.
-      await load(p);
+      adopt(p, await saveAuthConfig(p.id, body));
       msg[p.id] = "Saved.";
     } catch (e) {
-      actionError[p.id] = friendlyError(e);
+      actionError[p.id] = friendlyError(e, "save this configuration");
+      markRebind(p, e);
     } finally {
+      form[p.id] = clearTypedSecrets(form[p.id]);
       busy[p.id] = false;
     }
   }
 
   async function runTest(p: Provider) {
-    actionError[p.id] = ""; msg[p.id] = ""; testResult[p.id] = null; busy[p.id] = true;
+    actionError[p.id] = ""; msg[p.id] = ""; testResult[p.id] = null;
+    const body = payloadFor(p);
+    if (!body) return;
+    busy[p.id] = true;
     try {
-      testResult[p.id] = await testAuthProvider(p.id, buildBody(p));
+      testResult[p.id] = await testAuthProvider(p.id, body);
     } catch (e) {
-      actionError[p.id] = friendlyError(e);
+      actionError[p.id] = friendlyError(e, "run this test");
+      markRebind(p, e);
     } finally {
+      form[p.id] = clearTypedSecrets(form[p.id]);
       busy[p.id] = false;
     }
   }
-
-  onMount(() => { /* lazy — panels load on expand */ });
 </script>
 
 {#snippet sourceBadge(p: Provider, key: string)}
@@ -259,31 +207,75 @@
           {:else}
             <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
               {#each p.fields as fld (fld.key)}
+                {@const err = fieldErrors[p.id]?.[fld.key]}
                 <div class="flex items-start gap-2 {fld.type === 'longtext' || fld.type === 'json' || fld.type === 'pem' ? 'md:col-span-2' : ''}">
-                  {#if fld.type === "bool"}
+                  {#if fld.readonly}
+                    <div class="min-w-0 flex-1">
+                      <Field label={fld.label} hint={fld.help}>
+                        <Input type="text" readonly value={String(form[p.id].values[fld.key] ?? "")} />
+                      </Field>
+                      {#if source(p, fld.key) === "gui"}
+                        <Checkbox size="sm" class="mt-1"
+                          label="Remove the override stored here (it wins over the LDAP value)"
+                          bind:checked={() => !!form[p.id].dropOverride[fld.key], (v) => (form[p.id].dropOverride[fld.key] = v)} />
+                      {/if}
+                    </div>
+                  {:else if fld.type === "bool"}
                     <Checkbox class="flex-1" label={fld.label} description={fld.help}
-                      bind:checked={form[p.id][fld.key] as boolean} />
-                  {:else}
-                    <Field class="min-w-0 flex-1" label={fld.label} hint={fld.help}>
-                      {#if fld.type === "number"}
-                        <Input type="number" bind:value={form[p.id][fld.key] as number | null} />
-                      {:else if fld.type === "password"}
+                      bind:checked={() => Boolean(form[p.id].values[fld.key]), (v) => setBool(p, fld.key, v)} />
+                  {:else if fld.type === "password"}
+                    <div class="min-w-0 flex-1">
+                      <Field label={fld.label} hint={fld.help} error={err}>
                         <Input type="password" autocomplete="new-password"
+                          disabled={!!form[p.id].clearSecret[fld.key]}
                           placeholder={hasSecret(p, fld.key) ? "•••••• (stored — leave blank to keep)" : "not set"}
-                          bind:value={form[p.id][fld.key] as string} />
+                          bind:value={() => form[p.id].secrets[fld.key] ?? "", (v) => (form[p.id].secrets[fld.key] = String(v ?? ""))} />
+                      </Field>
+                      {#if canClearSecret(cfg[p.id], fld.key)}
+                        <Checkbox size="sm" class="mt-1" label="Clear stored secret"
+                          bind:checked={() => !!form[p.id].clearSecret[fld.key], (v) => (form[p.id].clearSecret[fld.key] = v)} />
+                      {/if}
+                    </div>
+                  {:else}
+                    <Field class="min-w-0 flex-1" label={fld.label} hint={fld.help} error={err}>
+                      {#if fld.type === "number"}
+                        <Input type="number" bind:value={form[p.id].values[fld.key] as number | null} />
                       {:else if fld.type === "pem"}
                         <Textarea rows={4} placeholder="-----BEGIN CERTIFICATE-----" class="font-mono text-xs"
-                          bind:value={form[p.id][fld.key] as string} />
+                          bind:value={form[p.id].values[fld.key] as string} />
                       {:else if fld.type === "longtext" || fld.type === "json"}
                         <Textarea rows={fld.type === "json" ? 5 : 2} class="font-mono text-xs"
-                          bind:value={form[p.id][fld.key] as string} />
+                          bind:value={form[p.id].values[fld.key] as string} />
                       {:else}
-                        <Input type="text" bind:value={form[p.id][fld.key] as string} />
+                        <Input type="text" bind:value={form[p.id].values[fld.key] as string} />
                       {/if}
                     </Field>
                   {/if}
                   {@render sourceBadge(p, fld.key)}
                 </div>
+                {#if fld.type === "json"}
+                  {#each endpointRows(form[p.id], cfg[p.id]) as row (row.server)}
+                    <div class="md:col-span-2">
+                      <Field label={`Bind password — ${row.server}`}
+                        hint={row.renamedFrom
+                          ? `Renamed from ${row.renamedFrom}: its stored password is not carried over.`
+                          : row.fromEnv
+                            ? "Set in the environment. Saving here copies it (encrypted) into the console config; later env changes then no longer apply."
+                            : undefined}
+                        error={fieldErrors[p.id]?.[endpointErrorKey(row.server)]}>
+                        <Input type="password" autocomplete="new-password"
+                          disabled={!!form[p.id].endpointClear[row.server]}
+                          placeholder={row.storedPassword ? "•••••• (stored — leave blank to keep)" : "not set"}
+                          bind:value={() => form[p.id].endpointSecrets[row.server] ?? "", (v) => (form[p.id].endpointSecrets[row.server] = String(v ?? ""))} />
+                      </Field>
+                      {#if row.storedPassword || row.renamedFrom}
+                        <Checkbox size="sm" class="mt-1"
+                          label={row.storedPassword ? "Clear stored password" : "Save without a password"}
+                          bind:checked={() => !!form[p.id].endpointClear[row.server], (v) => (form[p.id].endpointClear[row.server] = v)} />
+                      {/if}
+                    </div>
+                  {/each}
+                {/if}
                 {#if fld.type === "pem"}
                   <div class="md:col-span-2">
                     <Button size="sm" disabled={fetchBusy} onclick={() => fetchCert(p)}>
@@ -345,7 +337,7 @@
                     {/each}
                   {/if}
                 {:else}
-                  ✗ {t.error}
+                  {#each testFailureLines(t) as line, i (i)}<div>{line}</div>{/each}
                 {/if}
               </Alert>
             {/if}

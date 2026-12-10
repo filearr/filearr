@@ -12,8 +12,10 @@ export const HELP: Record<string, string> = {
     + "scoped) as you edit — showing matching items and a match count. Rows are "
     + "combined with AND (the query grammar has no OR groups yet). From here you can "
     + "copy the DSL, Save as a custom report (for full exports), or Open in search "
-    + "(mapping the conditions a 1:1 search filter exists for: kind, extension, size, "
-    + "modified, tag, hash — other conditions are listed and dropped). Fuzzy (~) "
+    + "(mapping the conditions a 1:1 search filter exists for: kind, group, extension, size, "
+    + "modified, tag, hash). Conditions with no search equivalent are not applied; "
+    + "they are listed on the Search page as 'Not applied in search'. Values can't "
+    + "contain a double quote (the query grammar has no escape). Fuzzy (~) "
     + "terms are search-only and not offered here.",
 
   report_formats:

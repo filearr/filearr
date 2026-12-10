@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from filearr.config import get_settings
+from filearr import authconfig
 from filearr.db import get_session
 from filearr.models import DirectoryObject
 from filearr.security import require_scope
@@ -90,7 +90,9 @@ async def directory_status(session: AsyncSession = Depends(get_session)) -> dict
     SIDs referenced by permission snapshots do vs do NOT resolve to a directory
     object (the unresolved ones are the gap an operator should investigate —
     missing base DN, a foreign domain, or a since-deleted account)."""
-    settings = get_settings()
+    # The console-saved directory config wins over env (CLAUDE.md: every
+    # auth reader goes through authconfig.effective_settings).
+    settings = await authconfig.effective_settings(session)
     counts = dict(
         (
             await session.execute(
@@ -159,7 +161,9 @@ async def trigger_sync(session: AsyncSession = Depends(get_session)) -> dict:
 
     from filearr.worker import open_pool_if_needed, proc_app
 
-    settings = get_settings()
+    # The console-saved directory config wins over env (CLAUDE.md: every
+    # auth reader goes through authconfig.effective_settings).
+    settings = await authconfig.effective_settings(session)
     if not settings.ldap_directory_sync_enabled:
         raise HTTPException(
             422,

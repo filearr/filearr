@@ -488,6 +488,35 @@ async def test_jit_username_collision_suffix(db_maker, oidc_settings):
     assert names == ["alice", "alice1"]
 
 
+async def test_login_role_never_demotes_the_last_admin(db_maker, oidc_settings):
+    """I-4: the claim → role map re-applied at login must not demote the sole
+    enabled admin (a mapping typo would lock the instance out)."""
+    await _provision(db_maker, _authresult(role="admin"))
+    r2 = await _provision(db_maker, _authresult(role="viewer"))
+    assert r2.role_changed is False
+    assert r2.role_demotion_refused == {"from_role": "admin", "to_role": "viewer"}
+    async with db_maker() as s:
+        role = (await s.execute(text("SELECT global_role FROM principals"))).scalar_one()
+    assert role == "admin"
+
+
+async def test_login_role_demotes_admin_when_another_admin_remains(db_maker, oidc_settings):
+    async with db_maker() as s:
+        s.add(Principal(kind="user", global_role="admin"))
+        await s.commit()
+    r1 = await _provision(db_maker, _authresult(role="admin"))
+    r2 = await _provision(db_maker, _authresult(role="viewer"))
+    assert r2.role_changed is True and r2.role_demotion_refused is None
+    async with db_maker() as s:
+        role = (
+            await s.execute(
+                text("SELECT global_role FROM principals WHERE id = :i"),
+                {"i": r1.principal_id},
+            )
+        ).scalar_one()
+    assert role == "viewer"
+
+
 async def test_existing_identity_role_updates_on_next_login(db_maker, oidc_settings):
     r1 = await _provision(db_maker, _authresult(role="viewer"))
     r2 = await _provision(db_maker, _authresult(role="admin"))
@@ -731,3 +760,103 @@ async def test_status_oidc_false_when_auth_off(client):
     st = await c.get("/api/v1/auth/status")
     assert st.json()["oidc_enabled"] is False  # auth off => fail closed
     s.auth_enabled = True
+
+
+async def test_callback_refuses_demoting_last_admin_and_audits(client, db_maker, oidc_settings):
+    c, monkeypatch = client
+
+    async def _login():
+        state, nonce = await _start_login(c)
+        id_token = mint_id_token(nonce=nonce, extra={"preferred_username": "eve"})
+
+        async def _fake_exchange(meta, cfg, *, code, redirect_uri, code_verifier):
+            return {"id_token": id_token, "access_token": "access-tok"}
+
+        monkeypatch.setattr(oidc, "exchange_code", _fake_exchange)
+        r = await c.get(f"/api/v1/auth/oidc/callback?code=abc&state={state}")
+        assert r.status_code == 303 and "sso_error" not in r.headers["location"], r.headers
+
+    oidc_settings.oidc_default_role = "admin"
+    await _login()
+    oidc_settings.oidc_default_role = "viewer"  # the typo
+    await _login()
+    from filearr import audit
+
+    async with db_maker() as s:
+        role = (await s.execute(text("SELECT global_role FROM principals"))).scalar_one()
+        rows = (
+            await s.execute(
+                text("SELECT details FROM security_events WHERE event_type = :t"),
+                {"t": audit.ROLE_DEMOTION_REFUSED},
+            )
+        ).scalars().all()
+    assert role == "admin"
+    assert len(rows) == 1 and rows[0]["to_role"] == "viewer" and rows[0]["method"] == "oidc"
+
+
+# --------------------------------------------------------------------------- #
+# Fix wave: console-saved OIDC config wins at login (authconfig overlay)       #
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+async def gui_oidc(db_maker):
+    """Save OIDC fields as a console (GUI) config; cleaned up afterwards (the
+    app_settings table is shared across modules)."""
+    from filearr import app_settings, authconfig
+
+    app_settings.reset_for_tests()
+
+    async def _set(**fields):
+        async with db_maker() as s:
+            await authconfig.set_config(s, "oidc", fields)
+            await s.commit()
+        app_settings.reset_for_tests()
+
+    yield _set
+    async with db_maker() as s:
+        await s.execute(text("DELETE FROM app_settings"))
+        await s.commit()
+    app_settings.reset_for_tests()
+
+
+async def test_gui_auto_provision_off_wins_over_env(db_maker, oidc_settings, gui_oidc):
+    assert oidc_settings.oidc_auto_provision is True  # env says provision
+    await gui_oidc(oidc_auto_provision=False)
+    with pytest.raises(oidc.OIDCError) as ei:
+        await _provision(db_maker, _authresult())
+    assert ei.value.reason == "no_account"
+
+
+async def test_gui_link_by_email_on_wins_over_env(db_maker, oidc_settings, gui_oidc):
+    assert oidc_settings.oidc_link_by_email is False  # env says no linking
+    await gui_oidc(oidc_link_by_email=True)
+    async with db_maker() as s:
+        p = Principal(kind="user", global_role="viewer")
+        s.add(p)
+        await s.flush()
+        s.add(User(principal_id=p.id, username="bob", email="bob@b.com",
+                   password_hash="x", auth_provider="local"))
+        await s.commit()
+    res = await _provision(
+        db_maker, _authresult(sub="sub-bob", email="bob@b.com", verified=True, username="bob")
+    )
+    assert res.principal_id == str(p.id)  # linked, not a new bob1
+
+
+async def test_gui_login_state_ttl_wins_over_env(db_maker, oidc_settings, gui_oidc):
+    from datetime import UTC, datetime, timedelta
+
+    oidc_settings.oidc_login_state_ttl_minutes = 60
+    await gui_oidc(oidc_login_state_ttl_minutes=1)
+    async with db_maker() as s:
+        await oidc.create_login_state(
+            s, state="st-ttl", nonce="n", code_verifier="v", return_to="/"
+        )
+        await s.execute(
+            text("UPDATE oidc_login_states SET created_at = :t WHERE state = 'st-ttl'"),
+            {"t": datetime.now(UTC) - timedelta(minutes=5)},
+        )
+        await s.commit()
+    async with db_maker() as s:
+        with pytest.raises(oidc.OIDCError) as ei:
+            await oidc.consume_login_state(s, "st-ttl")
+    assert ei.value.reason == "expired_state"

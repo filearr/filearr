@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from filearr import audit, grant_cache, rbac
+from filearr import admin_guard, audit, grant_cache, rbac
 from filearr import roles as roles_registry
 from filearr.db import get_session
 from filearr.models import Principal, RoleDef, User
@@ -190,7 +190,13 @@ async def create_role(
             raise HTTPException(
                 status.HTTP_404_NOT_FOUND, f"clone_from role '{payload.clone_from}' not found"
             )
-        scopes, actions = list(src.scopes or []), list(src.ceiling_actions or [])
+        # P8 I8: the source only fills what the body OMITS — permissions the
+        # operator edited after picking "clone from" are kept, not overwritten.
+        sent = payload.model_fields_set
+        if "scopes" not in sent:
+            scopes = list(src.scopes or [])
+        if "ceiling_actions" not in sent:
+            actions = list(src.ceiling_actions or [])
     scopes, actions = _validate_perms(scopes, actions)
     row = RoleDef(
         name=name,
@@ -241,6 +247,9 @@ async def patch_role(
                 "the builtin 'admin' role must keep the 'admin' scope "
                 "(otherwise nobody can administer this instance)",
             )
+        # P8 I7: dropping the admin scope from the role every enabled admin is
+        # on is a lock-out by another door.
+        await admin_guard.ensure_admin_remains_for_role_scopes(session, name, scopes)
         row.scopes = scopes
         row.ceiling_actions = actions
         changed["scopes"] = scopes
@@ -270,11 +279,14 @@ async def delete_role(name: str, request: Request, session: AsyncSession = Depen
         raise HTTPException(
             status.HTTP_409_CONFLICT, f"'{name}' is a builtin role and cannot be deleted"
         )
+    # Server-side, from a fresh count (the console's per-row count can be stale).
     counts = await _user_counts(session)
     if counts.get(name, 0):
-        raise HTTPException(
+        raise admin_guard.coded_error(
             status.HTTP_409_CONFLICT,
+            "role_in_use",
             f"{counts[name]} user(s) still have role '{name}' — reassign them first",
+            users=counts[name],
         )
     await session.delete(row)
     await session.commit()

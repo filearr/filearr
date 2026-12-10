@@ -39,6 +39,33 @@ sys.path.insert(0, str(BACKEND_DIR))
 # fixture. setdefault so a deliberate override still wins.
 os.environ.setdefault("FILEARR_LOG_DB_ENABLED", "false")
 
+
+def _install_default_origin() -> None:
+    """P8 M5: cookie-authenticated mutations need a same-origin ``Origin``
+    header (filearr.origin_check) — which every browser sends. Make the
+    in-process test client behave like a browser on the app's own origin by
+    default: any ASGITransport request without Origin/Referer gets
+    ``Origin: <scheme>://<host>`` of its own URL. A test that needs the bare
+    request sends the ``x-test-omit-origin`` header (stripped here)."""
+    import httpx
+
+    orig = httpx.ASGITransport.handle_async_request
+    if getattr(orig, "_filearr_default_origin", False):
+        return
+
+    async def handle_async_request(self, request):
+        h = request.headers
+        omit = h.pop("x-test-omit-origin", None) is not None
+        if not omit and "origin" not in h and "referer" not in h:
+            h["origin"] = f"{request.url.scheme}://{request.url.netloc.decode('ascii')}"
+        return await orig(self, request)
+
+    handle_async_request._filearr_default_origin = True  # type: ignore[attr-defined]
+    httpx.ASGITransport.handle_async_request = handle_async_request
+
+
+_install_default_origin()
+
 # uuidv7() shim so the baseline migration's `SELECT uuidv7()` guard + server
 # defaults work on stock Postgres in CI/sandbox.
 # --------------------------------------------------------------------------- #

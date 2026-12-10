@@ -213,6 +213,11 @@ class AgentOut(BaseModel):
     update_hold: str | None = None
     update_target: str | None = None
     update_pending: bool = False
+    #: P8 I17 (ruling 10): central's verdict, so the console never hard-codes a
+    #: threshold — ``active`` (cert bound, not revoked) AND last seen within
+    #: ``FILEARR_AGENT_ONLINE_THRESHOLD_SECONDS``. The exact rule the fleet
+    #: summary's ``connected`` tile counts by.
+    online: bool = False
 
 
 class AgentPage(BaseModel):
@@ -444,6 +449,16 @@ def _token_out(row: EnrollmentToken, now: datetime) -> TokenOut:
     )
 
 
+def agent_online(a: Agent, now: datetime | None = None) -> bool:
+    """The fleet summary's ``connected`` rule for one agent (see AgentOut.online)."""
+    if agentsync.agent_status(a) != "active" or a.last_seen_at is None:
+        return False
+    cutoff = (now or datetime.now(UTC)) - timedelta(
+        seconds=get_settings().agent_online_threshold_seconds
+    )
+    return a.last_seen_at >= cutoff
+
+
 def _agent_out(a: Agent) -> AgentOut:
     return AgentOut(
         id=a.id,
@@ -463,6 +478,7 @@ def _agent_out(a: Agent) -> AgentOut:
         health=a.health,
         health_at=a.health_at,
         last_auth_mode=a.last_auth_mode,
+        online=agent_online(a),
     )
 
 
@@ -1000,16 +1016,19 @@ async def list_agents(
         .all()
     )
     # Update surfacing (2026-08-05): one shared "what would this agent be
-    # offered" resolution per row (releases are read once inside; the page is
-    # <=200 rows) + one grouped query for in-flight self_update commands.
+    # offered" resolution per distinct agent version (releases are read once,
+    # here) + one grouped query for in-flight self_update commands.
     # Deferred import: agent_updates imports require_agents_enabled from here.
     from filearr import agent_config, update_gate
-    from filearr.api.agent_updates import (
-        live_release_rollouts,
-        release_rollout_hold,
-        resolve_update_target,
+    from filearr.api import agent_updates
+    from filearr.api.agent_updates import live_release_rollouts, release_rollout_hold
+    from filearr.models import (
+        AgentCommand,
+        AgentConfigGroup,
+        AgentConfigGroupMember,
+        AgentConfigRollout,
+        AgentRelease,
     )
-    from filearr.models import AgentCommand, AgentConfigGroupMember, AgentRelease
 
     settings = get_settings()
     releases = list(
@@ -1042,12 +1061,39 @@ async def list_agents(
             memberships.setdefault(aid, []).append(gid)
 
     live_rollouts = await live_release_rollouts(session)
+    # P8 M24: resolve per DISTINCT input, not per row. The update target depends
+    # only on the agent's version (releases are shared); the effective document
+    # only on its group set plus which live config rollouts cover its bucket —
+    # so a 200-row page of a uniform fleet costs a handful of resolutions.
+    system_ids = set(
+        (
+            await session.execute(
+                select(AgentConfigGroup.id).where(AgentConfigGroup.is_system.is_(True))
+            )
+        ).scalars()
+    )
+    live_cfg = {
+        r.group_id: r
+        for r in (
+            await session.execute(
+                select(AgentConfigRollout).where(
+                    AgentConfigRollout.status.in_(("scheduled", "running"))
+                )
+            )
+        ).scalars()
+    }
+    targets: dict[str | None, str | None] = {}
+    docs: dict[tuple, dict] = {}
     items: list[AgentOut] = []
     for a in rows:
         out = _agent_out(a)
         out.config_group_ids = memberships.get(a.id, [])
         if a.revoked_at is None:
-            target = await resolve_update_target(session, settings, a, releases)
+            if a.agent_version not in targets:
+                targets[a.agent_version] = await agent_updates.resolve_update_target(
+                    session, settings, a, releases
+                )
+            target = targets[a.agent_version]
             out.update_target = target
             out.update_available = target is not None
             out.update_pending = a.id in pending_ids
@@ -1055,8 +1101,18 @@ async def list_agents(
                 # Same evaluation the manifest poll applies (filearr.update_gate +
                 # phased release rollouts), so the badge tells the truth about
                 # WHY nothing is happening.
-                eff = await agent_config.resolve_effective_config(session, a)
-                out.update_hold = update_gate.hold_reason(eff.document) or release_rollout_hold(
+                gids = frozenset(out.config_group_ids) | system_ids
+                key = (
+                    gids,
+                    frozenset(
+                        g
+                        for g in gids
+                        if g in live_cfg and agent_config.rollout_covers(live_cfg[g], a.id)
+                    ),
+                )
+                if key not in docs:
+                    docs[key] = (await agent_config.resolve_effective_config(session, a)).document
+                out.update_hold = update_gate.hold_reason(docs[key]) or release_rollout_hold(
                     live_rollouts.get(target), a.id
                 )
         items.append(out)
@@ -1150,12 +1206,21 @@ async def revoke_agent(
             )
         ).scalar_one()
         if lib_count or item_count:
+            # P8 M22: structured, so the console branches on ``code`` rather
+            # than on this sentence (which it still shows verbatim).
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
-                f"agent owns replicated data ({lib_count} library(ies), "
-                f"{item_count} item(s)) — revoke it instead, delete with "
-                f"delete_libraries=true to remove them in one action, or "
-                "libraries first",
+                {
+                    "code": "agent_owns_data",
+                    "message": (
+                        f"agent owns replicated data ({lib_count} library(ies), "
+                        f"{item_count} item(s)) — revoke it instead, delete with "
+                        "delete_libraries=true to remove them in one action, or "
+                        "delete its libraries first"
+                    ),
+                    "library_count": lib_count,
+                    "item_count": item_count,
+                },
             )
         snapshot = _agent_out(agent)
         await session.delete(agent)

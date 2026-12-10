@@ -11,6 +11,9 @@
   } from "./api";
   import { Alert, Badge, Button, DataTable, Field, Input, Select, StateBlock, confirm } from "./ui";
   import { focusPanel } from "./rowPanel";
+  import { relPathUnder } from "./pathlinks";
+  import { decodeScope } from "./ltreeScope";
+  import { ceilingHint, ceilingProblem } from "./rbacGrants";
 
   // P6-T2 RBAC admin panel: groups + members, path grants, and a decision
   // preview. Functional, not fancy. Enforcement lives in security.require_permission
@@ -45,6 +48,10 @@
   let gAction = $state("search_metadata");
   let gEffect = $state<"allow" | "deny">("allow");
   let showPicker = $state(false);
+  // Advisories from the last create (GrantOut.warnings), shown beside the form.
+  let grantWarnings = $state<string[]>([]);
+  // A subject id belongs to one kind; flipping the kind drops it.
+  function onKindChange() { gSubjectId = ""; }
 
   // preview form
   let pPrincipal = $state("");
@@ -133,10 +140,14 @@
   function onPickPath(abs: string) {
     showPicker = false;
     const lib = libraries.find((l) => l.id === gLibraryId);
-    if (lib && abs.startsWith(lib.root_path)) {
-      gRelPath = abs.slice(lib.root_path.length).replace(/^\/+/, "");
+    const rel = lib ? relPathUnder(lib.root_path, abs) : null;
+    if (rel !== null) {
+      errors.grant = undefined;
+      gRelPath = rel;
     } else {
-      gRelPath = abs.replace(/^\/+/, "");
+      // Outside the library root: a path guessed from the absolute one would be
+      // the wrong ACL scope, so say so and leave the field alone.
+      errors.grant = `That folder is not inside ${lib?.name ?? "the library"} (${lib?.root_path ?? "no root"}).`;
     }
   }
 
@@ -147,11 +158,15 @@
   async function addGrant() {
     errors.grant = undefined;
     if (!gSubjectId || !gLibraryId) { errors.grant = "Pick a subject and a library"; return; }
+    grantWarnings = [];
+    const problem = ceilingFor;
+    if (problem) { errors.grant = problem; return; }
     try {
-      await createGrant({
+      const made = await createGrant({
         subject_kind: gSubjectKind, subject_id: gSubjectId, library_id: gLibraryId,
         rel_path: gRelPath.trim(), action: gAction, effect: gEffect,
       });
+      grantWarnings = made.warnings ?? [];
       gRelPath = "";
       await refresh();
     } catch (e) { fail("grant", e); }
@@ -168,6 +183,18 @@
     catch (e) { fail("preview", e); decision = null; }
   }
 
+  // A user-subject allow above the user's role ceiling is a server 422: say so first.
+  const ceilingFor = $derived(
+    gSubjectKind === "principal"
+      ? ceilingProblem(meta.role_ceilings, users.find((u) => u.id === gSubjectId)?.global_role, gAction)
+      : null,
+  );
+  // Grant scope → "Library: folder/path"; the raw ltree stays in the title.
+  function scopeText(gr: RbacGrant): string {
+    const d = decodeScope(gr.scope);
+    if (!d) return gr.scope;
+    return d.relPath ? `/${d.relPath}` : "/ (whole library)";
+  }
   const libName = (id: string) => libraries.find((l) => l.id === id)?.name ?? id;
   const openGroupRow = $derived(openGroup ? groups.find((g) => g.id === openGroup) ?? null : null);
 </script>
@@ -200,7 +227,7 @@
   {gr.subject_label ?? gr.subject_id} <span class="text-muted">({gr.subject_kind})</span>
 {/snippet}
 {#snippet libraryCell(gr: RbacGrant)}{libName(gr.library_id)}{/snippet}
-{#snippet scopeCell(gr: RbacGrant)}<span class="font-mono text-xs">{gr.scope}</span>{/snippet}
+{#snippet scopeCell(gr: RbacGrant)}<span class="text-xs" title={gr.scope}>{scopeText(gr)}</span>{/snippet}
 {#snippet effectCell(gr: RbacGrant)}
   <Badge tone={gr.effect === "deny" ? "danger" : "ok"}>{gr.effect}</Badge>
 {/snippet}
@@ -250,6 +277,12 @@
       <section id={membersPanelId(openGroupRow.id)} tabindex="-1" aria-labelledby="{membersPanelId(openGroupRow.id)}-heading"
         class="mt-2 rounded-control border border-border bg-surface-2 p-3 text-sm">
         <h4 id="{membersPanelId(openGroupRow.id)}-heading" class="font-medium">Members of {openGroupRow.name}</h4>
+        {#if openGroupRow.source !== "local"}
+          <Alert tone="info" class="mt-2" live={false}>
+            This group is managed by {openGroupRow.source}. Its members are replaced on the next
+            directory sync, so they can only be changed at the identity provider.
+          </Alert>
+        {:else}
         <div class="mt-2 flex flex-wrap items-end gap-2">
           <Field label="Add member">
             <Select bind:value={addMemberId}>
@@ -259,6 +292,7 @@
           </Field>
           <Button onclick={doAddMember}>Add</Button>
         </div>
+        {/if}
         {@render errorFor("members")}
         {#if membersLoading}
           <StateBlock state="loading" compact />
@@ -267,7 +301,9 @@
           {#each members as m (m.principal_id)}
             <li class="flex items-center gap-2">
               <span>{m.username ?? m.principal_id} <span class="text-muted">({m.global_role})</span></span>
-              <Button size="sm" variant="ghost" onclick={() => doRemoveMember(m.principal_id)}>remove</Button>
+              {#if openGroupRow.source === "local"}
+                <Button size="sm" variant="ghost" onclick={() => doRemoveMember(m.principal_id)}>remove</Button>
+              {/if}
             </li>
           {:else}
             <li><StateBlock state="empty" compact message="No members yet. Add one above." /></li>
@@ -282,7 +318,7 @@
   <h3 class="mt-6 font-medium">Path grants</h3>
   <div class="mt-2 grid grid-cols-1 items-start gap-2 sm:grid-cols-3 lg:grid-cols-6">
     <Field label="Subject type">
-      <Select bind:value={gSubjectKind}>
+      <Select bind:value={gSubjectKind} onchange={onKindChange}>
         <option value="group">group</option>
         <option value="principal">user</option>
       </Select>
@@ -306,7 +342,7 @@
     <Field label="Path" hint="Blank = whole library">
       <Input placeholder="rel path" bind:value={gRelPath} />
     </Field>
-    <Field label="Action">
+    <Field label="Action" hint={ceilingHint(meta.role_ceilings, gAction)} error={ceilingFor ?? undefined}>
       <Select bind:value={gAction}>
         {#each meta.actions as a (a)}<option value={a}>{a}</option>{/each}
       </Select>
@@ -323,6 +359,13 @@
   </div>
   <Button class="mt-1" size="sm" variant="ghost" onclick={browseFolder}>browse folder…</Button>
   {@render errorFor("grant")}
+  {#if grantWarnings.length}
+    <Alert tone="warn" class="mt-2" title="Grant saved with warnings" onDismiss={() => (grantWarnings = [])}>
+      <ul class="list-disc pl-4">
+        {#each grantWarnings as w (w)}<li>{w}</li>{/each}
+      </ul>
+    </Alert>
+  {/if}
   {#if showPicker}
     {@const lib = libraries.find((l) => l.id === gLibraryId)}
     <FolderPicker initial={lib?.root_path ?? ""} onPick={onPickPath} onClose={() => (showPicker = false)} />

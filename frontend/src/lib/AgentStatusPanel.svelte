@@ -9,6 +9,8 @@
   import { relTime } from "./format";
   import { onDestroy } from "svelte";
   import {
+    errorMessage,
+    errorStatus,
     friendlyError,
     itemAgentStatus,
     verifyItem,
@@ -23,6 +25,12 @@
   let message = $state<string | null>(null);
   // A failed Verify request; shown as a dismissable Alert under the buttons.
   let verifyError = $state<string | null>(null);
+  // M18: a status read that failed. `gone` = 404 (the item was removed or is
+  // outside the caller's access): polling stops and the panel says so. Any
+  // other failure is shown and the last-known status kept. 401 is left to the
+  // global session hook.
+  let loadError = $state<string | null>(null);
+  let gone = $state(false);
 
   // Bumped whenever the item changes; async loops capture it and bail if stale.
   let token = 0;
@@ -41,9 +49,21 @@
       const s = await itemAgentStatus(itemId);
       if (mine !== token) return null; // a newer item superseded this fetch
       status = s;
+      loadError = null;
       return s;
-    } catch {
-      return null; // a transient failure just leaves the last-known status
+    } catch (e) {
+      if (mine !== token) return null;
+      const code = errorStatus(e);
+      if (code === 404) {
+        // Nothing left to poll: bump the token so every loop of this item bails.
+        token += 1;
+        gone = true;
+        verifying = false;
+        message = null;
+        return null;
+      }
+      if (code !== 401) loadError = errorMessage(e);
+      return null; // keep the last-known status
     }
   }
 
@@ -97,6 +117,8 @@
     verifying = false;
     message = null;
     verifyError = null;
+    loadError = null;
+    gone = false;
     void refresh();
   });
 
@@ -106,7 +128,14 @@
   });
 </script>
 
-{#if status && status.agent_hosted}
+{#if gone}
+  <Alert tone="warn" class="mb-2">
+    This item's agent status is no longer available: it was removed or is outside your access. Status checks stopped.
+  </Alert>
+{:else if loadError}
+  <Alert tone="danger" class="mb-2" onDismiss={() => (loadError = null)}>Could not load the agent status: {loadError}</Alert>
+{/if}
+{#if status && status.agent_hosted && !gone}
   <div class="flex flex-wrap items-center gap-2 border-b border-border pb-3 text-sm">
     <span class="font-medium text-muted">Agent-hosted</span>
     {#if status.agent_name}

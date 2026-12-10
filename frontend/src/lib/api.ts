@@ -74,7 +74,7 @@ export function thumbUrl(id: string, tier: "grid" | "preview" = "grid"): string 
 
 // ApiError + the error-to-sentence rules live in ./apiErrors (DOM-free, so they
 // are unit-tested on Node); re-exported so callers keep one import site.
-export { ApiError, NetworkError, errorMessage, errorStatus, friendlyError, parseRetryAfter } from "./apiErrors.ts";
+export { ApiError, NetworkError, errorCode, errorMessage, errorStatus, friendlyError, parseRetryAfter } from "./apiErrors.ts";
 
 let onUnauthorized: ((path: string) => void) | null = null;
 
@@ -667,6 +667,8 @@ export interface Preset {
   caveat: string | null;
   /** P2-T7: builtins are fork-not-mutate; customs are editable. */
   builtin?: boolean;
+  /** Edit counter of a custom bundle (null for builtins); send back as `if_version`. */
+  version?: number | null;
 }
 
 export interface PresetsResponse {
@@ -683,14 +685,18 @@ export const createPreset = (body: {
   patterns: string[];
   caveat?: string | null;
 }) => request<Preset>("/presets", { method: "POST", body: JSON.stringify(body) });
-export const forkPreset = (name: string, body: { name: string; label?: string | null }) =>
+/** One atomic fork: absent label/patterns/caveat copy the source; `caveat: null` clears it. */
+export const forkPreset = (
+  name: string,
+  body: { name: string; label?: string | null; patterns?: string[]; caveat?: string | null },
+) =>
   request<Preset>(`/presets/${encodeURIComponent(name)}/fork`, {
     method: "POST",
     body: JSON.stringify(body),
   });
 export const patchPreset = (
   name: string,
-  body: { label?: string; patterns?: string[]; caveat?: string | null },
+  body: { label?: string; patterns?: string[]; caveat?: string | null; if_version?: number },
 ) =>
   request<Preset>(`/presets/${encodeURIComponent(name)}`, {
     method: "PATCH",
@@ -2502,6 +2508,8 @@ export interface AuthStatus {
   mode: AuthMode;
   // P6-T5: when true the login page shows a "Sign in with SSO" button.
   oidc_enabled: boolean;
+  // P6-T6: LDAP login enabled and minimally configured (directory sign-in hint).
+  ldap_enabled: boolean;
 }
 
 /** Full-page navigation target that starts the OIDC redirect flow. This is a
@@ -2689,6 +2697,8 @@ export interface RbacGrant {
   scope: string;
   action: string;
   effect: "allow" | "deny";
+  /** Non-blocking advisories, present on the create response only. */
+  warnings?: string[];
 }
 export interface RbacActions {
   actions: string[];
@@ -2982,6 +2992,10 @@ export const listAudit = (
   return request<AuditPage>(`/audit?${qs}`, { signal });
 };
 
+/** The audit filter vocabulary (admin): every event type the log can record. */
+export const listAuditEventTypes = (signal?: AbortSignal) =>
+  request<{ event_types: string[] }>("/audit/event-types", { signal }).then((r) => r.event_types);
+
 // --------------------------------------------------------------------------- //
 // Visual filter builder (user-requested) — live preview + key vocabulary.     //
 // --------------------------------------------------------------------------- //
@@ -3126,6 +3140,9 @@ export interface AgentOut {
   /** CENTRAL's observation of the last authenticated request's transport
    *  ('bearer' | 'mtls') — the honest answer to "is this agent on mTLS". */
   last_auth_mode: "bearer" | "mtls" | null;
+  /** P8: computed by central with the same threshold the fleet tiles use
+   *  (`FILEARR_AGENT_ONLINE_THRESHOLD_SECONDS`): active and seen within it. */
+  online: boolean;
   // 2026-08-05 update surfacing (list endpoint only): the version this agent
   // would be offered, whether that makes an update available, and whether a
   // self_update command is already in flight. Drives the badge + button.
@@ -3327,6 +3344,7 @@ export type AgentCommandKind =
   | "suspend"
   | "agent_maintenance"
   | "reextract"
+  | "reconcile"
   // QH-T6. Deliberately NOT a variant of `rehash_check` above: that one is
   // item-scoped and verifies a single file, this one is agent-scoped and
   // migrates a whole size band of the agent's index.
@@ -3359,13 +3377,15 @@ export interface AgentCommandOut {
 export const listAgentCommands = (
   agentId?: string,
   limit = 50,
-  filters: { kind?: AgentCommandKind; state?: AgentCommandStatus } = {},
+  filters: { kind?: AgentCommandKind; state?: AgentCommandStatus; before?: string } = {},
 ) =>
   request<AgentCommandOut[]>(
     `/agent-commands?${new URLSearchParams({
       ...(agentId ? { agent_id: agentId } : {}),
       ...(filters.kind ? { kind: filters.kind } : {}),
       ...(filters.state ? { state: filters.state } : {}),
+      // Keyset cursor: the last (oldest) id of the previous page.
+      ...(filters.before ? { before: filters.before } : {}),
       limit: String(limit),
     })}`,
   );
@@ -3592,6 +3612,10 @@ export interface ConfigGroupOut {
    *  priority-locked, and implicitly containing every agent. */
   is_system: boolean;
   current_version: number;
+  /** The newest version anyone PUBLISHED — ahead of `current_version` while a
+   *  phased rollout is live, or after one was cancelled (the returned
+   *  settings/policy are then that version). Send it back as `if_version`. */
+  latest_version: number;
   /** Explicit members — except for Global, where it is the WHOLE fleet count. */
   member_count: number;
   active_rollout: ActiveRolloutOut | null;
@@ -3637,6 +3661,12 @@ export interface ConfigGroupUpdateIn {
   policy?: AgentPolicyDoc;
   note?: string;
   rollout?: { tiers: RolloutTier[]; starts_at?: string | null };
+  /** Optimistic concurrency: the `latest_version` the editor was filled from.
+   *  A mismatch is 409 `{code: "version_conflict", latest_version}`. */
+  if_version?: number;
+  /** A publish while the group has a live rollout is 409 `rollout_active`
+   *  unless this is set, which cancels that rollout in the same transaction. */
+  supersede_rollout?: boolean;
 }
 
 /** Ordered by (priority, name) — i.e. in MERGE order, so the table reads
@@ -3794,7 +3824,6 @@ export interface EffectiveConfigOut {
   provenance: Record<string, ProvenanceEntry>;
   /** What the agent last confirmed. Behind `generation` = not applied yet. */
   confirmed_generation: number | null;
-  last_seen_at: string | null;
 }
 
 export const getEffectiveConfig = (agentId: string) =>
@@ -3849,6 +3878,16 @@ export const updateConfigGroup = (id: string, patch: ConfigGroupUpdateIn) =>
   request<ConfigGroupOut>(`/agents/config-groups/${id}`, {
     method: "PATCH",
     body: JSON.stringify(patch),
+  });
+
+/** Reorder every non-system group in one transaction: `group_ids` is the
+ *  COMPLETE non-system set in merge order (index 0 merges first, just above
+ *  Global; the last wins). Returns the full list, Global included, in list
+ *  order. A missing/duplicate/unknown id is a 422 with a plain-string detail. */
+export const reorderConfigGroups = (group_ids: string[]) =>
+  request<ConfigGroupOut[]>("/agents/config-groups/reorder", {
+    method: "POST",
+    body: JSON.stringify({ group_ids }),
   });
 
 export async function deleteConfigGroup(id: string): Promise<void> {
@@ -4029,8 +4068,9 @@ export async function revokeApiKey(id: string): Promise<void> {
 
 // --- GUI auth-provider config (2026-08-20) --------------------------------- //
 // LDAP login / AD directory sync / OIDC SSO, managed from the Admin >
-// Authentication section. Secrets are never returned (has_* flags); send
-// SECRET_UNCHANGED to keep an existing one. See docs/security.md.
+// Authentication section. Secrets are never returned (has_* flags); an omitted
+// secret (or SECRET_UNCHANGED) is kept, "" clears it — authProviderPayload.ts
+// builds the body. See docs/security.md.
 export const SECRET_UNCHANGED = "__unchanged__";
 
 /** provider ∈ {ldap, directory, oidc}. Values plus a per-field _source map. */

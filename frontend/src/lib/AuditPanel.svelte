@@ -2,7 +2,8 @@
   import { fmtClock, fmtDate, fmtUtc } from "./format";
   import { onDestroy, onMount } from "svelte";
   import { latest } from "./latest";
-  import { listAudit, friendlyError, type SecurityEvent } from "./api";
+  import { listAudit, listAuditEventTypes, friendlyError, type SecurityEvent } from "./api";
+  import { auditQuery, eventTypeOptions, filtersKey, isoOrEmpty, type AuditCursor, type AuditFilters } from "./auditFilters";
   import { Alert, Badge, Button, DataTable, Field, Input, Select, type Tone } from "./ui";
 
   // P6-T9 security audit feed (admin). Filterable by event type + time range,
@@ -13,7 +14,11 @@
   let loadError = $state("");
   let moreError = $state("");
   let events = $state<SecurityEvent[]>([]);
-  let nextCursor = $state<string | null>(null);
+  // The cursor is keyed to the APPLIED filters (a snapshot taken on Apply /
+  // type change), never to the form inputs: editing Since/Until without
+  // pressing Apply cannot mix new filters with an old cursor.
+  let nextCursor = $state<AuditCursor | null>(null);
+  let applied = $state<AuditFilters>({});
   let loading = $state(false);
   let loadingMore = $state(false);
 
@@ -21,19 +26,17 @@
   let fSince = $state("");
   let fUntil = $state("");
 
-  const EVENT_TYPES = [
-    "", "login_success", "ldap_login", "oidc_login", "login_failure", "lockout",
-    "logout", "bootstrap", "password_change", "user_created", "user_disabled",
-    "user_enabled", "role_changed", "user_deleted", "grant_created", "grant_deleted",
-    "group_created", "group_deleted", "group_membership_changed", "session_revoked",
-    "search",
-  ];
-
-  function isoOrEmpty(v: string): string | undefined {
-    if (!v) return undefined;
-    const d = new Date(v);
-    return isNaN(d.getTime()) ? undefined : d.toISOString();
-  }
+  // The filter vocabulary is served by the backend; if that fails the select
+  // degrades to a free-text box (the feed itself still works).
+  let vocab = $state<string[] | null>(null);
+  let vocabFailed = $state(false);
+  onMount(async () => {
+    try {
+      vocab = await listAuditEventTypes();
+    } catch {
+      vocabFailed = true;
+    }
+  });
 
   // Last-request-wins: a filter change (load(true)) aborts an older fetch, so a
   // stale page never replaces — or appends to — the newer result.
@@ -42,22 +45,24 @@
   );
   onDestroy(() => auditLoader.cancel());
 
+  /** reset: snapshot the inputs as the applied filters and start over;
+   *  otherwise: the next page of the already-applied filters. */
   async function load(reset: boolean) {
-    if (reset) loadError = "";
+    if (reset) {
+      loadError = "";
+      applied = { event_type: fType.trim() || undefined, since: isoOrEmpty(fSince), until: isoOrEmpty(fUntil) };
+      nextCursor = null;
+      events = [];
+    }
     moreError = "";
     loading = true;
     loadingMore = !reset;
+    const key = filtersKey(applied);
     try {
-      const page = await auditLoader.run({
-        event_type: fType || undefined,
-        since: isoOrEmpty(fSince),
-        until: isoOrEmpty(fUntil),
-        cursor: reset ? undefined : nextCursor || undefined,
-        limit: 50,
-      });
+      const page = await auditLoader.run({ ...auditQuery(applied, nextCursor), limit: 50 });
       if (page === undefined) return;
       events = reset ? page.events : [...events, ...page.events];
-      nextCursor = page.next_cursor;
+      nextCursor = page.next_cursor ? { key, value: page.next_cursor } : null;
       loading = false;
       loadingMore = false;
     } catch (e) {
@@ -101,11 +106,16 @@
 
   <div class="mt-3 flex flex-wrap items-end gap-2">
     <Field label="Event type">
-      <Select bind:value={fType} onchange={() => load(true)}>
-        {#each EVENT_TYPES as t (t)}
-          <option value={t}>{t === "" ? "all" : t}</option>
-        {/each}
-      </Select>
+      {#if vocabFailed}
+        <Input bind:value={fType} placeholder="e.g. login_failure (blank = all)" />
+      {:else}
+        <Select bind:value={fType} onchange={() => load(true)} disabled={vocab === null}>
+          <option value="">all</option>
+          {#each eventTypeOptions(vocab ?? [], fType) as t (t)}
+            <option value={t}>{t}</option>
+          {/each}
+        </Select>
+      {/if}
     </Field>
     <Field label="Since"><Input type="datetime-local" bind:value={fSince} /></Field>
     <Field label="Until"><Input type="datetime-local" bind:value={fUntil} /></Field>

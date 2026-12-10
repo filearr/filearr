@@ -54,6 +54,9 @@ AUTH_CONFIG_CHANGED = "auth_config_changed"
 ROLE_CREATED = "role_created"
 ROLE_UPDATED = "role_updated"
 ROLE_DELETED = "role_deleted"
+# An LDAP/OIDC login's group → role map would have demoted the last enabled
+# admin; the current role was kept (fix wave I-4).
+ROLE_DEMOTION_REFUSED = "role_demotion_refused"
 SEARCH = "search"
 # P11-T10 report export artifact download (data-exfiltration-shaped; audited
 # unconditionally, mirroring the transfer download carve-out).
@@ -88,6 +91,10 @@ AGENT_RECONCILED = "agent_reconciled"
 AGENT_CONFIG_GROUP_CREATED = "agent_config_group_created"
 AGENT_CONFIG_GROUP_UPDATED = "agent_config_group_updated"
 AGENT_CONFIG_GROUP_DELETED = "agent_config_group_deleted"
+# P8 I19: the whole non-system group order was replaced in one transaction
+# (records the ordered ids + each group's old/new priority — one entry, not one
+# per group).
+AGENT_CONFIG_GROUPS_REORDERED = "agent_config_groups_reordered"
 # P13: an agent's group MEMBERSHIP was replaced (records the agent + the old/new
 # group id sets). Keeps its historic event name — the trail is continuous with
 # the pre-P13 single-group assignment it generalises.
@@ -179,6 +186,20 @@ SERVICE_ACCOUNT_CREATED = "service_account_created"
 SERVICE_ACCOUNT_UPDATED = "service_account_updated"
 SERVICE_ACCOUNT_DELETED = "service_account_deleted"
 API_KEY_REVOKED = "API_KEY_REVOKED"
+
+#: The complete vocabulary above, for the audit-feed filter (P8 I13,
+#: ``GET /audit/event-types``). Derived from the module's constants so a new
+#: event type is listed the moment it is declared — declare every event type
+#: here as an UPPER_CASE string constant.
+EVENT_TYPES: tuple[str, ...] = tuple(
+    sorted(
+        {
+            v
+            for k, v in dict(globals()).items()
+            if k.isupper() and not k.startswith("_") and isinstance(v, str)
+        }
+    )
+)
 
 _SECRET_SUBSTRINGS = (
     "password",

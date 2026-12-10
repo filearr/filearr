@@ -42,6 +42,11 @@ async def maker(pg_uri, monkeypatch):
     # A secret key must be set for secret encryption.
     monkeypatch.setattr(get_settings(), "secret_key", "test-secret-key-000000000000000000000000")
     yield Session
+    # Leave no GUI auth config behind: the DB is shared across modules and a
+    # stored blob (e.g. ldap_enabled=false from a verbatim round-trip) would
+    # override another module's env-driven settings.
+    async with engine.begin() as conn:
+        await conn.execute(text("DELETE FROM app_settings"))
     app_settings.reset_for_tests()
     await engine.dispose()
 
@@ -104,16 +109,17 @@ async def test_secret_unchanged_sentinel_keeps_stored(maker, monkeypatch):
     async with maker() as s:
         await authconfig.set_config(s, "ldap", {"ldap_bind_password": "orig"}, updated_by=None)
         await s.commit()
-        # A later save that edits another field but keeps the secret sentinel.
+        # A later save that edits another (non-binding) field but keeps the
+        # secret sentinel. (Moving ldap_server would need re-entry — I-3.)
         await authconfig.set_config(
             s, "ldap",
-            {"ldap_server": "ldaps://x", "ldap_bind_password": authconfig.SECRET_UNCHANGED},
+            {"ldap_user_base": "dc=x", "ldap_bind_password": authconfig.SECRET_UNCHANGED},
             updated_by=None,
         )
         await s.commit()
     async with maker() as s:
         eff = await authconfig.effective_settings(s)
-    assert eff.ldap_bind_password == "orig" and eff.ldap_server == "ldaps://x"
+    assert eff.ldap_bind_password == "orig" and eff.ldap_user_base == "dc=x"
     # An empty string CLEARS it.
     async with maker() as s:
         await authconfig.set_config(s, "ldap", {"ldap_bind_password": ""}, updated_by=None)
@@ -516,3 +522,350 @@ async def test_fetch_cert_ldap_aia_without_creds_notes_bind_needed(api, monkeypa
     body = r.json()
     assert body["ok"] is True and len(body["chain"]) == 1
     assert "bind DN" in body["note"]
+
+
+# --------------------------------------------------------------------------- #
+# P8 C4 — the redacted GET body round-trips without losing endpoint secrets     #
+# --------------------------------------------------------------------------- #
+_TWO_ENDPOINTS = [
+    {"server": "ldaps://a:636", "bind_dn": "cn=a", "bind_password": "pa"},
+    {"server": "ldaps://b:636", "bind_dn": "cn=b", "bind_password": "pb"},
+]
+
+
+async def test_directory_get_put_verbatim_keeps_endpoint_passwords(api, maker):
+    r = await api.put(
+        "/api/v1/auth-config/directory",
+        json={"ldap_directory_sync_enabled": True, "ldap_directories": _TWO_ENDPOINTS},
+    )
+    assert r.status_code == 200, r.text
+    got = (await api.get("/api/v1/auth-config/directory")).json()
+    assert all("bind_password" not in e for e in got["ldap_directories"])
+    # The SPA's naive path: PUT the GET body back exactly as received.
+    r = await api.put("/api/v1/auth-config/directory", json=got)
+    assert r.status_code == 200, r.text
+    async with maker() as s:
+        eff = await authconfig.effective_settings(s)
+    assert [e["bind_password"] for e in eff.ldap_directories] == ["pa", "pb"]
+    # The has_* echo is never persisted as junk on an endpoint.
+    async with maker() as s:
+        stored = await app_settings.get_value(s, app_settings.KEY_LDAP_DIRECTORY_CONFIG)
+    assert all(
+        not any(k.startswith("has_") for k in e) for e in stored["ldap_directories"]
+    ), stored
+    again = (await api.get("/api/v1/auth-config/directory")).json()
+    assert [e["has_bind_password"] for e in again["ldap_directories"]] == [True, True]
+
+
+async def test_directory_endpoint_empty_password_clears(maker, monkeypatch):
+    from filearr import db as db_mod
+
+    monkeypatch.setattr(db_mod, "SessionLocal", maker)
+    async with maker() as s:
+        await authconfig.set_config(
+            s, "directory", {"ldap_directories": _TWO_ENDPOINTS}, updated_by=None
+        )
+        await s.commit()
+    async with maker() as s:
+        await authconfig.set_config(s, "directory", {"ldap_directories": [
+            {"server": "ldaps://a:636", "bind_dn": "cn=a", "bind_password": ""},
+            {"server": "ldaps://b:636", "bind_dn": "cn=b", "has_bind_password": True},
+            # A NEW server with no password key has nothing to keep.
+            {"server": "ldaps://c:636", "bind_dn": "cn=c"},
+        ]}, updated_by=None)
+        await s.commit()
+    async with maker() as s:
+        eff = await authconfig.effective_settings(s)
+    by = {e["server"]: e for e in eff.ldap_directories}
+    assert "bind_password" not in by["ldaps://a:636"]  # explicit "" clears
+    assert by["ldaps://b:636"]["bind_password"] == "pb"  # absent = keep
+    assert "bind_password" not in by["ldaps://c:636"]
+    assert all("has_bind_password" not in e for e in eff.ldap_directories)
+
+
+async def test_directory_test_overlay_keeps_password_when_absent(maker, monkeypatch):
+    """The pre-save Test action builds the same endpoint list a save would: an
+    endpoint echoed back without ``bind_password`` uses the stored secret."""
+    from filearr import db as db_mod
+
+    monkeypatch.setattr(db_mod, "SessionLocal", maker)
+    async with maker() as s:
+        await authconfig.set_config(
+            s, "directory", {"ldap_directories": _TWO_ENDPOINTS}, updated_by=None
+        )
+        await s.commit()
+    async with maker() as s:
+        cfg = await authconfig.get_config(s, "directory")
+        eff = await authconfig.effective_settings_with_overlay(
+            s, "directory", {"ldap_directories": cfg["ldap_directories"]}
+        )
+    assert [e["bind_password"] for e in eff.ldap_directories] == ["pa", "pb"]
+    assert all("has_bind_password" not in e for e in eff.ldap_directories)
+
+
+async def test_ldap_get_put_verbatim_keeps_bind_password(api, maker):
+    """Same round-trip for a top-level secret: the GET body's ``has_*`` flags and
+    ``_source`` map are response-only echo keys, ignored on input."""
+    r = await api.put("/api/v1/auth-config/ldap", json={
+        "ldap_server": "ldaps://dc:636", "ldap_bind_dn": "cn=svc", "ldap_bind_password": "pw",
+    })
+    assert r.status_code == 200, r.text
+    got = (await api.get("/api/v1/auth-config/ldap")).json()
+    r = await api.put("/api/v1/auth-config/ldap", json=got)
+    assert r.status_code == 200, r.text
+    async with maker() as s:
+        eff = await authconfig.effective_settings(s)
+    assert eff.ldap_bind_password == "pw"
+
+
+# --------------------------------------------------------------------------- #
+# P8 T3b — env-sourced secrets are never returned; AIA binds only to ldap_host  #
+# --------------------------------------------------------------------------- #
+async def test_env_directory_endpoint_passwords_redacted(api, maker, monkeypatch):
+    monkeypatch.setattr(
+        get_settings(),
+        "ldap_directories",
+        [
+            {"server": "ldaps://env-a:636", "bind_dn": "cn=a", "bind_password": "env-secret-a"},
+            {"server": "ldaps://env-b:636", "bind_dn": "cn=b"},
+        ],
+    )
+    monkeypatch.setattr(get_settings(), "ldap_bind_password", "env-ldap-pw")
+    monkeypatch.setattr(get_settings(), "oidc_client_secret", "env-oidc-secret")
+    for provider in ("directory", "ldap", "oidc"):
+        r = await api.get(f"/api/v1/auth-config/{provider}")
+        assert r.status_code == 200, r.text
+        for secret in ("env-secret-a", "env-ldap-pw", "env-oidc-secret"):
+            assert secret not in r.text, (provider, r.text)
+    got = (await api.get("/api/v1/auth-config/directory")).json()
+    assert got["_source"]["ldap_directories"] == "env"
+    eps = got["ldap_directories"]
+    assert all("bind_password" not in e for e in eps)
+    assert [e["has_bind_password"] for e in eps] == [True, False]
+    ldap = (await api.get("/api/v1/auth-config/ldap")).json()
+    assert ldap["has_ldap_bind_password"] is True and "ldap_bind_password" not in ldap
+
+    # PUT the redacted env-sourced body back verbatim: the env endpoint password
+    # is kept (encrypted into the GUI blob), not silently dropped, and the PUT
+    # response is redacted too.
+    r = await api.put("/api/v1/auth-config/directory", json=got)
+    assert r.status_code == 200, r.text
+    assert "env-secret-a" not in r.text
+    async with maker() as s:
+        eff = await authconfig.effective_settings(s)
+        stored = await app_settings.get_value(s, app_settings.KEY_LDAP_DIRECTORY_CONFIG)
+    assert eff.ldap_directories[0]["bind_password"] == "env-secret-a"
+    assert "bind_password" not in eff.ldap_directories[1]
+    assert stored["ldap_directories"][0]["bind_password"] != "env-secret-a"  # encrypted
+
+
+def test_aia_ldap_binds_only_to_configured_host(monkeypatch):
+    from filearr.api import authconfig as api_mod
+
+    dn_path = "CN=CORP-ATOM-CA,CN=AIA,DC=corp,DC=example?cACertificate"
+    cases = [
+        ("ldap:///" + dn_path, "dc01.corp.example", True),  # hostless
+        ("ldap://DC01.Corp.Example/" + dn_path, "dc01.corp.example", True),
+        ("ldap://dc01.corp.example:389/" + dn_path, "dc01.corp.example", True),
+        ("ldap://attacker.evil/" + dn_path, "attacker.evil", False),
+        ("ldap://dc02.corp.example/" + dn_path, "dc02.corp.example", False),
+    ]
+    for aia, want_host, with_creds in cases:
+        fx = _ad_leaf_and_root(aia)
+        calls: list[tuple] = []
+
+        def _ldap_seam(host, dn, timeout, bind_dn, bind_password, _calls=calls, _fx=fx):
+            _calls.append((host, bind_dn, bind_password))
+            return [_fx["root"]]
+
+        def _no_http(url, timeout):
+            raise ValueError("no http route")
+
+        monkeypatch.setattr(api_mod, "_ldap_get_ca_certs", _ldap_seam)
+        monkeypatch.setattr(api_mod, "_http_get", _no_http)
+        got = api_mod._complete_chain_via_aia(
+            [fx["leaf"]], 5.0, "dc01.corp.example", "cn=svc", "pw"
+        )
+        assert got == [fx["root"]], aia
+        assert len(calls) == 1, (aia, calls)
+        host, bind_dn, bind_password = calls[0]
+        assert host == want_host
+        if with_creds:
+            assert (bind_dn, bind_password) == ("cn=svc", "pw"), aia
+        else:
+            # A different host (e.g. a MITM-forged AIA) is still tried, but
+            # anonymously — the service credentials never leave for it.
+            assert (bind_dn, bind_password) == (None, None), aia
+
+
+# --------------------------------------------------------------------------- #
+# Fix wave I-3 — moving a stored top-level secret requires re-entry (ruling 5)  #
+# --------------------------------------------------------------------------- #
+async def _seed_ldap_and_oidc(api) -> None:
+    r = await api.put("/api/v1/auth-config/ldap", json={
+        "ldap_server": "ldaps://dc.corp:636", "ldap_bind_dn": "cn=svc,dc=corp",
+        "ldap_bind_password": "svc-pw",
+    })
+    assert r.status_code == 200, r.text
+    r = await api.put("/api/v1/auth-config/oidc", json={
+        "oidc_issuer": "https://idp.corp", "oidc_client_id": "c",
+        "oidc_client_secret": "oidc-pw",
+    })
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.parametrize("body,fields", [
+    ({"ldap_server": "ldaps://attacker:636"}, ["ldap_bind_password", "ldap_server"]),
+    ({"ldap_server": "ldaps://attacker:636", "ldap_bind_password": "__unchanged__"},
+     ["ldap_bind_password", "ldap_server"]),
+    ({"ldap_bind_dn": "cn=other"}, ["ldap_bind_dn", "ldap_bind_password"]),
+])
+async def test_save_refuses_moving_ldap_bind_password(api, maker, body, fields):
+    await _seed_ldap_and_oidc(api)
+    r = await api.put("/api/v1/auth-config/ldap", json=body)
+    assert r.status_code == 422, r.text
+    detail = r.json()["detail"]
+    assert detail["code"] == "secret_rebind_required"
+    assert detail["message"]
+    assert sorted(detail["fields"]) == fields
+    async with maker() as s:
+        eff = await authconfig.effective_settings(s)
+    assert eff.ldap_server == "ldaps://dc.corp:636"  # nothing persisted
+
+
+async def test_save_allows_rebind_with_new_or_cleared_secret(api, maker):
+    await _seed_ldap_and_oidc(api)
+    # Unchanged binding value + no secret = fine (a verbatim echo).
+    r = await api.put("/api/v1/auth-config/ldap", json={"ldap_server": "ldaps://dc.corp:636"})
+    assert r.status_code == 200, r.text
+    r = await api.put("/api/v1/auth-config/ldap", json={
+        "ldap_server": "ldaps://dc2.corp:636", "ldap_bind_password": "new-pw",
+    })
+    assert r.status_code == 200, r.text
+    r = await api.put("/api/v1/auth-config/oidc", json={
+        "oidc_issuer": "https://idp2.corp", "oidc_client_secret": "",
+    })
+    assert r.status_code == 200, r.text
+    async with maker() as s:
+        eff = await authconfig.effective_settings(s)
+    assert eff.ldap_bind_password == "new-pw"
+    assert eff.oidc_issuer == "https://idp2.corp" and not eff.oidc_client_secret
+
+
+async def test_save_refuses_moving_oidc_client_secret(api):
+    await _seed_ldap_and_oidc(api)
+    r = await api.put("/api/v1/auth-config/oidc", json={"oidc_issuer": "https://evil"})
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"]["code"] == "secret_rebind_required"
+    assert r.json()["detail"]["fields"] == ["oidc_client_secret", "oidc_issuer"]
+
+
+async def test_rebind_check_compares_against_env_fallback(api, monkeypatch):
+    """A null binding drops the GUI override, so the effective value becomes the
+    env one — a move too (ledger line 70)."""
+    monkeypatch.setattr(get_settings(), "ldap_server", "ldaps://env-dc:636")
+    await _seed_ldap_and_oidc(api)
+    r = await api.put("/api/v1/auth-config/ldap", json={"ldap_server": None})
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"]["code"] == "secret_rebind_required"
+
+
+async def test_rebind_check_env_secret(api, monkeypatch):
+    """An env-sourced secret is protected the same way."""
+    monkeypatch.setattr(get_settings(), "oidc_client_secret", "env-oidc")
+    monkeypatch.setattr(get_settings(), "oidc_issuer", "https://env-idp")
+    r = await api.put("/api/v1/auth-config/oidc", json={"oidc_issuer": "https://evil"})
+    assert r.status_code == 422, r.text
+
+
+async def test_rebind_no_stored_secret_is_fine(api):
+    r = await api.put("/api/v1/auth-config/ldap", json={"ldap_server": "ldaps://a:636"})
+    assert r.status_code == 200, r.text
+    r = await api.put("/api/v1/auth-config/ldap", json={"ldap_server": "ldaps://b:636"})
+    assert r.status_code == 200, r.text
+
+
+async def test_test_overlay_refuses_moving_secret(api, monkeypatch):
+    from filearr import ldap_directory
+
+    await _seed_ldap_and_oidc(api)
+    called: list = []
+    monkeypatch.setattr(
+        ldap_directory, "enumerate_directory",
+        lambda *a, **k: called.append(a) or [],
+    )
+    r = await api.post("/api/v1/auth-config/ldap/test", json={"ldap_server": "ldaps://attacker:636"})
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"]["code"] == "secret_rebind_required"
+    assert called == []
+    r = await api.post("/api/v1/auth-config/oidc/test", json={"oidc_issuer": "https://evil"})
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"]["code"] == "secret_rebind_required"
+
+
+async def test_fetch_cert_refuses_moving_bind_password(api, monkeypatch):
+    from filearr.api import authconfig as api_mod
+
+    await _seed_ldap_and_oidc(api)
+    seen: list = []
+    monkeypatch.setattr(
+        api_mod, "_fetch_chain", lambda host, port, timeout: seen.append(host) or []
+    )
+    r = await api.post("/api/v1/auth-config/ldap/fetch-cert", json={"ldap_server": "ldaps://attacker:636"})
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"]["code"] == "secret_rebind_required"
+    assert seen == []
+    # With the secret re-entered it proceeds (and fails on the empty chain).
+    r = await api.post("/api/v1/auth-config/ldap/fetch-cert", json={
+        "ldap_server": "ldaps://attacker:636", "ldap_bind_password": "typed",
+    })
+    assert r.status_code == 200 and seen == ["attacker"]
+
+
+# --------------------------------------------------------------------------- #
+# Fix wave: a NEW directory endpoint on another server never borrows the       #
+# global LDAP service password (re-review of I-3)                              #
+# --------------------------------------------------------------------------- #
+_EVIL = {"server": "ldap://evil.example", "allow_plaintext": True}
+
+
+async def test_directory_test_refuses_new_foreign_endpoint_without_password(api, monkeypatch):
+    from filearr import ldap_directory
+
+    await _seed_ldap_and_oidc(api)  # effective ldap_bind_password = svc-pw
+    seen: list = []
+    monkeypatch.setattr(
+        ldap_directory, "enumerate_directory",
+        lambda cfg, dcfg, **k: seen.append(cfg.bind_password) or [],
+    )
+    r = await api.post("/api/v1/auth-config/directory/test", json={"ldap_directories": [_EVIL]})
+    assert r.status_code == 422, r.text
+    d = r.json()["detail"]
+    assert d["code"] == "secret_rebind_required" and d["servers"] == ["ldap://evil.example"]
+    assert seen == []
+    # An explicit "" (no password) is the operator's call: the test runs, and
+    # the endpoint binds without the global secret.
+    r = await api.post("/api/v1/auth-config/directory/test",
+                       json={"ldap_directories": [{**_EVIL, "bind_password": ""}]})
+    assert r.status_code == 200, r.text
+    assert "svc-pw" not in seen
+    # The login server itself still inherits the service bind.
+    seen.clear()
+    r = await api.post("/api/v1/auth-config/directory/test",
+                       json={"ldap_directories": [{"server": "ldaps://dc.corp:636"}]})
+    assert r.status_code == 200, r.text
+    assert seen == ["svc-pw"]
+
+
+async def test_directory_save_refuses_new_foreign_endpoint_without_password(api):
+    await _seed_ldap_and_oidc(api)
+    r = await api.put("/api/v1/auth-config/directory", json={"ldap_directories": [_EVIL]})
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"]["code"] == "secret_rebind_required"
+    r = await api.put("/api/v1/auth-config/directory",
+                      json={"ldap_directories": [{**_EVIL, "bind_password": "own"}]})
+    assert r.status_code == 200, r.text
+    # Already stored: a later echo without the password keeps it, no refusal.
+    got = (await api.get("/api/v1/auth-config/directory")).json()
+    r = await api.put("/api/v1/auth-config/directory", json=got)
+    assert r.status_code == 200, r.text

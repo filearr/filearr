@@ -30,7 +30,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from filearr import audit, authx, ratelimit, security
+from filearr import admin_guard, audit, authx, ratelimit, security
 from filearr.config import get_settings
 from filearr.db import get_session
 from filearr.models import Principal, User
@@ -427,6 +427,13 @@ async def login(
         username_attempted=payload.username,
         details={"method": provider},
     )
+    if ldap_result is not None and ldap_result.role_demotion_refused:
+        await audit.emit(
+            audit.ROLE_DEMOTION_REFUSED,
+            request=request,
+            principal_id=principal.id,
+            details={"method": "ldap", **ldap_result.role_demotion_refused},
+        )
     logger.info(
         "login success: user=%s method=%s ip=%s", user.username, provider, ip
     )
@@ -791,6 +798,7 @@ async def patch_user(
     privilege_change = False
     role_changed_to: str | None = None
     disabled_changed_to: bool | None = None
+    new_role: str | None = None
     if payload.global_role is not None and payload.global_role != principal.global_role:
         new_role = _validate_role_name(payload.global_role)
         # Same ceiling as create: raising a role grants its scopes.
@@ -800,6 +808,14 @@ async def patch_user(
             granted,
             f"role {new_role!r}",
         )
+    # P8 I7: never leave zero enabled admin-scope principals (self included).
+    await admin_guard.ensure_admin_remains_for_principal(
+        session,
+        principal,
+        new_role=new_role,
+        disabling=bool(payload.disabled) and principal.disabled_at is None,
+    )
+    if new_role is not None:
         principal.global_role = new_role
         role_changed_to = principal.global_role
         privilege_change = True
@@ -867,17 +883,9 @@ async def delete_user(
     principal = await session.get(Principal, principal_id)
     if principal is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
-    # Refuse to delete the last remaining admin so auth can never be locked out.
-    if principal.global_role == "admin":
-        remaining = await session.execute(
-            select(func.count())
-            .select_from(Principal)
-            .where(Principal.global_role == "admin", Principal.id != principal_id)
-        )
-        if (remaining.scalar_one() or 0) == 0:
-            raise HTTPException(
-                status.HTTP_409_CONFLICT, "Cannot delete the last admin account"
-            )
+    # Refuse to delete the last enabled admin-scope principal (P8 I7) so auth
+    # can never be locked out.
+    await admin_guard.ensure_admin_remains_for_principal(session, principal, deleting=True)
     await session.delete(principal)  # CASCADE removes the user row + sessions
     await session.commit()
     from filearr import grant_cache

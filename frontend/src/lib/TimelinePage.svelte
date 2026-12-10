@@ -176,15 +176,17 @@
               class="group flex shrink-0 flex-col items-center justify-end"
               style="width: 32px;"
               title={`${label(b)} (UTC): ${items(b.count)}`}
-              aria-label={`${label(b)} UTC, ${items(b.count)}`}
               onclick={() => openBucket(b)}>
-              <span class="mb-1 text-[10px] tabular-nums text-muted group-hover:text-accent-text"
+              <!-- Named by its content, not aria-label: the visible "5K" and
+                   period label must be part of the accessible name (axe
+                   label-content-name-mismatch); the exact count is sr-only. -->
+              <span aria-hidden="true" class="mb-1 text-[10px] tabular-nums text-muted group-hover:text-accent-text"
                 >{compactCount(b.count)}</span>
               <div
                 class="w-5 rounded-t bg-accent/60 group-hover:bg-accent"
                 style={`height: ${barHeight(b.count)}px;`}></div>
               <span class="mt-1 w-8 -rotate-45 origin-top-left text-[10px] whitespace-nowrap text-muted"
-                >{label(b)}</span>
+                >{label(b)}</span><span class="sr-only"> UTC, {items(b.count)}</span>
             </button>
           {:else}
             <!-- An empty period: holds its place on the axis, nothing to open. -->

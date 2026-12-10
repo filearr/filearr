@@ -24,6 +24,24 @@ router = APIRouter()
 _VALID = {"ldap", "directory", "oidc"}
 
 
+def _rebind_http(exc: authconfig.SecretRebindRequired) -> HTTPException:
+    detail = {"code": exc.code, "message": str(exc), "fields": exc.fields}
+    if exc.servers:
+        detail["servers"] = exc.servers
+    return HTTPException(422, detail)
+
+
+async def _overlay(session: AsyncSession, provider: str, body: dict[str, Any]):
+    """The Test/fetch-cert overlay, with config errors as 422s (I-3: a moved
+    binding without its secret is refused before anything is contacted)."""
+    try:
+        return await authconfig.effective_settings_with_overlay(session, provider, body)
+    except authconfig.SecretRebindRequired as exc:
+        raise _rebind_http(exc) from exc
+    except authconfig.AuthConfigError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 def _check_provider(provider: str) -> None:
     if provider not in _VALID:
         raise HTTPException(404, f"unknown provider {provider!r}")
@@ -62,6 +80,8 @@ async def set_provider_config(
             updated_by = None
     try:
         await authconfig.set_config(session, provider, body, updated_by=updated_by)
+    except authconfig.SecretRebindRequired as exc:
+        raise _rebind_http(exc) from exc
     except authconfig.AuthConfigError as exc:
         raise HTTPException(422, str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - e.g. SecretKeyMissing
@@ -273,7 +293,8 @@ def _complete_chain_via_aia(
     certificate's AIA ``CA Issuers`` pointers until the chain is rooted (top
     cert self-signed) or nothing further is reachable. Three strategies per
     hop, in order: http(s) AIA URIs; ldap AIA URIs resolved against
-    ``ldap_host`` with the service bind (AD CS's default publication); and the
+    ``ldap_host`` (AD CS's default publication) — with the service bind only
+    when the URI's host IS ``ldap_host``, anonymously otherwise; and the
     AD CS CertEnroll HTTP convention guessed from the issuer DN (works with no
     credentials at all). Best-effort: any fetch or parse failure just moves to
     the next candidate. Blocking; run in a threadpool."""
@@ -291,7 +312,13 @@ def _complete_chain_via_aia(
             host = parts.hostname or ldap_host
             if not (dn and host):
                 return []
-            return _ldap_get_ca_certs(host, dn, timeout, bind_dn, bind_password)
+            # The service bind goes ONLY to the configured LDAP host. The cert
+            # (and so its AIA URL) is unvalidated TOFU input: a MITM could name
+            # ldap://attacker/ and harvest the credentials. Any other host is
+            # still tried, anonymously (some PKIs allow anonymous AIA reads).
+            if host.lower().rstrip(".") == (ldap_host or "").lower().rstrip("."):
+                return _ldap_get_ca_certs(host, dn, timeout, bind_dn, bind_password)
+            return _ldap_get_ca_certs(host, dn, timeout, None, None)
         return _certs_from_payload(_http_get(url, timeout))
 
     fetched: list[bytes] = []
@@ -350,7 +377,7 @@ async def fetch_ldap_cert(
 
     from starlette.concurrency import run_in_threadpool
 
-    eff = await authconfig.effective_settings_with_overlay(session, "ldap", body)
+    eff = await _overlay(session, "ldap", body)
     server = (body.get("ldap_server") or eff.ldap_server or "").strip()
     if not server:
         raise HTTPException(422, "no LDAP server URL to fetch from")
@@ -420,7 +447,7 @@ async def test_ldap(
     from filearr import ldap_directory
     from filearr.ldap_auth import LdapConfig, LDAPError, connect
 
-    eff = await authconfig.effective_settings_with_overlay(session, "ldap", body)
+    eff = await _overlay(session, "ldap", body)
     try:
         cfg = LdapConfig.from_settings(eff)
     except LDAPError as exc:
@@ -459,7 +486,7 @@ async def test_directory(
     from filearr import ldap_directory
     from filearr.ldap_auth import LDAPError, connect
 
-    eff = await authconfig.effective_settings_with_overlay(session, "directory", body)
+    eff = await _overlay(session, "directory", body)
     try:
         endpoints = ldap_directory.endpoints_from_settings(eff)
     except LDAPError as exc:
@@ -496,7 +523,7 @@ async def test_oidc(
     mismatch)."""
     from filearr import oidc as oidc_mod
 
-    eff = await authconfig.effective_settings_with_overlay(session, "oidc", body)
+    eff = await _overlay(session, "oidc", body)
     if not (eff.oidc_issuer and eff.oidc_client_id):
         return {"ok": False, "error": "issuer and client_id are required to test"}
     try:

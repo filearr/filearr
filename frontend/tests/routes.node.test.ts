@@ -51,3 +51,22 @@ test("pageTitle labels the page and suffixes the app name", () => {
   assert.equal(pageTitle("account"), "Account · Filearr");
   assert.equal(pageTitle("kit"), "UI kit · Filearr");
 });
+
+test("routeFromHash ignores a query string on a plain page route (M30)", () => {
+  assert.deepEqual(routeFromHash("#/admin?tab=users"), { page: "admin", browseLib: "", browsePath: "" });
+  assert.deepEqual(routeFromHash("#/agents?x=1&y=2"), { page: "agents", browseLib: "", browsePath: "" });
+  assert.deepEqual(routeFromHash("#/jobs?"), { page: "jobs", browseLib: "", browsePath: "" });
+  assert.deepEqual(routeFromHash("#/filter-builder?q=a"), { page: "filter-builder", browseLib: "", browsePath: "" });
+});
+
+test("routeFromHash keeps #/search?… and unknown names on search; bare browse stays search", () => {
+  assert.equal(routeFromHash("#/search?q=cats&page=2").page, "search");
+  assert.equal(routeFromHash("#/nope?x=1").page, "search");
+  assert.equal(routeFromHash("#/browse?x=1").page, "search");
+  assert.equal(routeFromHash("#/?admin").page, "search");
+});
+
+test("routeFromHash does not strip a ? inside an encoded browse path", () => {
+  const r = routeFromHash(browseHash("lib1", "a?b/c"));
+  assert.deepEqual(r, { page: "browse", browseLib: "lib1", browsePath: "a?b/c" });
+});

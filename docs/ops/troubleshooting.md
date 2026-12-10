@@ -92,6 +92,11 @@ Per-service deep checks, by suspect:
 
 - **app** — the API tier is a single-worker uvicorn: it does not need to be
   the CPU hog to hang; any neighbor pegging the CT starves its event loop.
+  Single-process is the only supported layout: SSE stream tokens and the
+  role/grant caches live in process memory, so do NOT raise
+  `WEB_CONCURRENCY` or pass `--workers` > 1 (the app logs an ERROR at startup
+  if you do, and live streams then fail intermittently). Scale extraction with
+  worker containers instead.
   If `docker stats` shows app near-idle while the box is pegged, the app is a
   *victim*, not the cause.
 

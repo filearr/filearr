@@ -86,3 +86,25 @@ test("buildOpenUrl still builds the supported shapes", () => {
   assert.equal(buildOpenUrl("\\\\nas\\media", "x"), "file://nas/media/x");
   assert.equal(buildOpenUrl("/Volumes/media", "x"), "file:///Volumes/media/x");
 });
+
+import { relPathUnder } from "../src/lib/pathlinks.ts";
+
+test("relPathUnder is segment-safe", () => {
+  assert.equal(relPathUnder("/media", "/media/a/b"), "a/b");
+  assert.equal(relPathUnder("/media", "/media2/x"), null);
+  assert.equal(relPathUnder("/media", "/media"), "");
+  assert.equal(relPathUnder("/media/", "/media/"), "");
+  assert.equal(relPathUnder("/media/", "/media/a/"), "a");
+  assert.equal(relPathUnder("/media", "//media//a///b/"), "a/b");
+  assert.equal(relPathUnder("/media", "/other/media/a"), null);
+  assert.equal(relPathUnder("/media/tv", "/media"), null);
+  assert.equal(relPathUnder("/", "/a/b"), "a/b");
+  assert.equal(relPathUnder("/media", "/media/../etc"), null);
+});
+
+test("relPathUnder reads Windows separators and folds drive-letter case", () => {
+  assert.equal(relPathUnder("C:\\Media", "C:\\Media\\tv\\x"), "tv/x");
+  assert.equal(relPathUnder("C:\\Media", "c:\\media\\tv"), "tv");
+  assert.equal(relPathUnder("C:\\Media", "C:\\Media2\\tv"), null);
+  assert.equal(relPathUnder("/Media", "/media/tv"), null); // posix stays case-sensitive
+});

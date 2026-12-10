@@ -16,7 +16,9 @@ export { DEFAULT_ACCENT };
 
 export const theme = $state({ mode: stored, accent: normalizeAccent(safeStorage.get("accent")) ?? DEFAULT_ACCENT });
 
-export function applyTheme() {
+/** Paint the current `theme` state onto the document WITHOUT persisting it: a
+ *  preview (the account page's pickers) must not outlive an unsaved choice. */
+export function renderTheme() {
   const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
   const dark = theme.mode === "dark" || (theme.mode === "system" && prefersDark);
   document.documentElement.classList.toggle("dark", dark);
@@ -30,8 +32,21 @@ export function applyTheme() {
   // strictest, light surface; the strictest surface wins.
   document.documentElement.style.setProperty("--accent-text-light", accentTextColor(theme.accent, "#f1f5f9"));
   document.documentElement.style.setProperty("--accent-text-dark", accentTextColor(theme.accent, "#1e293b"));
+}
+
+/** Paint and persist (localStorage) the current choice. */
+export function applyTheme() {
+  renderTheme();
   safeStorage.set("theme", theme.mode);
   safeStorage.set("accent", theme.accent);
+}
+
+/** Drop an unsaved preview: reload the persisted choice and repaint. */
+export function revertTheme() {
+  const raw = safeStorage.get("theme");
+  theme.mode = MODES.includes(raw as Mode) ? (raw as Mode) : "system";
+  theme.accent = normalizeAccent(safeStorage.get("accent")) ?? DEFAULT_ACCENT;
+  renderTheme();
 }
 
 /** Server-side account preferences → local stores. Called after login (App)

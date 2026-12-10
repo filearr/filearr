@@ -1,0 +1,221 @@
+// Agents page fleet table (P8 Task 8): the pure rules behind the registered-
+// agents table and its expanded rows. DOM-free, so they are Node-tested.
+//
+//  - online/last seen: the server's `online` flag (same threshold as the fleet
+//    tiles), and relative times against a ticking clock the page owns (I17);
+//  - commands are offered only to `active` agents (M21);
+//  - the effective-config cache is invalidated per agent or wholesale, and a
+//    load that started before an invalidation must not land (I18);
+//  - the purge cascade is offered on the `agent_owns_data` code (M22);
+//  - per-agent command history rows and the keyset head merge (I21).
+
+import type { AgentCommandOut, AgentStatus } from "./api";
+import { ApiError, errorCode, errorMessage } from "./apiErrors.ts";
+import { fmtDateTime, relTime } from "./format.ts";
+import type { Tone } from "./ui/tone.ts";
+
+/** "online" / "offline" for an active agent; "idle" for a pending or revoked
+ *  one, which is expected to be offline and is rendered muted. */
+export type OnlineState = "online" | "offline" | "idle";
+
+export function onlineState(a: { status: AgentStatus | string; online?: boolean }): OnlineState {
+  if (a.online) return "online";
+  return a.status === "active" ? "offline" : "idle";
+}
+
+/** The relative "last seen" text, against the page's ticking `now`. */
+export function lastSeenText(iso: string | null, now: number): string {
+  return iso ? relTime(iso, now) : "never";
+}
+
+/** Which controls an agent row offers: commands for an active agent, a
+ *  "waiting for first check-in" note for a pending one (its commands would sit
+ *  queued, and the server refuses them with 409 agent_pending), none for a
+ *  revoked one. */
+export type ActionGate = "actions" | "pending" | "none";
+
+export function actionGate(status: AgentStatus | string): ActionGate {
+  if (status === "active") return "actions";
+  if (status === "pending") return "pending";
+  return "none";
+}
+
+/** The cache without `agentId`'s entry, or empty when no id is given. */
+export function invalidated<T>(cache: Record<string, T>, agentId?: string): Record<string, T> {
+  if (agentId === undefined) return {};
+  if (!(agentId in cache)) return cache;
+  const { [agentId]: _drop, ...rest } = cache;
+  return rest;
+}
+
+/** Invalidation epochs: take a token when a load starts, and drop its result
+ *  if `current` says an invalidation (of that agent, or of all) happened since. */
+export function createEpochs() {
+  let all = 0;
+  const per = new Map<string, number>();
+  const token = (id: string): string => `${all}:${per.get(id) ?? 0}`;
+  return {
+    token,
+    current: (id: string, t: string): boolean => token(id) === t,
+    invalidate(id?: string) {
+      if (id === undefined) all++;
+      else per.set(id, (per.get(id) ?? 0) + 1);
+    },
+  };
+}
+
+/** The error text for a row action. A structured refusal (`{code, message}`,
+ *  e.g. agent_pending) is always shown as the server wrote it; `busy409`
+ *  explains a plain 409, which is a single-run guard ("already queued"). */
+export function actionErrorText(e: unknown, busy409: string): string {
+  if (errorCode(e)) return errorMessage(e);
+  if (e instanceof ApiError && e.status === 409) return busy409;
+  return errorMessage(e);
+}
+
+export type PurgeCascadeOffer = {
+  message: string;
+  libraries: number;
+  items: number;
+  /** The confirm's question, with the counts. */
+  detail: string;
+};
+
+const plural = (n: number, one: string, many: string) =>
+  `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
+
+/** A hard delete refused because the agent still owns libraries/items: the
+ *  cascade (delete_libraries=true) is offered. Keyed on the code only. */
+export function purgeCascadeOffer(e: unknown): PurgeCascadeOffer | null {
+  if (errorCode(e) !== "agent_owns_data" || !(e instanceof ApiError)) return null;
+  const d = e.detail as { library_count?: unknown; item_count?: unknown };
+  const libraries = typeof d.library_count === "number" ? d.library_count : 0;
+  const items = typeof d.item_count === "number" ? d.item_count : 0;
+  return {
+    message: errorMessage(e),
+    libraries,
+    items,
+    detail:
+      `Delete the agent AND its ${plural(libraries, "library", "libraries")} ` +
+      `(${plural(items, "item", "items")}, scan history included)?`,
+  };
+}
+
+// --- command history (I21) ----------------------------------------------------
+
+/** How many commands an expanded row shows per page (ruling 8). */
+export const COMMAND_HISTORY_LIMIT = 20;
+
+const KIND_LABELS: Record<string, string> = {
+  stat_check: "stat check",
+  rehash_check: "re-hash check",
+  stage_upload: "stage upload",
+  inventory: "inventory",
+  self_update: "update",
+  suspend: "suspend",
+  agent_maintenance: "maintenance",
+  reextract: "re-extract",
+  reconcile: "reconcile",
+  rehash_sweep: "re-hash sweep",
+};
+
+const STATES: Record<string, { label: string; tone: Tone }> = {
+  pending: { label: "queued", tone: "neutral" },
+  picked_up: { label: "running", tone: "info" },
+  done: { label: "done", tone: "ok" },
+  failed: { label: "failed", tone: "danger" },
+  expired: { label: "expired", tone: "warn" },
+  cancelled: { label: "cancelled", tone: "neutral" },
+};
+
+export type CommandRow = {
+  id: string;
+  kind: string;
+  state: string;
+  tone: Tone;
+  created: string;
+  finished: string;
+  reason: string;
+  cancellable: boolean;
+};
+
+function resultReason(r: Record<string, unknown> | null): string {
+  if (!r) return "";
+  for (const k of ["error", "reason"]) {
+    const v = r[k];
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  return "";
+}
+
+export function commandRow(c: AgentCommandOut): CommandRow {
+  const st = STATES[c.status] ?? { label: c.status, tone: "neutral" as Tone };
+  let reason = "";
+  if (c.status === "failed") {
+    reason = resultReason(c.result) || "The agent reported a failure without a reason.";
+  } else if (c.status === "expired") {
+    reason = resultReason(c.result) || "Expired before the agent picked it up.";
+  }
+  // suspend carries its direction in the payload.
+  let kind = KIND_LABELS[c.kind] ?? c.kind;
+  if (c.kind === "suspend" && c.payload?.suspended === false) kind = "resume";
+  return {
+    id: c.id,
+    kind,
+    state: st.label,
+    tone: st.tone,
+    created: fmtDateTime(c.created_at),
+    finished: fmtDateTime(c.completed_at),
+    reason,
+    cancellable: c.status === "pending",
+  };
+}
+
+/** Merge a freshly fetched newest-first head page into the loaded list. The
+ *  head replaces everything at or above its oldest id; older pages loaded with
+ *  the keyset cursor stay. A FULL head that does not reach the loaded list
+ *  means there may be a gap between them, so the older pages are dropped. */
+export function mergeCommandHead(
+  loaded: AgentCommandOut[],
+  head: AgentCommandOut[],
+  limit: number = COMMAND_HISTORY_LIMIT,
+): AgentCommandOut[] {
+  if (!head.length) return [];
+  const oldest = head[head.length - 1].id;
+  const rest = loaded.filter((c) => c.id < oldest);
+  if (head.length >= limit && rest.length && !loaded.some((c) => c.id === oldest)) return head;
+  return [...head, ...rest];
+}
+
+// --- what a refresh loads -------------------------------------------------------
+
+/** "poll" = the plain 15 s tick; "full" = a forced refresh after a mutation (or
+ *  the first load / the Refresh button). */
+export type RefreshKind = "poll" | "full";
+export type RefreshPart = "agents" | "summary" | "rollouts" | "sweeps" | "expanded" | "tokens" | "groups";
+
+const POLL_PARTS: readonly RefreshPart[] = ["agents", "summary", "rollouts", "sweeps", "expanded"];
+const FULL_PARTS: readonly RefreshPart[] = [...POLL_PARTS, "tokens", "groups"];
+
+/** The poll never loads groups or tokens: only gated FULL refreshes write
+ *  them, so an older poll can never land over a mutation's reload of them. */
+export function refreshParts(kind: RefreshKind): ReadonlySet<RefreshPart> {
+  return new Set(kind === "full" ? FULL_PARTS : POLL_PARTS);
+}
+
+/** One gate, two kinds of run: a mutation `request()`s a full refresh before
+ *  the forced gate call, and the run that starts next `take()`s it (several
+ *  requests before it starts collapse into one full run). */
+export function createRefreshKinds() {
+  let wantFull = false;
+  return {
+    request() {
+      wantFull = true;
+    },
+    take(): RefreshKind {
+      const k: RefreshKind = wantFull ? "full" : "poll";
+      wantFull = false;
+      return k;
+    },
+  };
+}

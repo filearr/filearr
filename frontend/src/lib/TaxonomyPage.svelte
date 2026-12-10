@@ -29,6 +29,7 @@
     errorMessage,
   } from "./api";
   import { intOrNull } from "./numInput";
+  import { RECLASSIFY_CONFIRM, TAXONOMY_CHANGED_NOTICE, seedPreviewMessage } from "./taxonomyActions";
   import { Alert, Badge, Button, Field, Input, Modal, Select, StateBlock, confirm } from "./ui";
 
   let { me = null, authDisabled = false }: { me?: AuthPrincipal | null; authDisabled?: boolean } =
@@ -56,12 +57,26 @@
   let seedBusy = $state(false);
   let reclassBusy = $state(false);
   let actionNotice = $state("");
+  // Set by any taxonomy edit; cleared by a successful reclassify.
+  let needsReclassify = $state(false);
 
   async function syncSeed() {
     if (seedBusy) return;
     seedBusy = true; seedError = ""; actionNotice = "";
     try {
+      // Preview first: nothing is written until the operator confirms the counts.
+      const preview = await syncTaxonomySeed(true);
+      const msg = seedPreviewMessage(preview);
+      if (msg === null) {
+        actionNotice = "Seed sync: nothing new — this taxonomy already covers the shipped defaults.";
+        return;
+      }
+      const ok = await confirm({
+        title: "Sync built-in seed?", message: msg, confirmLabel: "Sync",
+      });
+      if (!ok) return;
       const r = await syncTaxonomySeed();
+      if (r.added_count) needsReclassify = true;
       actionNotice = r.added_count
         ? `Seed sync adopted ${r.added_count} new extension(s)` +
           (r.skipped?.length ? ` (${r.skipped.length} left where you placed them)` : "") +
@@ -77,9 +92,14 @@
 
   async function reclassify() {
     if (reclassBusy) return;
+    const ok = await confirm({
+      title: "Reclassify the whole catalogue?", message: RECLASSIFY_CONFIRM, confirmLabel: "Reclassify",
+    });
+    if (!ok) return;
     reclassBusy = true; reclassError = ""; actionNotice = "";
     try {
       const r = await reclassifyExtensions();
+      needsReclassify = false;
       actionNotice = r.changed
         ? `Reclassified ${r.changed.toLocaleString()} item(s); their search docs are re-syncing.`
         : "Reclassify: every item already matches the current taxonomy.";
@@ -88,6 +108,11 @@
     } finally {
       reclassBusy = false;
     }
+  }
+
+  async function changed() {
+    needsReclassify = true;
+    await refresh();
   }
 
   async function refresh() {
@@ -208,7 +233,7 @@
         }
       }
       dialog = null;
-      await refresh();
+      await changed();
     } catch (e) {
       // 409 (dup key / delete-blocked) or 422 (bad key/extractor) inline.
       dialogError = errorMessage(e, { verb: "edit the taxonomy" });
@@ -227,7 +252,7 @@
     categoryError = null;
     try {
       await deleteTaxonomyCategory(n.category.key);
-      await refresh();
+      await changed();
     } catch (e) {
       // 409 when the category still has groups — surface the server's message.
       categoryError = { key: n.category.key, message: errorMessage(e, { verb: "edit the taxonomy" }) };
@@ -245,7 +270,7 @@
     groupError = null;
     try {
       await deleteTaxonomyGroup(g.key);
-      await refresh();
+      await changed();
     } catch (e) {
       groupError = { key: g.key, message: errorMessage(e, { verb: "edit the taxonomy" }) };
     }
@@ -264,7 +289,7 @@
       if (r.previous_group && r.previous_group !== groupKey) {
         extNotice = { ...extNotice, [groupKey]: `Moved "${raw}" from ${r.previous_group}` };
       }
-      await refresh();
+      await changed();
     } catch (e) {
       // 422 on a bad ext (must match ^[a-z0-9_+-]{1,32}$) surfaces here.
       extError = { ...extError, [groupKey]: errorMessage(e, { verb: "edit the taxonomy" }) };
@@ -276,7 +301,7 @@
     extNotice = { ...extNotice, [groupKey]: "" };
     try {
       await deleteTaxonomyExtension(ext);
-      await refresh();
+      await changed();
     } catch (e) {
       extError = { ...extError, [groupKey]: errorMessage(e, { verb: "edit the taxonomy" }) };
     }
@@ -289,7 +314,7 @@
 
 <div class="mt-4">
   <div class="flex flex-wrap items-center gap-3">
-    <Button size="sm" onclick={goBack}>← Admin</Button>
+    <Button size="sm" onclick={goBack}>← Libraries</Button>
     <h2 class="text-lg font-semibold">File taxonomy</h2>
     {#if version != null}
       <span title="Schema version (bumps on every change)"><Badge>v{version}</Badge></span>
@@ -312,6 +337,14 @@
   {/if}
   {#if reclassError}
     <Alert tone="danger" class="mt-2" onDismiss={() => (reclassError = "")}>{reclassError}</Alert>
+  {/if}
+  {#if needsReclassify && isAdmin}
+    <Alert tone="info" class="mt-2">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="min-w-0 flex-1">{TAXONOMY_CHANGED_NOTICE}</span>
+        <Button size="sm" disabled={reclassBusy} onclick={reclassify}>{reclassBusy ? "reclassifying…" : "Reclassify items"}</Button>
+      </div>
+    </Alert>
   {/if}
   {#if actionNotice}
     <Alert tone="ok" class="mt-2" onDismiss={() => (actionNotice = "")}>{actionNotice}</Alert>

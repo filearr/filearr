@@ -60,6 +60,7 @@
   import { formatShare, shareLocation } from "./osFormat";
   import { shareFormat, detectedPlatform } from "./osFormat.svelte";
   import { encodeSearchHash, isSearchHash, parseSearchHash } from "./searchparams";
+  import { takeSearchNotice } from "./handoff";
   import { createHashSync, type HashMode } from "./searchHash";
   import {
     HASH_RE,
@@ -135,6 +136,8 @@
   // unsupported term brings it back.
   const unsupportedKey = $derived([...new Set(dsl.unsupported)].sort().join("\n"));
   let dismissedUnsupported = $state("");
+  // Filter builder "Open in search": conditions search has no filter for.
+  let notApplied = $state<string[]>(takeSearchNotice());
   // Zero results: name the unsupported terms first — they are the likely cause.
   const noMatchesMessage = $derived.by(() => {
     const u = dsl.unsupported;
@@ -1610,6 +1613,13 @@
     aria-activedescendant={resultsShown ? activeDescendant : undefined}
     data-results-combobox
   />
+  {#if notApplied.length}
+    <Alert tone="warn" live={false} class="mt-2" onDismiss={() => (notApplied = [])}>
+      Not applied in search:
+      {#each notApplied as tok, i (i)}{#if i > 0}{", "}{/if}<code class="font-mono">{tok}</code>{/each}
+      — the Filter builder can express these, search cannot.
+    </Alert>
+  {/if}
   {#if unsupportedKey && unsupportedKey !== dismissedUnsupported}
     <Alert tone="warn" live={false} class="mt-2" onDismiss={() => (dismissedUnsupported = unsupportedKey)}>
       Not supported in search:

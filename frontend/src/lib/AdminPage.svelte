@@ -8,7 +8,8 @@
   import ApiKeysPanel from "./ApiKeysPanel.svelte";
   import ServiceAccountsPanel from "./ServiceAccountsPanel.svelte";
   import AuthProvidersPanel from "./AuthProvidersPanel.svelte";
-  import { isAdminPrincipal, type AuthPrincipal } from "./api";
+  import { canSeePanel } from "./access";
+  import type { AuthPrincipal } from "./api";
 
   // Admin tab (2026-08-19): access control and platform administration only.
   // Library management moved to its own Libraries tab (LibrariesPage.svelte);
@@ -19,7 +20,7 @@
   // (FILEARR_AUTH_ENABLED=false) is kept for panels that exist WITHOUT auth.
   let { me = null, authDisabled = false }: { me?: AuthPrincipal | null; authDisabled?: boolean } =
     $props();
-  const isAdmin = $derived(isAdminPrincipal(me));
+  const see = (panel: Parameters<typeof canSeePanel>[0]) => canSeePanel(panel, me, authDisabled);
 </script>
 
 <div class="mt-4">
@@ -32,24 +33,17 @@
     </span>
   </div>
 
-  {#if !isAdmin && !authDisabled}
-    <p class="mt-4 text-sm text-slate-500">
-      Your role can see access-control assignments here; user, key and audit
-      administration needs the admin role.
-    </p>
-  {/if}
+  <!-- App.svelte only mounts this page for an admin (access.ts), and every
+       panel is still checked against the same table. -->
+  {#if see("roles")}<RolesPanel />{/if}
+  {#if see("rbac")}<RbacPanel />{/if}
 
-  {#if isAdmin}<RolesPanel />{/if}
-  <RbacPanel />
+  {#if see("llmKeys")}<LlmKeysPanel />{/if}
+  {#if see("apiKeys")}<ApiKeysPanel />{/if}
+  {#if see("serviceAccounts")}<ServiceAccountsPanel />{/if}
 
-  <LlmKeysPanel />
-  {#if isAdmin}<ApiKeysPanel />{/if}
-  {#if isAdmin}<ServiceAccountsPanel />{/if}
-
-  {#if isAdmin}
-    <UsersPanel />
-    <AuthProvidersPanel />
-    <SessionsPanel view="admin" />
-    <AuditPanel />
-  {/if}
+  {#if see("users")}<UsersPanel {me} />{/if}
+  {#if see("authProviders")}<AuthProvidersPanel />{/if}
+  {#if see("sessionsAdmin")}<SessionsPanel view="admin" />{/if}
+  {#if see("audit")}<AuditPanel />{/if}
 </div>

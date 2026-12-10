@@ -1,10 +1,25 @@
 <script lang="ts">
-  import { createRole, patchRole, friendlyError, type RoleDef, type RoleCompare } from "./api";
+  import { untrack } from "svelte";
+  import { createRole, patchRole, type RoleDef, type RoleCompare } from "./api";
+  import { KEY_SCOPES, impliedBy, toggleScope as toggleScopeIn } from "./keyScopes";
+  import {
+    buildRoleCreate,
+    buildRolePatch,
+    builtinEditWarning,
+    ceilingWarning,
+    cloneInto,
+    draftFromRole,
+    newRoleDraft,
+    roleServerErrors,
+    type RoleFieldErrors,
+  } from "./rolePayload";
   import { Alert, Button, Checkbox, Field, Input, Select, StateBlock } from "./ui";
 
   // Create/edit form for a role. Mirrors the server's scope normalisation live
   // (write => read, admin => read+write) so what the operator sees is what gets
   // stored. Builtin "admin" cannot lose the admin scope (server 409s anyway).
+  // I8: "Clone permissions from" copies into the draft here; the body then
+  // carries the edited permissions and never `clone_from` (rolePayload.ts).
   let {
     role = null,
     roles = [],
@@ -19,73 +34,50 @@
     onCancel: () => void;
   } = $props();
 
-  const SCOPES = ["read", "write", "admin"];
   const isEdit = $derived(role !== null);
   const lockAdmin = $derived(!!role && role.builtin && role.name === "admin");
 
   // Initial values only — RolesPanel re-keys this component per role.
-  // svelte-ignore state_referenced_locally
-  let name = $state(role?.name ?? "");
-  // svelte-ignore state_referenced_locally
-  let displayName = $state(role?.display_name ?? "");
-  // svelte-ignore state_referenced_locally
-  let description = $state(role?.description ?? "");
-  // svelte-ignore state_referenced_locally
-  let scopes = $state<string[]>(role ? [...role.scopes] : ["read"]);
-  // svelte-ignore state_referenced_locally
-  let actions = $state<string[]>(role ? [...role.ceiling_actions] : []);
+  let draft = $state(untrack(() => (role ? draftFromRole(role) : newRoleDraft())));
   let cloneFrom = $state("");
   let error = $state("");
+  let fieldErrors = $state<RoleFieldErrors>({});
   let busy = $state(false);
 
   const actionList = $derived(meta?.actions ?? []);
-  const isAdminScope = $derived(scopes.includes("admin"));
+  const isAdminScope = $derived(draft.scopes.includes("admin"));
+  const emptyCeiling = $derived(ceilingWarning(draft));
+  const builtinWarning = $derived(role ? builtinEditWarning(role) : "");
 
-  /** Effective scopes after the server's normalisation. */
-  function normalise(s: string[]): string[] {
-    const set = new Set(s);
-    if (set.has("admin")) { set.add("write"); set.add("read"); }
-    if (set.has("write")) set.add("read");
-    return SCOPES.filter((x) => set.has(x));
-  }
-  const effective = $derived(normalise(scopes));
-  /** A scope is implied (and so cannot be unchecked) by a higher one. */
-  const implied = (s: string) =>
-    (s === "read" && (scopes.includes("write") || scopes.includes("admin"))) ||
-    (s === "write" && scopes.includes("admin"));
-
-  function toggleScope(s: string) {
+  function toggleScope(s: (typeof KEY_SCOPES)[number]) {
     if (lockAdmin && s === "admin") return;
-    if (implied(s)) return;
-    scopes = scopes.includes(s) ? scopes.filter((x) => x !== s) : normalise([...scopes, s]);
+    draft.scopes = toggleScopeIn(draft.scopes, s, !draft.scopes.includes(s));
   }
   function toggleAction(a: string) {
-    actions = actions.includes(a) ? actions.filter((x) => x !== a) : [...actions, a];
+    draft.actions = draft.actions.includes(a) ? draft.actions.filter((x) => x !== a) : [...draft.actions, a];
   }
   function applyClone() {
     const src = roles.find((r) => r.name === cloneFrom);
-    if (!src) return;
-    scopes = [...src.scopes];
-    actions = [...src.ceiling_actions];
-    if (!description) description = src.description;
+    if (src) draft = cloneInto(draft, src);
   }
 
   async function submit(e: Event) {
     e.preventDefault();
     error = "";
+    fieldErrors = {};
     busy = true;
     try {
-      const body = {
-        display_name: displayName.trim(),
-        description: description.trim(),
-        scopes: effective,
-        ceiling_actions: actions,
-      };
-      if (role) await patchRole(role.name, body);
-      else await createRole({ name: name.trim(), ...body, ...(cloneFrom ? { clone_from: cloneFrom } : {}) });
+      if (role) {
+        const body = buildRolePatch(role, draft);
+        if (Object.keys(body).length) await patchRole(role.name, body);
+      } else {
+        await createRole(buildRoleCreate(draft));
+      }
       onDone();
     } catch (err) {
-      error = friendlyError(err, "save");
+      const r = roleServerErrors(err);
+      fieldErrors = r.fields;
+      error = r.message ?? "";
     } finally {
       busy = false;
     }
@@ -94,19 +86,22 @@
 
 <form onsubmit={submit} class="mt-3 rounded-control border border-border bg-surface-2 p-3 text-sm">
   <h3 class="font-medium">{isEdit ? `Edit role: ${role?.display_name || role?.name}` : "New role"}</h3>
+  {#if builtinWarning}
+    <Alert tone="warn" class="mt-2">{builtinWarning}</Alert>
+  {/if}
 
   <div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
     {#if !isEdit}
-      <Field label="Name (slug, a-z 0-9 _ -)" required>
-        <Input class="font-mono" bind:value={name} pattern={"[a-z0-9][a-z0-9_\\-]{1,31}"} placeholder="e.g. curator" />
+      <Field label="Name (slug, a-z 0-9 _ -)" required error={fieldErrors.name}>
+        <Input class="font-mono" bind:value={draft.name} pattern={"[a-z0-9][a-z0-9_\\-]{1,31}"} placeholder="e.g. curator" />
       </Field>
     {/if}
-    <Field label="Display name" required><Input bind:value={displayName} /></Field>
-    <Field label="Description"><Input bind:value={description} /></Field>
+    <Field label="Display name" required error={fieldErrors.display_name}><Input bind:value={draft.displayName} /></Field>
+    <Field label="Description" error={fieldErrors.description}><Input bind:value={draft.description} /></Field>
     {#if !isEdit}
       <Field label="Clone permissions from">
         <Select bind:value={cloneFrom} onchange={applyClone}>
-          <option value="">— start empty —</option>
+          <option value="">— none —</option>
           {#each roles as r (r.name)}<option value={r.name}>{r.display_name || r.name}</option>{/each}
         </Select>
       </Field>
@@ -115,14 +110,15 @@
 
   <h4 class="mt-3 text-xs font-semibold uppercase text-slate-600 dark:text-slate-400">API scopes</h4>
   <div class="mt-1 grid grid-cols-1 gap-2 sm:grid-cols-3">
-    {#each SCOPES as s (s)}
+    {#each KEY_SCOPES as s (s)}
+      {@const by = impliedBy(s, draft.scopes)}
       <div class="rounded-control border border-border p-2"
-        title={lockAdmin && s === "admin" ? "The builtin admin role must keep the admin scope" : implied(s) ? `Implied by a higher scope` : ""}>
+        title={lockAdmin && s === "admin" ? "The builtin admin role must keep the admin scope" : by ? `Implied by ${by}` : ""}>
         <Checkbox
-          label={implied(s) ? `${s} (implied)` : s}
+          label={by ? `${s} (implied by ${by})` : s}
           description={meta?.scope_help?.[s] ?? ""}
-          checked={effective.includes(s)}
-          disabled={(lockAdmin && s === "admin") || implied(s)}
+          checked={draft.scopes.includes(s)}
+          disabled={(lockAdmin && s === "admin") || by !== null}
           onchange={() => toggleScope(s)} />
       </div>
     {/each}
@@ -139,6 +135,8 @@
   </p>
   {#if isAdminScope}
     <p class="mt-1 text-xs text-warn">This role has the admin scope, so the ceiling is not consulted.</p>
+  {:else if emptyCeiling}
+    <Alert tone="warn" class="mt-1">{emptyCeiling}</Alert>
   {/if}
   <div class="mt-1 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
     {#each actionList as a (a)}
@@ -146,7 +144,7 @@
         <Checkbox
           label={a}
           description={meta?.action_help?.[a] ?? ""}
-          checked={actions.includes(a)}
+          checked={draft.actions.includes(a)}
           onchange={() => toggleAction(a)} />
       </div>
     {:else}
@@ -155,7 +153,7 @@
   </div>
 
   <div class="mt-3 flex gap-2">
-    <Button type="submit" variant="primary" disabled={busy || !displayName.trim() || (!isEdit && !name.trim())}>
+    <Button type="submit" variant="primary" disabled={busy || !draft.displayName.trim() || (!isEdit && !draft.name.trim())}>
       {isEdit ? "Save changes" : "Create role"}
     </Button>
     <Button variant="secondary" onclick={onCancel}>Cancel</Button>

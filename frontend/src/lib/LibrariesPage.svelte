@@ -6,7 +6,8 @@
   import { connectSse } from "./sse";
   import {
     applyFrame, failedReason, fmtCount, fmtScanRun, isActive, isQueued as queuedState,
-    lastScanCounts, mergeRunning, planStreams, rowScan, scanRunReason, scopedSummary, slowScan,
+    lastScanCounts, MAX_SCAN_STREAMS, mergeRunning, planStreams, rowScan, scanRunReason,
+    scopedSummary, slowScan, streamTargets,
     type Live,
   } from "./libraryScanState";
   import { toast } from "./ui/toast.svelte";
@@ -29,7 +30,8 @@
   import PresetsPanel from "./PresetsPanel.svelte";
   import { gotoBrowse } from "./routes";
   import { focusPanel, focusRowButton } from "./rowPanel";
-  import { isAdminPrincipal, type AuthPrincipal } from "./api";
+  import { canSeePanel } from "./access";
+  import type { AuthPrincipal } from "./api";
   import { Alert, Badge, Button, Checkbox, DataTable, Field, Input, Modal, StateBlock, confirm, toneForStatus, type Tone } from "./ui";
 
   // Libraries tab (split out of the Admin page 2026-08-19): everything about
@@ -37,8 +39,8 @@
   // fields, scan presets, recent scans and failed jobs. Users / roles / keys /
   // sessions / audit live on the Admin tab. `me` is the session principal
   // (null when auth is disabled); it gates the admin-only Presets panel.
-  let { me = null }: { me?: AuthPrincipal | null } = $props();
-  const isAdmin = $derived(isAdminPrincipal(me));
+  let { me = null, authDisabled = false }: { me?: AuthPrincipal | null; authDisabled?: boolean } = $props();
+  const see = (panel: Parameters<typeof canSeePanel>[0]) => canSeePanel(panel, me, authDisabled);
 
   let libraries = $state<Library[]>([]);
   // First-load flag: the libraries query joins scan/stat data and can take a
@@ -347,13 +349,13 @@
     }
   }
 
-  /** Open streams for active runs; abort streams whose run ended. */
+  /** Stream the run each library row shows (capped, see MAX_SCAN_STREAMS);
+   *  abort streams whose run ended or is no longer a row's run. */
   function syncStreams() {
     if (destroyed) return;
-    const activeIds = running.filter((s) => isActive(s.status)).map((s) => s.id);
-    const activeSet = new Set(activeIds);
+    const activeSet = new Set(running.filter((s) => isActive(s.status)).map((s) => s.id));
     for (const id of [...ended]) if (!activeSet.has(id)) ended.delete(id);
-    const plan = planStreams(activeIds, streams.keys(), ended);
+    const plan = planStreams(streamTargets(running), streams.keys(), ended, MAX_SCAN_STREAMS);
     for (const id of plan.close) closeStream(id);
     for (const id of plan.open) openStream(id);
   }
@@ -1388,8 +1390,8 @@
     <Button variant="primary" onclick={() => (adding = true)}>Add library…</Button>
   </div>
 
-  <CustomFieldsPanel {libraries} />
-  {#if isAdmin}<PresetsPanel />{/if}
+  {#if see("customFields")}<CustomFieldsPanel {libraries} />{/if}
+  {#if see("presets")}<PresetsPanel />{/if}
 
   <!-- Recent scans: on demand (open / Refresh), never polled (B15). -->
   <div class="mt-8 flex flex-wrap items-center gap-3">

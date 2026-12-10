@@ -50,6 +50,7 @@
     authStatus,
     authMe,
     authLogout,
+    putMyPreferences,
     errorMessage,
     errorStatus,
     setUnauthorizedHandler,
@@ -63,7 +64,9 @@
   import { theme, applyTheme, applyServerPreferences } from "./lib/theme.svelte";
   import { shareFormat, setShareFormat, detectedPlatform } from "./lib/osFormat.svelte";
   import type { FormatPref } from "./lib/osFormat";
+  import { debounced, mergePreferences } from "./lib/preferences";
   import { routeFromHash, pageTitle } from "./lib/routes";
+  import { canOpenPage, NEEDS_ADMIN_MESSAGE } from "./lib/access";
   import { announcement, announce } from "./lib/announce.svelte";
   // Direct paths, not the ./lib/ui barrel: ToastHost has no bits-ui
   // dependency, and ConfirmHost (which does) is imported lazily below.
@@ -114,6 +117,7 @@
   // shows a retry screen, never the app.
   let authMode = $state<AuthMode>("disabled");
   let oidcEnabled = $state(false);
+  let ldapEnabled = $state(false);
   let me = $state<AuthPrincipal | null>(null);
   let authState = $state<"probing" | "ready" | "unreachable">("probing");
 
@@ -134,6 +138,7 @@
       if (seq !== probeSeq) return;
       authMode = st.mode;
       oidcEnabled = st.oidc_enabled;
+      ldapEnabled = st.ldap_enabled;
       me = principal;
       // Server-side preferences follow the person across browsers: they win
       // over whatever this browser's localStorage remembers.
@@ -202,9 +207,51 @@
     theme.mode === "dark" || (theme.mode === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches),
   );
 
+  // Header Theme / Paths: local immediately, and (signed in) saved to the
+  // account ~500 ms after the last change, so the server value that wins on the
+  // next load is the one the person last picked. Only the keys the account page
+  // owns (theme, share_format) round-trip; other preference keys are carried.
+  // A failed save keeps the local value and says so.
+  async function saveHeaderPrefs() {
+    if (!me || authMode === "disabled") return;
+    const mine = me.id;
+    try {
+      const next = mergePreferences(me.preferences, {
+        theme: { mode: theme.mode, accent: theme.accent },
+        share_format: shareFormat.pref,
+      });
+      const p = await putMyPreferences(next);
+      // Not applyServerPreferences: a newer local pick must not be rolled back
+      // by this older response. Just keep the stored copy current.
+      if (me && me.id === mine) me = p;
+    } catch (e) {
+      toast(`Couldn't save that to your account (${errorMessage(e)}). It is kept in this browser.`, { tone: "warn" });
+    }
+  }
+  const saveHeaderPrefsSoon = debounced(() => void saveHeaderPrefs(), 500);
+
   function toggleDark() {
     theme.mode = document.documentElement.classList.contains("dark") ? "light" : "dark";
     applyTheme();
+    saveHeaderPrefsSoon();
+  }
+
+  function onPathFormat(pref: FormatPref) {
+    setShareFormat(pref);
+    saveHeaderPrefsSoon();
+  }
+
+  // Set while the account page's own password change is re-probing: the sessions
+  // it just revoked would otherwise add a second "session expired" message to
+  // the page's "Password changed" one.
+  let quietExpiry = false;
+  async function onPasswordChanged() {
+    quietExpiry = true;
+    try {
+      await probeAuth();
+    } finally {
+      quietExpiry = false;
+    }
   }
 
   let mainEl = $state<HTMLElement | undefined>();
@@ -264,13 +311,14 @@
         me = null;
         // The page that asked is gone; its pending confirm must not hang.
         cancelAllConfirms();
-        toast("Your session has expired. Sign in again.", { tone: "warn" });
+        if (!quietExpiry) toast("Your session has expired. Sign in again.", { tone: "warn" });
       }
     });
   });
 
   onDestroy(() => {
     window.removeEventListener("hashchange", onHashChange);
+    saveHeaderPrefsSoon.cancel();
     setUnauthorizedHandler(null);
   });
 </script>
@@ -292,7 +340,7 @@
     <StateBlock state="error" message="Can't reach the Filearr server." onRetry={probeAuth} />
   </div>
 {:else if gated}
-  <LoginPage mode={authMode} {oidcEnabled} onAuthed={probeAuth} />
+  <LoginPage mode={authMode} {oidcEnabled} {ldapEnabled} onAuthed={probeAuth} />
 {:else}
 <div class="mx-auto max-w-screen-2xl px-4 py-4 sm:px-6 lg:px-8">
   <!-- href kept for semantics; the click handler focuses <main> itself so the
@@ -317,12 +365,14 @@
     <nav aria-label="Primary" class="flex min-w-0 flex-wrap gap-1 sm:ml-4">
       {@render navLink("search", "Search")}
       {@render navLink("libraries", "Libraries")}
-      {@render navLink("admin", "Admin")}
+      {#if canOpenPage("admin", me, authMode === "disabled")}
+        {@render navLink("admin", "Admin")}
+      {/if}
       {@render navLink("jobs", "Jobs")}
       {@render navLink("alerts", "Alerts")}
       {@render navLink("timeline", "Timeline")}
       {@render navLink("reports", "Reports")}
-      {#if agentsEnabled}
+      {#if agentsEnabled && canOpenPage("agents", me, authMode === "disabled")}
         {@render navLink("agents", "Agents")}
       {/if}
       {@render navLink("filter-builder", "Filter builder")}
@@ -343,7 +393,7 @@
       <select aria-label="Network path format"
         class="rounded-control border border-border-strong bg-surface px-2 py-1 text-sm text-fg"
         value={shareFormat.pref}
-        onchange={(e) => setShareFormat((e.currentTarget as HTMLSelectElement).value as FormatPref)}>
+        onchange={(e) => onPathFormat((e.currentTarget as HTMLSelectElement).value as FormatPref)}>
         <option value="auto">Auto ({platformLabel})</option>
         <option value="url">smb:// URL</option>
         <option value="unc">Windows UNC</option>
@@ -375,19 +425,21 @@
        programmatic focus is noise, not a cue. -->
   <main id="main" tabindex="-1" class="outline-none" bind:this={mainEl}>
   {#if page === "libraries"}
-    {#await loadPage("libraries")}{@render pageLoading()}{:then m}<m.default {me} />{:catch}{@render pageLoadFailed()}{/await}
+    {#await loadPage("libraries")}{@render pageLoading()}{:then m}<m.default {me} authDisabled={authMode === "disabled"} />{:catch}{@render pageLoadFailed()}{/await}
+  {:else if !canOpenPage(page, me, authMode === "disabled")}
+    <StateBlock state="empty" message={NEEDS_ADMIN_MESSAGE} />
   {:else if page === "admin"}
     {#await loadPage("admin")}{@render pageLoading()}{:then m}<m.default {me} authDisabled={authMode === "disabled"} />{:catch}{@render pageLoadFailed()}{/await}
   {:else if page === "jobs"}
-    {#await loadPage("jobs")}{@render pageLoading()}{:then m}<m.default />{:catch}{@render pageLoadFailed()}{/await}
+    {#await loadPage("jobs")}{@render pageLoading()}{:then m}<m.default {me} authDisabled={authMode === "disabled"} />{:catch}{@render pageLoadFailed()}{/await}
   {:else if page === "alerts"}
-    {#await loadPage("alerts")}{@render pageLoading()}{:then m}<m.default />{:catch}{@render pageLoadFailed()}{/await}
+    {#await loadPage("alerts")}{@render pageLoading()}{:then m}<m.default {me} authDisabled={authMode === "disabled"} />{:catch}{@render pageLoadFailed()}{/await}
   {:else if page === "browse"}
     {#await loadPage("browse")}{@render pageLoading()}{:then m}<m.default libraryId={browseLib} path={browsePath} {me} authDisabled={authMode === "disabled"} />{:catch}{@render pageLoadFailed()}{/await}
   {:else if page === "timeline"}
     {#await loadPage("timeline")}{@render pageLoading()}{:then m}<m.default />{:catch}{@render pageLoadFailed()}{/await}
   {:else if page === "reports"}
-    {#await loadPage("reports")}{@render pageLoading()}{:then m}<m.default />{:catch}{@render pageLoadFailed()}{/await}
+    {#await loadPage("reports")}{@render pageLoading()}{:then m}<m.default {me} authDisabled={authMode === "disabled"} />{:catch}{@render pageLoadFailed()}{/await}
   {:else if page === "agents"}
     {#await loadPage("agents")}{@render pageLoading()}{:then m}<m.default />{:catch}{@render pageLoadFailed()}{/await}
   {:else if page === "taxonomy"}
@@ -402,7 +454,7 @@
     {#await loadPage("kit")}{@render pageLoading()}{:then m}<m.default />{:catch}{@render pageLoadFailed()}{/await}
   {:else if page === "account"}
     {#if me}
-      {#await loadPage("account")}{@render pageLoading()}{:then m}<m.default {me} onUpdated={(p) => (me = p)} onSignedOut={probeAuth} />{:catch}{@render pageLoadFailed()}{/await}
+      {#await loadPage("account")}{@render pageLoading()}{:then m}<m.default {me} onUpdated={(p) => (me = p)} onSignedOut={onPasswordChanged} />{:catch}{@render pageLoadFailed()}{/await}
     {:else}
       <p class="py-8 text-sm text-slate-500">Authentication is disabled on this deployment — there is no account to manage.</p>
     {/if}

@@ -10,6 +10,7 @@ anonymous-bind rejection, subject-attribute preference, and the grant-cache bump
 
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
 
 import httpx
@@ -402,15 +403,33 @@ async def test_jit_username_collision_suffix(db_maker, ldap_settings):
     assert names == ["alice", "alice1"]
 
 
+async def _seed_other_admin(maker) -> None:
+    async with maker() as s:
+        s.add(Principal(kind="user", global_role="admin"))
+        await s.commit()
+
+
 async def test_existing_identity_role_updates_on_next_login(db_maker, ldap_settings):
-    await _provision(db_maker, _identity(group_dns=(GRP_ADMINS,)))  # admin
+    await _seed_other_admin(db_maker)  # alice is not the last admin
+    res1 = await _provision(db_maker, _identity(group_dns=(GRP_ADMINS,)))  # admin
     res2 = await _provision(db_maker, _identity(group_dns=(GRP_STAFF,)))  # now user
-    assert res2.role_changed is True
-    from sqlalchemy import select
+    assert res2.role_changed is True and res2.role_demotion_refused is None
 
     async with db_maker() as s:
-        p = (await s.execute(select(Principal))).scalars().one()
+        p = await s.get(Principal, uuid.UUID(res1.principal_id))
     assert p.global_role == "user"
+
+
+async def test_login_role_map_never_demotes_the_last_admin(db_maker, ldap_settings):
+    """I-4: a role-map typo must not lock the instance out at the sole admin's
+    next login — the role is kept, and the refusal is reported."""
+    res1 = await _provision(db_maker, _identity(group_dns=(GRP_ADMINS,)))
+    res2 = await _provision(db_maker, _identity(group_dns=(GRP_STAFF,)))
+    assert res2.role_changed is False
+    assert res2.role_demotion_refused == {"from_role": "admin", "to_role": "user"}
+    async with db_maker() as s:
+        p = await s.get(Principal, uuid.UUID(res1.principal_id))
+    assert p.global_role == "admin"
 
 
 async def test_no_auto_provision_refuses(db_maker, ldap_settings):
@@ -717,3 +736,26 @@ async def test_existing_account_heals_to_styled_name_when_free(db_maker, ldap_se
             if u.external_subject == "bbbb"
         )
     assert names == ["bob"]  # styled name taken by the local account -> unchanged
+
+
+async def test_login_demotion_of_last_admin_is_refused_and_audited(client, ldap_settings):
+    c, maker = client
+    r = await c.post("/api/v1/auth/login", json={"username": "alice", "password": "alicepw"})
+    assert r.status_code == 200 and r.json()["principal"]["global_role"] == "admin"
+    ldap_settings.ldap_role_map = f"{GRP_ADMINS}=>user"  # the typo
+    r = await c.post("/api/v1/auth/login", json={"username": "alice", "password": "alicepw"})
+    assert r.status_code == 200, r.text
+    assert r.json()["principal"]["global_role"] == "admin"
+    from filearr import audit
+
+    async with maker() as s:
+        rows = (
+            await s.execute(
+                text("SELECT details FROM security_events WHERE event_type = :t"),
+                {"t": audit.ROLE_DEMOTION_REFUSED},
+            )
+        ).scalars().all()
+    assert len(rows) == 1
+    assert rows[0]["from_role"] == "admin" and rows[0]["to_role"] == "user"
+    assert rows[0]["method"] == "ldap"
+    assert audit.ROLE_DEMOTION_REFUSED in audit.EVENT_TYPES

@@ -168,19 +168,49 @@ export function isQueued(
   return true;
 }
 
+/** Most scan SSE streams the page holds at once. Over plain HTTP/1.1 a
+ *  browser keeps 6 sockets per host and an EventSource pins one for its
+ *  lifetime: one stream per active run (60 scoped runs) used all six, so the
+ *  full run never connected and every other request stalled. Runs beyond the
+ *  cap still update from the running-list poll. */
+export const MAX_SCAN_STREAMS = 3;
+
+/** The runs worth a live stream: the one each library row shows (`rowScan`
+ *  — its full run, else its newest scoped run), in `running` order. Other
+ *  active runs only feed the row's scoped summary, which the poll covers. */
+export function streamTargets(running: ScanRun[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const s of running) {
+    if (!isActive(s.status) || seen.has(s.library_id)) continue;
+    seen.add(s.library_id);
+    const shown = rowScan(running, s.library_id);
+    if (shown) out.push(shown.id);
+  }
+  return out;
+}
+
 /** Which streams to open and close. `open` holds every id with a live OR
  *  backing-off stream, so a poll never opens a second one (B43); `ended`
  *  holds ids whose stream already delivered a terminal frame (the running
- *  list may still be stale), never reopened. */
+ *  list may still be stale), never reopened. At most `max` stay open: kept
+ *  streams count first, then targets in order fill the remaining slots. */
 export function planStreams(
-  activeIds: Iterable<string>,
+  targetIds: Iterable<string>,
   open: Iterable<string>,
   ended: ReadonlySet<string>,
+  max = Infinity,
 ): { open: string[]; close: string[] } {
-  const active = new Set(activeIds);
+  const targets = new Set(targetIds);
   const have = new Set(open);
-  return {
-    open: [...active].filter((id) => !have.has(id) && !ended.has(id)),
-    close: [...have].filter((id) => !active.has(id)),
-  };
+  const close = [...have].filter((id) => !targets.has(id));
+  let slots = max - (have.size - close.length);
+  const toOpen: string[] = [];
+  for (const id of targets) {
+    if (slots <= 0) break;
+    if (have.has(id) || ended.has(id)) continue;
+    toOpen.push(id);
+    slots--;
+  }
+  return { open: toOpen, close };
 }

@@ -87,6 +87,105 @@ class AuthConfigError(ValueError):
     """A rejected auth-config write (unknown field, missing secret key, ...)."""
 
 
+# The fields a stored top-level secret is bound to (ruling 5): changing one
+# would present the stored secret to a new server/identity, so the change must
+# carry the secret explicitly (a new value, or "" to clear). Mirrors the
+# frontend's SECRET_BINDINGS (authProviderPayload.ts).
+SECRET_BINDINGS: dict[str, tuple[str, ...]] = {
+    "ldap_bind_password": ("ldap_server", "ldap_bind_dn"),
+    "oidc_client_secret": ("oidc_issuer",),
+}
+
+
+class SecretRebindRequired(AuthConfigError):
+    """A binding field moved while its stored secret was left to be kept, or a
+    new directory endpoint names another server without its own password."""
+
+    code = "secret_rebind_required"
+
+    def __init__(self, fields: list[str], *, servers: list[str] | None = None) -> None:
+        self.fields = sorted(fields)
+        self.servers = list(servers or [])
+        if self.servers:
+            msg = (
+                "The LDAP service password is never sent to another server: enter a "
+                "bind password for " + ", ".join(self.servers) + ", or save it "
+                "explicitly without one"
+            )
+        else:
+            msg = (
+                "A stored secret is never sent to a new server: re-enter it (or clear "
+                "it) when changing "
+                + ", ".join(f for f in self.fields if f not in SECRET_BINDINGS)
+            )
+        super().__init__(msg)
+
+
+def _norm_binding(v: Any) -> str:
+    return "" if v is None else str(v).strip()
+
+
+def normalise_ldap_server(v: Any) -> str:
+    """Comparable form of an LDAP server URL (trimmed, no trailing slash,
+    case-folded — scheme and host are case-insensitive). Shared with
+    :func:`filearr.ldap_directory.endpoints_from_settings`."""
+    return _norm_binding(v).rstrip("/").lower()
+
+
+def check_endpoint_rebind(incoming: Any, current: Settings) -> None:
+    """Re-review of I-3: an endpoint only inherits the global service bind when
+    its server IS the login server (ldap_directory.endpoints_from_settings), so
+    a NEW endpoint on another server without its own ``bind_password`` would
+    silently bind without credentials. While a global ``ldap_bind_password``
+    exists, refuse such an endpoint (422) so the operator enters a password or
+    sends ``""`` explicitly. Endpoints already configured (stored or env, by
+    server) are not re-checked: they keep their own password or none."""
+    if not isinstance(incoming, list) or not getattr(current, "ldap_bind_password", None):
+        return
+    login = normalise_ldap_server(getattr(current, "ldap_server", None))
+    known = {
+        normalise_ldap_server(e.get("server"))
+        for e in (getattr(current, "ldap_directories", None) or [])
+        if isinstance(e, dict)
+    }
+    bad: list[str] = []
+    for ep in incoming:
+        if not isinstance(ep, dict):
+            continue  # shape errors are reported by the merge
+        srv = normalise_ldap_server(ep.get("server"))
+        if not srv or srv == login or srv in known:
+            continue
+        if "bind_password" in ep and ep["bind_password"] != SECRET_UNCHANGED:
+            continue  # an explicit password, or "" = deliberately none
+        bad.append(str(ep.get("server")).strip())
+    if bad:
+        raise SecretRebindRequired(["ldap_directories"], servers=bad)
+
+
+def check_secret_rebind(
+    incoming: dict[str, Any], secrets: frozenset[str], current: Settings
+) -> None:
+    """Raise :class:`SecretRebindRequired` when ``incoming`` changes a field a
+    currently-EFFECTIVE secret (env or GUI) is bound to without carrying that
+    secret (absent or :data:`SECRET_UNCHANGED`). A ``None`` binding drops the GUI
+    override, so its new effective value is the env one — compared as such."""
+    env = get_settings()
+    bad: set[str] = set()
+    for secret in secrets:
+        if not getattr(current, secret, None):
+            continue  # nothing stored to leak
+        if secret in incoming and incoming[secret] != SECRET_UNCHANGED:
+            continue  # explicit new value or "" (clear)
+        for b in SECRET_BINDINGS.get(secret, ()):
+            if b not in incoming:
+                continue
+            new = incoming[b] if incoming[b] is not None else getattr(env, b, None)
+            if _norm_binding(new) != _norm_binding(getattr(current, b, None)):
+                bad.update({secret, b})
+    if bad:
+        raise SecretRebindRequired(sorted(bad))
+
+
 def validate_pem_chain(pem: str) -> int:
     """Parse a pasted/fetched CA PEM bundle; return the certificate count.
 
@@ -154,7 +253,9 @@ async def get_config(session: AsyncSession, provider: str) -> dict[str, Any]:
             out[f] = _redact_field(f, stored[f])
             source[f] = "gui"
         else:
-            out[f] = getattr(env, f, None)
+            # Env values are redacted exactly like stored ones: an env-sourced
+            # ldap_directories carries plaintext endpoint bind_passwords.
+            out[f] = _redact_field(f, getattr(env, f, None))
             source[f] = "env"
     for f in sorted(secrets):
         has = bool(stored.get(f)) or bool(getattr(env, f, None))
@@ -190,10 +291,15 @@ async def set_config(
     value, and ``""`` clears it."""
     key, fields, secrets = _providers(provider)
     stored: dict[str, Any] = dict(await app_settings.get_value(session, key) or {})
+    incoming = _strip_echo_keys(incoming, secrets)
     allowed = fields | secrets
     unknown = set(incoming) - allowed
     if unknown:
         raise AuthConfigError(f"unknown {provider} fields: {', '.join(sorted(unknown))}")
+    current = await effective_settings(session)
+    check_secret_rebind(incoming, secrets, current)
+    if "ldap_directories" in incoming:
+        check_endpoint_rebind(incoming["ldap_directories"], current)
 
     new_blob = dict(stored)
     for f, v in incoming.items():
@@ -206,13 +312,49 @@ async def set_config(
             else:
                 new_blob.pop(f, None)
         elif f == "ldap_directories":
-            new_blob[f] = _merge_endpoints(stored.get(f) or [], v)
+            if f in stored:
+                new_blob[f] = _merge_endpoints(stored.get(f) or [], v)
+            else:
+                # First GUI save of an env-sourced list: the redacted GET body
+                # carries no passwords, so keep each env endpoint's plaintext
+                # secret (re-encrypted into the blob) instead of dropping it.
+                new_blob[f] = _merge_endpoints(
+                    getattr(get_settings(), f, None) or [], v, prev_plaintext=True
+                )
         else:
             if v is None:
                 new_blob.pop(f, None)
             else:
                 new_blob[f] = v
     await app_settings.set_value(session, key, new_blob, updated_by=updated_by)
+
+
+def _strip_echo_keys(incoming: dict[str, Any], secrets: frozenset[str]) -> dict[str, Any]:
+    """Drop the response-only keys :func:`get_config` adds (``_source`` and the
+    ``has_<secret>`` flags) so a client may PUT the GET body back verbatim (P8
+    C4). Anything else unknown still fails the allow-list check."""
+    echo = {"_source"} | {f"has_{f}" for f in secrets}
+    return {k: v for k, v in (incoming or {}).items() if k not in echo}
+
+
+def _endpoint_password(ep: dict, prev: dict) -> tuple[bool, Any]:
+    """Resolve one incoming endpoint's ``bind_password`` against the previous
+    endpoint with the same ``server`` (P8 C4, ruling 5): an ABSENT key or the
+    :data:`SECRET_UNCHANGED` sentinel keeps the previous secret; an explicit
+    ``""``/``None`` clears; anything else is a new plaintext value. Returns
+    ``(is_new_plaintext, value)`` with ``value is None`` meaning "no password"."""
+    if "bind_password" not in ep or ep["bind_password"] == SECRET_UNCHANGED:
+        return False, prev.get("bind_password") or None
+    pw = ep["bind_password"]
+    if not pw:
+        return False, None
+    return True, str(pw)
+
+
+def _clean_endpoint(ep: dict) -> dict:
+    """Copy of an incoming endpoint without the ``has_*`` echo keys the redacted
+    read adds (``has_bind_password``) — they must never be persisted."""
+    return {k: v for k, v in ep.items() if not str(k).startswith("has_")}
 
 
 def _apply_secret(blob: dict, field: str, value: Any) -> None:
@@ -224,10 +366,14 @@ def _apply_secret(blob: dict, field: str, value: Any) -> None:
     blob[field] = _enc(str(value))
 
 
-def _merge_endpoints(stored: list, incoming: Any) -> list:
+def _merge_endpoints(stored: list, incoming: Any, *, prev_plaintext: bool = False) -> list:
     """Merge the cross-forest endpoint list, preserving each endpoint's stored
-    bind_password when the client sends the SECRET_UNCHANGED sentinel (matched by
-    the endpoint's ``server``)."""
+    bind_password (matched by the endpoint's ``server``) when the client omits
+    the key or sends the SECRET_UNCHANGED sentinel; ``""`` clears it. A server
+    not previously stored has nothing to keep, so moving a secret to a new
+    server requires re-entry. ``has_*`` echo keys are stripped.
+    ``prev_plaintext`` marks ``stored`` as unencrypted (the env list), so a
+    kept secret is encrypted on the way in."""
     if not isinstance(incoming, list):
         raise AuthConfigError("ldap_directories must be a list")
     by_server = {e.get("server"): e for e in stored if isinstance(e, dict)}
@@ -235,18 +381,13 @@ def _merge_endpoints(stored: list, incoming: Any) -> list:
     for ep in incoming:
         if not isinstance(ep, dict) or not ep.get("server"):
             raise AuthConfigError("each ldap_directories entry needs a 'server'")
-        e = dict(ep)
-        pw = e.get("bind_password")
-        if pw == SECRET_UNCHANGED:
-            prev = by_server.get(e["server"], {})
-            if prev.get("bind_password"):
-                e["bind_password"] = prev["bind_password"]
-            else:
-                e.pop("bind_password", None)
-        elif pw:
-            e["bind_password"] = _enc(str(pw))
-        else:
+        e = _clean_endpoint(ep)
+        is_new, pw = _endpoint_password(e, by_server.get(e["server"], {}))
+        if pw is None:
             e.pop("bind_password", None)
+        else:
+            # A kept stored secret is already encrypted; a kept env one is not.
+            e["bind_password"] = _enc(pw) if (is_new or prev_plaintext) else pw
         out.append(e)
     return out
 
@@ -291,8 +432,12 @@ async def effective_settings_with_overlay(
     is used verbatim (plaintext — the test uses it directly, nothing stored)."""
     _key, fields, secrets = _providers(provider)
     base = await effective_settings(session)  # env + stored GUI, decrypted
+    form = _strip_echo_keys(form or {}, secrets)
+    check_secret_rebind(form, secrets, base)
+    if "ldap_directories" in form:
+        check_endpoint_rebind(form["ldap_directories"], base)
     overlay: dict[str, Any] = {}
-    for f, v in (form or {}).items():
+    for f, v in form.items():
         if f in secrets:
             if v == SECRET_UNCHANGED:
                 continue  # base already carries the effective secret
@@ -306,7 +451,8 @@ async def effective_settings_with_overlay(
 
 def _overlay_endpoints(base_endpoints: list, incoming: Any) -> list:
     """Endpoint list for a test: decrypted base endpoints (by server) supply the
-    bind_password when the form sends SECRET_UNCHANGED."""
+    bind_password when the form omits it or sends SECRET_UNCHANGED — the same
+    keep/clear rules as :func:`_merge_endpoints`, minus the encryption."""
     if not isinstance(incoming, list):
         raise AuthConfigError("ldap_directories must be a list")
     by_server = {e.get("server"): e for e in base_endpoints if isinstance(e, dict)}
@@ -314,16 +460,12 @@ def _overlay_endpoints(base_endpoints: list, incoming: Any) -> list:
     for ep in incoming:
         if not isinstance(ep, dict) or not ep.get("server"):
             raise AuthConfigError("each ldap_directories entry needs a 'server'")
-        e = dict(ep)
-        pw = e.get("bind_password")
-        if pw == SECRET_UNCHANGED:
-            prev = by_server.get(e["server"], {})
-            if prev.get("bind_password"):
-                e["bind_password"] = prev["bind_password"]
-            else:
-                e.pop("bind_password", None)
-        elif not pw:
+        e = _clean_endpoint(ep)
+        _is_new, pw = _endpoint_password(e, by_server.get(e["server"], {}))
+        if pw is None:
             e.pop("bind_password", None)
+        else:
+            e["bind_password"] = pw  # plaintext either way (base is decrypted)
         out.append(e)
     return out
 

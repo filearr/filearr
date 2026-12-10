@@ -122,8 +122,37 @@ export function needsQuote(v: string): boolean {
   return "-!~\"".includes(v[0]);
 }
 
-function quoteIfNeeded(v: string): string {
+/** The grammar has NO escape for a double quote (querydsl `_lex`: a `"` only
+ *  opens/closes a span and is dropped), so a value holding one cannot be
+ *  represented — not even quoted. Rows with such a value are `invalid` (shown
+ *  inline, excluded) instead of emitting an unterminated-quote query. */
+export function hasQuote(v: string): boolean {
+  return v.includes('"');
+}
+
+export function quoteIfNeeded(v: string): string {
   return needsQuote(v) ? `"${v}"` : v;
+}
+
+/** Mirror of querydsl `_DYNAMIC_KEY_RE` + `MAX_DYNAMIC_KEY_LEN` for a meta./cf.
+ *  subkey (lowercase, dot-separated; the FINAL segment may be `*`). */
+export const DYNAMIC_KEY_RE = /^(?:[a-z0-9_]+\.)*(?:[a-z0-9_]+|\*)$/;
+export const MAX_DYNAMIC_KEY_LEN = 64;
+
+/** The key as emitted: trimmed and lower-cased (`meta.Height` is a parse error). */
+export function normalizeKey(k: unknown): string {
+  return str(k).trim().toLowerCase();
+}
+export function isValidDynamicKey(k: string): boolean {
+  return k !== "" && k.length <= MAX_DYNAMIC_KEY_LEN && DYNAMIC_KEY_RE.test(k);
+}
+
+/** A meta./cf. predicate value. Quoted when it holds whitespace etc.; a literal
+ *  value that starts with a comparator char under op `=` gets an explicit `=`
+ *  so the parser does not read it as a comparator. */
+function predValue(v: string, cmp: string): string {
+  const body = quoteIfNeeded(v);
+  return cmp === "" && /^[<>=]/.test(v) ? `=${body}` : `${cmp}${body}`;
 }
 
 function sizeAtom(value: string, unit: string): string {
@@ -168,6 +197,8 @@ function invalid(hint: string): RowStatus {
 export function validateCondition(c: Condition): RowStatus {
   const v = str(c.value).trim();
   const v2 = str(c.value2).trim();
+  if (hasQuote(v) || hasQuote(v2) || hasQuote(str(c.key)))
+    return invalid("A double quote can't be used in a value");
 
   switch (c.field) {
     case "text":
@@ -220,9 +251,14 @@ export function validateCondition(c: Condition): RowStatus {
 
     case "meta":
     case "cf": {
-      if (str(c.key).trim() === "")
+      const key = normalizeKey(c.key);
+      if (key === "")
         return incomplete(
           c.field === "meta" ? "Enter a meta key" : "Enter a field name",
+        );
+      if (!isValidDynamicKey(key))
+        return invalid(
+          "Key: lowercase letters, digits and _, dot-separated (last part may be *), max 64",
         );
       if (c.op === "range") {
         return v === "" || v2 === "" ? incomplete("Enter both bounds") : OK;
@@ -259,7 +295,7 @@ export function conditionToDsl(c: Condition): string | null {
         .map((s) => s.trim().replace(/^\.+/, ""))
         .filter(Boolean);
       const not = c.op === "is_not" ? "-" : neg;
-      return `${not}ext:${items.join(";")}`;
+      return `${not}ext:${quoteIfNeeded(items.join(";"))}`;
     }
 
     case "hash":
@@ -289,13 +325,13 @@ export function conditionToDsl(c: Condition): string | null {
 
     case "meta":
     case "cf": {
-      const key = str(c.key).trim();
+      const key = normalizeKey(c.key);
       const prefix = c.field === "meta" ? "meta." : "cf.";
       if (c.op === "range") {
-        return `${neg}${prefix}${key}:${v}..${v2}`;
+        return `${neg}${prefix}${key}:${quoteIfNeeded(v)}..${quoteIfNeeded(v2)}`;
       }
       const cmp = c.op === "=" ? "" : c.op;
-      return `${neg}${prefix}${key}:${cmp}${v}`;
+      return `${neg}${prefix}${key}:${predValue(v, cmp)}`;
     }
   }
 }
@@ -326,7 +362,6 @@ const CMP_RE = /^(>=|<=|>|<|=)/;
 const SIZE_ATOM_RE = /^(\d+)([KMGT]?)$/i;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DURATION_RE = /^(\d+)([smhdw])$/;
-const DYNAMIC_KEY_RE = /^[a-z0-9_]+(?:\.[a-z0-9_]+)*$/;
 
 interface Decoded {
   chars: string;
@@ -440,7 +475,7 @@ export function dslToRows(dsl: string): DslToRows {
     const c = newCondition("text");
     c.negated = negated;
     c.op = "contains";
-    c.value = chars;
+    c.value = chars.slice(start);
     rows.push(c);
   }
 
@@ -605,19 +640,21 @@ function applyPred(c: Condition, value: string): boolean {
 // --------------------------------------------------------------------------- //
 // Best-effort "Open in search" mapping                                         //
 // --------------------------------------------------------------------------- //
-// The search page consumes FLAT structured params (kind/ext/size/dates/tag/hash),
-// NOT the DSL (a known gap). We map the 1:1-expressible conditions and REPORT the
-// rest so the UI can warn the user which conditions are dropped. Mapping table:
+// The Search page consumes FLAT structured params (the vocabulary exported as
+// SEARCH_PARAM_NAMES from searchparams.ts), NOT the DSL. We map the 1:1
+// expressible conditions and REPORT the rest; the page hands that list to Search
+// (handoff.setSearchNotice) where it is shown as "Not applied in search". Table:
 //   text (contains, not-negated) -> q (space-joined)
-//   kind:is                      -> type
-//   group:is                     -> file_group (repeatable search param)
+//   kind:is                      -> file_category
+//   group:is                     -> file_group
 //   ext:is (single)              -> extension
-//   size                         -> size_gte / size_lte (bytes)
-//   modified                     -> mtime_gte / mtime_lte (epoch seconds)
+//   size                         -> size_gte / size_lte (bytes, tightest wins)
+//   modified (relative)          -> mtime_gte / mtime_lte (epoch seconds)
 //   tag:is                       -> tags (comma, AND)
 //   hash:is                      -> hash
-// Unmappable: any negated/is_not filter, created:, path:, meta./cf.,
-// multi-value ext, and free-text ranges the flat params cannot express.
+// Unmappable: any negated/is_not filter, created:, path:, meta./cf., multi-value
+// ext, a SECOND different kind/group/ext/hash (search takes one), a tag holding a
+// comma (the wire list is comma-joined), and ranges the flat params cannot say.
 const UNIT_BYTES: Record<string, number> = {
   "": 1,
   K: 1024,
@@ -643,11 +680,28 @@ function sizeBytes(value: string, unit: string): number | null {
   return parseInt(value, 10) * (UNIT_BYTES[unit] ?? 1);
 }
 
-export function conditionsToSearchParams(conditions: Condition[]): SearchMapping {
+export function conditionsToSearchParams(
+  conditions: Condition[],
+  now: number = Date.now(),
+): SearchMapping {
   const params: Record<string, string> = {};
   const unmapped: Condition[] = [];
   const terms: string[] = [];
   const tags: string[] = [];
+  const nowS = Math.floor(now / 1000);
+  let sizeLo: number | null = null;
+  let sizeHi: number | null = null;
+  let mtimeLo: number | null = null;
+  let mtimeHi: number | null = null;
+  const lo = (a: number | null, b: number) => (a === null ? b : Math.max(a, b));
+  const hi = (a: number | null, b: number) => (a === null ? b : Math.min(a, b));
+
+  /** Single-valued param: the same value twice is fine, a different one cannot
+   *  be expressed (the AND of two categories matches nothing) -> unmapped. */
+  const setOne = (c: Condition, key: string, value: string) => {
+    if (params[key] === undefined || params[key] === value) params[key] = value;
+    else unmapped.push(c);
+  };
 
   for (const c of conditions) {
     const v = str(c.value).trim();
@@ -657,25 +711,26 @@ export function conditionsToSearchParams(conditions: Condition[]): SearchMapping
         else unmapped.push(c);
         break;
       case "kind":
-        if (c.op === "is" && !c.negated && v) params.type = v;
+        if (c.op === "is" && !c.negated && v) setOne(c, "file_category", v.toLowerCase());
         else unmapped.push(c);
         break;
       case "group":
-        if (c.op === "is" && !c.negated && v) params.file_group = v;
+        if (c.op === "is" && !c.negated && v) setOne(c, "file_group", v.toLowerCase());
         else unmapped.push(c);
         break;
       case "ext": {
-        const items = v.split(";").map((s) => s.trim()).filter(Boolean);
-        if (c.op === "is" && !c.negated && items.length === 1) params.extension = items[0];
+        const items = v.split(";").map((s) => s.trim().replace(/^\.+/, "")).filter(Boolean);
+        if (c.op === "is" && !c.negated && items.length === 1 && !items[0].includes(","))
+          setOne(c, "extension", items[0].toLowerCase());
         else unmapped.push(c);
         break;
       }
       case "tag":
-        if (c.op === "is" && !c.negated && v) tags.push(v);
+        if (c.op === "is" && !c.negated && v && !v.includes(",")) tags.push(v);
         else unmapped.push(c);
         break;
       case "hash":
-        if (!c.negated && v) params.hash = v.toLowerCase();
+        if (!c.negated && v) setOne(c, "hash", v.toLowerCase());
         else unmapped.push(c);
         break;
       case "size": {
@@ -684,20 +739,20 @@ export function conditionsToSearchParams(conditions: Condition[]): SearchMapping
           break;
         }
         if (c.op === "range") {
-          const lo = sizeBytes(v, c.unit);
-          const hi = sizeBytes(str(c.value2).trim(), c.unit);
-          if (lo == null || hi == null) { unmapped.push(c); break; }
-          params.size_gte = String(lo);
-          params.size_lte = String(hi);
+          const a = sizeBytes(v, c.unit);
+          const b = sizeBytes(str(c.value2).trim(), c.unit);
+          if (a == null || b == null) { unmapped.push(c); break; }
+          sizeLo = lo(sizeLo, a);
+          sizeHi = hi(sizeHi, b);
         } else {
           const n = sizeBytes(v, c.unit);
           if (n == null) { unmapped.push(c); break; }
-          if (c.op === ">=") params.size_gte = String(n);
-          else if (c.op === ">") params.size_gte = String(n + 1);
-          else if (c.op === "<=") params.size_lte = String(n);
-          else if (c.op === "<") params.size_lte = String(Math.max(0, n - 1));
-          else if (c.op === "=") { params.size_gte = String(n); params.size_lte = String(n); }
-          else { unmapped.push(c); }
+          if (c.op === ">=") sizeLo = lo(sizeLo, n);
+          else if (c.op === ">") sizeLo = lo(sizeLo, n + 1);
+          else if (c.op === "<=") sizeHi = hi(sizeHi, n);
+          else if (c.op === "<") sizeHi = hi(sizeHi, Math.max(0, n - 1));
+          else if (c.op === "=") { sizeLo = lo(sizeLo, n); sizeHi = hi(sizeHi, n); }
+          else unmapped.push(c);
         }
         break;
       }
@@ -709,10 +764,9 @@ export function conditionsToSearchParams(conditions: Condition[]): SearchMapping
         }
         if (!/^\d+$/.test(v)) { unmapped.push(c); break; }
         const secs = parseInt(v, 10) * (DURATION_SECONDS[c.unit] ?? 0);
-        const now = Math.floor(Date.now() / 1000);
         // modified:<7d = within the last 7d = mtime_gte now-secs; >7d = older.
-        if (c.op === "<" || c.op === "<=" || c.op === "=") params.mtime_gte = String(now - secs);
-        else if (c.op === ">" || c.op === ">=") params.mtime_lte = String(now - secs);
+        if (c.op === "<" || c.op === "<=" || c.op === "=") mtimeLo = lo(mtimeLo, nowS - secs);
+        else if (c.op === ">" || c.op === ">=") mtimeHi = hi(mtimeHi, nowS - secs);
         else unmapped.push(c);
         break;
       }
@@ -723,8 +777,26 @@ export function conditionsToSearchParams(conditions: Condition[]): SearchMapping
   }
 
   if (terms.length) params.q = terms.join(" ");
-  if (tags.length) params.tags = tags.join(",");
+  if (tags.length) params.tags = [...new Set(tags)].join(",");
+  if (sizeLo !== null) params.size_gte = String(sizeLo);
+  if (sizeHi !== null) params.size_lte = String(sizeHi);
+  if (mtimeLo !== null) params.mtime_gte = String(mtimeLo);
+  if (mtimeHi !== null) params.mtime_lte = String(mtimeHi);
   return { params, unmapped };
+}
+
+/** One line per unmapped condition for the "Not applied in search" notice: its
+ *  DSL when it compiles, else a field label (never an empty string). */
+export function describeUnmapped(unmapped: Condition[]): string[] {
+  return unmapped.map((c) => conditionToDsl(c) ?? `${c.field} condition`);
+}
+
+/** Columns for "Save as custom report": exactly what the preview projected
+ *  (minus the implicit `item_id`), deduped; the old default when no preview ran. */
+export const REPORT_COLUMNS_FALLBACK = ["rel_path", "library", "size"];
+export function reportColumnsFromPreview(columns: readonly string[] | null | undefined): string[] {
+  const out = [...new Set((columns ?? []).filter((c) => c && c !== "item_id"))];
+  return out.length ? out : [...REPORT_COLUMNS_FALLBACK];
 }
 
 // --------------------------------------------------------------------------- //

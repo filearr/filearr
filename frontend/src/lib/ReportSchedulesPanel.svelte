@@ -21,8 +21,10 @@
     type AlertChannel,
     type ExportFormat,
     type Library,
+    type AuthPrincipal,
     errorMessage,
   } from "./api";
+  import { canSeePanel } from "./access";
   import { Alert, Button, DataTable, Field, Input, Select, confirm, type SortState } from "./ui";
 
   // P11-T9 — schedule manager: list/create/edit/toggle/delete scheduled report
@@ -38,7 +40,14 @@
   let {
     current = null,
     libraries = [],
-  }: { current?: Current | null; libraries?: Library[] } = $props();
+    me = null,
+    authDisabled = false,
+  }: { current?: Current | null; libraries?: Library[]; me?: AuthPrincipal | null; authDisabled?: boolean } = $props();
+  // Review focus 2: create/edit/toggle/delete are `write`; the delivery-channel
+  // list (/alert-channels) is admin. A viewer gets the list only; a non-admin
+  // writer gets no channel picker and their edits never touch channel_id.
+  const canEdit = $derived(canSeePanel("reportSchedulesEdit", me, authDisabled));
+  const canChannels = $derived(canSeePanel("alertConfig", me, authDisabled));
 
   let schedules = $state<ReportSchedule[]>([]);
   let canned = $state<ReportMeta[]>([]);
@@ -104,7 +113,11 @@
   }
 
   async function loadLookups() {
-    const [c, u, ch] = await Promise.allSettled([listReports(), listCustomReports(), listAlertChannels()]);
+    const [c, u, ch] = await Promise.allSettled([
+      listReports(),
+      listCustomReports(),
+      canChannels ? listAlertChannels() : Promise.resolve([] as AlertChannel[]),
+    ]);
     const failed: string[] = [];
     if (c.status === "fulfilled") canned = c.value;
     else failed.push("reports");
@@ -136,6 +149,7 @@
 
   function channelLabel(id: string | null): string {
     if (!id) return "no channel";
+    if (!canChannels) return "an alert channel";
     const c = channels.find((x) => x.id === id);
     return c ? c.name : "unknown channel";
   }
@@ -173,7 +187,7 @@
         params: paramsFor(source),
         format,
         cron,
-        channel_id: channelId || null,
+        channel_id: canChannels ? channelId || null : null,
         enabled: true,
       });
       name = "";
@@ -223,8 +237,9 @@
       name: eName.trim(),
       format: eFormat,
       cron: eCron,
-      channel_id: eChannel || null,
     };
+    // Only an admin can see the channel list; anyone else leaves it as stored.
+    if (canChannels) patch.channel_id = eChannel || null;
     if (editMeta) {
       // Stored params with only this form's fields applied: the stored `limit`
       // and any other key survive the edit.
@@ -309,6 +324,9 @@
   {#if next}<span class="block text-xs text-muted">next {fmtDateTime(next)}</span>{/if}
 {/snippet}
 {#snippet enabledCell(s: ReportSchedule)}
+  {#if !canEdit}
+    <span class="text-sm">{s.enabled ? "On" : "Off"}</span>
+  {:else}
   <Button
     size="sm"
     onclick={() => toggle(s)}
@@ -316,6 +334,7 @@
     title={s.enabled ? "Click to disable" : "Click to enable"}>
     {s.enabled ? "On" : "Off"}
   </Button>
+  {/if}
 {/snippet}
 {#snippet actionsCell(s: ReportSchedule)}
   <div class="flex justify-end gap-2">
@@ -353,7 +372,7 @@
       { key: "cron", label: "Schedule", cell: cronCell },
       { key: "channel", label: "Channel", sortable: true },
       { key: "enabled", label: "Enabled", sortable: true, cell: enabledCell },
-      { key: "actions", label: "Actions", align: "right", cell: actionsCell },
+      ...(canEdit ? [{ key: "actions", label: "Actions", align: "right" as const, cell: actionsCell }] : []),
     ]}
     rows={schedules}
     rowKey={(s) => s.id}
@@ -389,14 +408,16 @@
             {/each}
           </Select>
         </Field>
-        <Field label="Deliver to channel">
-          <Select bind:value={eChannel}>
-            <option value="">No channel (generate only)</option>
-            {#each channels as c (c.id)}
-              <option value={c.id}>{c.name} ({c.type})</option>
-            {/each}
-          </Select>
-        </Field>
+        {#if canChannels}
+          <Field label="Deliver to channel">
+            <Select bind:value={eChannel}>
+              <option value="">No channel (generate only)</option>
+              {#each channels as c (c.id)}
+                <option value={c.id}>{c.name} ({c.type})</option>
+              {/each}
+            </Select>
+          </Field>
+        {/if}
         {#if editMeta?.supports_library}
           <Field label="Library">
             <Select bind:value={eLibrary}>
@@ -435,7 +456,8 @@
     </div>
   {/if}
 
-  <!-- create form -->
+  <!-- create form (write scope) -->
+  {#if canEdit}
   <div class="space-y-3 rounded-panel border border-border p-4">
     <h3 class="text-sm font-semibold">New schedule</h3>
     <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -476,14 +498,16 @@
           {/each}
         </Select>
       </Field>
-      <Field label="Deliver to channel">
-        <Select bind:value={channelId}>
-          <option value="">No channel (generate only)</option>
-          {#each channels as c (c.id)}
-            <option value={c.id}>{c.name} ({c.type})</option>
-          {/each}
-        </Select>
-      </Field>
+      {#if canChannels}
+        <Field label="Deliver to channel">
+          <Select bind:value={channelId}>
+            <option value="">No channel (generate only)</option>
+            {#each channels as c (c.id)}
+              <option value={c.id}>{c.name} ({c.type})</option>
+            {/each}
+          </Select>
+        </Field>
+      {/if}
     </div>
     <div class="text-sm">
       <span class="text-xs font-medium text-fg">Schedule</span>
@@ -498,4 +522,5 @@
       {/if}
     </div>
   </div>
+  {/if}
 </section>

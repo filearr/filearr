@@ -52,3 +52,34 @@ export function parseSearchHash(hash: string): Record<string, string> {
   }
   return Object.fromEntries(out);
 }
+
+/** Every flat param the Search page / `/search` understands in a hash or saved
+ *  search (the vocabulary applyParamsPure accepts, plus the display-only `view`).
+ *  Anything that hands params to Search (the Filter builder) must stay inside
+ *  this list — tests/filterBuilder.node.test.ts enforces it. */
+export const SEARCH_PARAM_NAMES: readonly string[] = [
+  "q",
+  "hash",
+  "extension",
+  "file_category",
+  "file_group",
+  "library",
+  "principal",
+  "tags",
+  "share_mismatch",
+  "include_sidecars",
+  "world_readable",
+  "exposure",
+  "search_in",
+  "sort",
+  "view",
+  "semantic",
+  "size_gte",
+  "size_lte",
+  "mtime_gte",
+  "mtime_lte",
+  "geo_top_lat",
+  "geo_right_lng",
+  "geo_bottom_lat",
+  "geo_left_lng",
+];

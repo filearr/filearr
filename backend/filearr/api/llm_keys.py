@@ -6,11 +6,12 @@ keys. The full key material is returned exactly once at mint time.
 
 from __future__ import annotations
 
+import re
 import uuid as uuidlib
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,6 +22,12 @@ from filearr.models import ApiKey, Principal, SecurityEvent, ServiceAccount
 from filearr.security import generate_key, require_scope
 
 router = APIRouter()
+
+# A key's path scope is an ltree value rooted at a library: the
+# ``lib_<uuid.hex>`` label rbac.library_label emits, then zero or more ltree
+# labels (Postgres label charset). Anything else would be stored verbatim and
+# either never match or 500 on the ltree cast (ledger 91).
+_PATH_SCOPE_RE = re.compile(r"lib_[0-9a-f]{32}(\.[A-Za-z0-9_-]{1,1000})*")
 
 
 class MintRequest(BaseModel):
@@ -35,6 +42,19 @@ class MintRequest(BaseModel):
     reveal_paths: bool | None = None
     rate_limit: int | None = Field(default=None, ge=1, le=6000)
     expires_days: int | None = Field(default=None, ge=1, le=3650)
+
+    @field_validator("path_scope")
+    @classmethod
+    def _path_scope(cls, v: str | None) -> str | None:
+        # Blank = unscoped (None) — never store "" (which reads as unscoped in
+        # some paths and as an empty ltree in others).
+        v = (v or "").strip() or None
+        if v is not None and not _PATH_SCOPE_RE.fullmatch(v):
+            raise ValueError(
+                "path_scope must be an ltree path starting with the library "
+                "label lib_<32 hex>, e.g. lib_<uuid hex>.movies"
+            )
+        return v
 
 
 def _key_row(k: ApiKey) -> dict:

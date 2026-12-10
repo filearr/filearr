@@ -739,6 +739,44 @@ def embedding_model() -> dict:
 # --------------------------------------------------------------------------- #
 
 
+#: Fields stripped for a non-admin caller (P8 I15). Version, licence and source
+#: stay; anything naming the host (kernel/platform, filesystem paths, probe
+#: error text that can carry internal host:port) or the fleet goes.
+NON_ADMIN_DROPPED_APPLICATION = ("platform", "system", "machine", "key_fingerprints")
+NON_ADMIN_DROPPED_HOST_TOOL = ("path",)
+NON_ADMIN_DROPPED_EMBEDDING = ("path", "cache_dir")
+
+
+def non_admin_view(payload: dict[str, Any]) -> dict[str, Any]:
+    """The About payload for a caller WITHOUT the admin scope (P8 I15). Pure;
+    returns a filtered copy: application host fields and key fingerprints
+    dropped, ``agents`` nulled (the UI already renders null as "agents off"),
+    host-tool and embedding paths dropped, a failed service probe reduced to
+    the bare word before its reason (``"unreachable"``)."""
+    out = dict(payload)
+    if isinstance(out.get("application"), dict):
+        out["application"] = {
+            k: v for k, v in out["application"].items() if k not in NON_ADMIN_DROPPED_APPLICATION
+        }
+    out["agents"] = None
+    out["host_tools"] = [
+        {k: v for k, v in t.items() if k not in NON_ADMIN_DROPPED_HOST_TOOL}
+        for t in out.get("host_tools") or []
+    ]
+    if isinstance(out.get("embedding"), dict):
+        out["embedding"] = {
+            k: v for k, v in out["embedding"].items() if k not in NON_ADMIN_DROPPED_EMBEDDING
+        }
+    services = []
+    for svc in out.get("services") or []:
+        svc = dict(svc)
+        if svc.get("error"):
+            svc["error"] = str(svc["error"]).split(" — ", 1)[0].split(":", 1)[0].strip()
+        services.append(svc)
+    out["services"] = services
+    return out
+
+
 def sync_sections(build: dict | None = None) -> dict[str, Any]:
     """The blocking half — subprocesses and filesystem stats — in one call so
     the endpoint offloads exactly once to a threadpool."""

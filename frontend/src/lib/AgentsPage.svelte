@@ -1,7 +1,23 @@
 <script lang="ts">
-  import { fmtDateTime, relTime } from "./format";
+  import { fmtDateTime } from "./format";
   import { onDestroy, onMount } from "svelte";
   import { usePolling, type Poller } from "./polling";
+  import { refreshGate } from "./refreshGate";
+  import {
+    COMMAND_HISTORY_LIMIT,
+    actionErrorText,
+    actionGate,
+    commandRow,
+    createEpochs,
+    createRefreshKinds,
+    invalidated,
+    lastSeenText,
+    mergeCommandHead,
+    onlineState,
+    purgeCascadeOffer,
+    refreshParts,
+    type CommandRow,
+  } from "./agentsFleet";
   import { COPY_FAILED, copyText } from "./clipboard";
   import {
     Alert,
@@ -22,6 +38,19 @@
     type Tone,
   } from "./ui";
   import { intOrNull } from "./numInput";
+  import {
+    INV_MAX_ENTRIES,
+    blankGroupForm,
+    emitsInventory,
+    groupConflict,
+    groupSaveBody,
+    groupToForm,
+    inventoryNonDefault,
+    reorderedIds,
+    type GroupConflict,
+    type GroupForm,
+    type SelRow,
+  } from "./configGroupPayload";
   import { focusPanel, focusRowButton } from "./rowPanel";
   import ScheduleField from "./ScheduleField.svelte";
   import {
@@ -29,14 +58,16 @@
     POLICY_FIELDS,
     POLICY_SECTIONS,
     RESERVED_POLICY_KEYS,
-    blankPolicyForm,
     buildPolicyDoc,
     formFromDoc,
+    hasZoneSuffix,
     ignoredPolicySettings,
+    policyWarnings,
     passthroughFromDoc,
     unknownPolicyKeys,
     unparsedPolicyKeys,
     validatePolicyForm,
+    withZoneSuffix,
     type AgentCapabilities,
     type AgentPolicyDoc,
     type PolicyFieldSpec,
@@ -81,6 +112,7 @@
   import {
     ApiError,
     agentAbout,
+    cancelAgentCommand,
     getAgentSummary,
     getEffectiveConfig,
     listAgentCommands,
@@ -115,25 +147,21 @@
     createConfigGroup,
     updateConfigGroup,
     deleteConfigGroup,
+    getConfigGroup,
+    reorderConfigGroups,
     issueInstallerConfig,
     AGENT_LOG_LEVELS,
     SCAN_PRESET_NAMES,
     MAX_RETAIN_SNAPSHOTS,
     type AgentOut,
+    type AgentCommandOut,
     type AgentFleetSummary,
     type EnrollmentTokenOut,
     type ConfigGroupOut,
-    type ConfigGroupIn,
-    type ConfigGroupUpdateIn,
     type ConfigVersionOut,
     type EffectiveConfigOut,
-    type GroupSettings,
     type RolloutOut,
     type RolloutTier,
-    type ScanSelection,
-    type InventoryConfig,
-    type PermissionsConfig,
-    type AuditConfig,
     type InstallerConfigOut,
     errorMessage,
   } from "./api";
@@ -188,14 +216,15 @@
 
   async function agentsPage(delta: number) {
     const next = agentsOffset + delta * AGENTS_PAGE;
-    agentsOffset = Math.max(0, Math.min(next, Math.max(0, agentsTotal - 1)));
+    const lastStart = Math.max(0, (Math.ceil(agentsTotal / AGENTS_PAGE) - 1) * AGENTS_PAGE);
+    agentsOffset = Math.max(0, Math.min(next, lastStart));
     await refresh();
   }
 
-  // Online window for the per-row dot. The AUTHORITATIVE connected/disconnected
-  // split is the /agents/summary tally (server applies the configured threshold);
-  // this dot mirrors the default 5-minute window for an at-a-glance row hint.
-  const ONLINE_WINDOW_MS = 5 * 60 * 1000;
+  // The row's online dot is the server's `online` flag (same threshold as the
+  // fleet tiles); relative times are rendered against this ticking clock so
+  // "2 min ago" keeps moving between polls.
+  let now = $state(Date.now());
 
   async function refreshSummary() {
     try {
@@ -205,13 +234,29 @@
     }
   }
 
-  async function refresh() {
+  // One refresh at a time (refreshGate.ts, P7). The 15 s poll makes a plain
+  // call, which joins a run already in flight. Every mutation reloads through
+  // `refresh()` — never a direct reload of one list — which requests a FULL
+  // run and forces the gate: one trailing run after the current one, so what
+  // it shows was fetched after the action and an older poll can never land
+  // over it. The poll loads the current agents page, summary, rollouts, sweep
+  // badges and the expanded row; only full runs load groups and tokens
+  // (`refreshParts`, Node-tested).
+  const refreshKinds = createRefreshKinds();
+  const gatedRefresh = refreshGate(loadAll);
+  const refresh = () => {
+    refreshKinds.request();
+    return gatedRefresh({ force: true });
+  };
+
+  async function loadAll() {
+    const parts = refreshParts(refreshKinds.take());
     loadError = "";
     try {
       const [page, toks, grps] = await Promise.all([
         listAgents(AGENTS_PAGE, agentsOffset),
-        listEnrollmentTokens(),
-        listConfigGroups(),
+        parts.has("tokens") ? listEnrollmentTokens() : null,
+        parts.has("groups") ? listConfigGroups() : null,
         // Live rollouts feed the rollouts card and the per-group status chip.
         // Swallowed on failure: a rollout read must not blank the fleet table.
         reloadRollouts(),
@@ -219,36 +264,46 @@
       agents = page.items;
       agentsTotal = page.total;
       // A shrink (revoke-purge on the last page) can strand the offset past
-      // the end — snap back and refetch the final page.
+      // the end — snap back and refetch the final page (inside the gate, so
+      // no other refresh interleaves with it).
       if (agentsOffset > 0 && agentsOffset >= page.total) {
         agentsOffset = Math.max(0, (Math.ceil(page.total / AGENTS_PAGE) - 1) * AGENTS_PAGE);
-        agents = (await listAgents(AGENTS_PAGE, agentsOffset)).items;
+        const last = await listAgents(AGENTS_PAGE, agentsOffset);
+        agents = last.items;
+        agentsTotal = last.total;
       }
-      tokens = toks;
-      groups = grps;
-      await Promise.all([refreshSummary(), refreshSweeps()]);
+      if (toks) tokens = toks;
+      if (grps) groups = grps;
+      const open = expanded && agents.some((a) => a.id === expanded) ? expanded : null;
+      await Promise.all([
+        refreshSummary(),
+        refreshSweeps(),
+        // Own error slots: a failed detail read must not blank the table.
+        ...(open ? [loadEffective(open, true), refreshCommands(open)] : []),
+      ]);
       loaded = true;
     } catch (e) {
       loadError = errorMessage(e);
     }
   }
 
-  let summaryPoller: Poller | undefined;
+  let poller: Poller | undefined;
+  let clock: ReturnType<typeof setInterval> | undefined;
   onMount(() => {
-    refresh();
+    void refresh();
     loadToolMinimums();
     loadPresets();
-    // Status header auto-refresh; the sweep set rides the same tick so a
-    // finished re-extract clears its badge without a manual reload. Rollouts
-    // ride it too — the engine promotes on central's own minute tick, so a
-    // static card would show a stale tier for as long as the page is open.
-    summaryPoller = usePolling(() => {
-      refreshSummary();
-      refreshSweeps();
-      reloadRollouts();
-    }, 15000);
+    // The whole page rides one 15 s tick through the gate: the agents table
+    // (status, last seen, online, update/suspend badges), the header tallies,
+    // the sweep badges, rollouts (the engine promotes on central's own minute
+    // tick) and the expanded row. A tick that lands mid-refresh joins it.
+    poller = usePolling(() => gatedRefresh(), 15000);
+    clock = setInterval(() => (now = Date.now()), 15000);
   });
-  onDestroy(() => summaryPoller?.stop());
+  onDestroy(() => {
+    poller?.stop();
+    if (clock) clearInterval(clock);
+  });
 
   function fmt(iso: string | null): string {
     return iso ? fmtDateTime(iso) : "—";
@@ -257,7 +312,7 @@
    *  "due now" floor — finer than the shared `relTime`'s "in 2 h". */
   function untilTime(iso: string | null): string {
     if (!iso) return "—";
-    const s = Math.floor((new Date(iso).getTime() - Date.now()) / 1000);
+    const s = Math.floor((new Date(iso).getTime() - now) / 1000);
     if (s <= 0) return "due now";
     if (s < 60) return `in ${s}s`;
     const m = Math.floor(s / 60);
@@ -369,10 +424,13 @@
     return sm && typeof sm.rejected === "number" ? sm.rejected : 0;
   }
 
-  function isOnline(a: AgentOut): boolean {
-    if (a.status !== "active" || !a.last_seen_at) return false;
-    return Date.now() - new Date(a.last_seen_at).getTime() <= ONLINE_WINDOW_MS;
-  }
+  /** Online-cell badge: the server's flag; offline only stands out for an
+   *  active agent (a pending or revoked one is expected to be offline). */
+  const ONLINE_TONE = {
+    online: toneForStatus("online"),
+    offline: toneForStatus("offline"),
+    idle: "neutral",
+  } satisfies Record<string, Tone>;
   /** Enrollment-token status: active is usable, consumed is spent history, and
    *  anything else (expired) is the one that needs attention. */
   function tokenTone(s: string): Tone {
@@ -392,14 +450,6 @@
    *  row would be noise; the effective-config viewer names it where it matters. */
   function groupsOf(a: AgentOut): ConfigGroupOut[] {
     return groups.filter((g) => !g.is_system && a.config_group_ids.includes(g.id));
-  }
-
-  async function reloadGroups() {
-    try {
-      groups = await listConfigGroups();
-    } catch {
-      /* keep last-known */
-    }
   }
 
   async function reloadRollouts() {
@@ -454,7 +504,8 @@
       });
       relFormOpen = false;
       relStartsAt = "";
-      await reloadRollouts();
+      invalidateEffective();
+      await refresh();
     } catch (e) {
       relErr = `release rollout: ${errorMessage(e)}`;
     } finally {
@@ -472,7 +523,8 @@
     rolloutErr[r.id] = "";
     try {
       await promoteReleaseRollout(r.id);
-      await reloadRollouts();
+      invalidateEffective();
+      await refresh();
     } catch (e) {
       rolloutErr[r.id] = `promote: ${errorMessage(e)}`;
     } finally {
@@ -495,7 +547,8 @@
     rolloutErr[r.id] = "";
     try {
       await cancelReleaseRollout(r.id);
-      await reloadRollouts();
+      invalidateEffective();
+      await refresh();
     } catch (e) {
       rolloutErr[r.id] = `cancel: ${errorMessage(e)}`;
     } finally {
@@ -552,8 +605,9 @@
       delete memberDraft[a.id];
       // The membership change rewrites the effective document, so the cached
       // viewer payload is stale the instant this returns.
-      delete effective[a.id];
-      await Promise.all([reloadGroups(), refreshSummary()]);
+      invalidateEffective(a.id);
+      toast(`Saved the configuration groups of "${a.name}". It picks them up at its next poll.`, { tone: "ok" });
+      await refresh();
     } catch (e) {
       memberErr[a.id] = `configuration groups for ${a.name}: ${errorMessage(e)}`;
       delete memberDraft[a.id];
@@ -573,6 +627,7 @@
     rowErr[id] = "";
     try {
       await triggerAgentUpdate(id);
+      toast(`Update queued for "${name}". It applies at the agent's next check-in.`, { tone: "ok" });
       await refresh();
     } catch (e) {
       rowErr[id] = `update ${name}: ${errorMessage(e)}`;
@@ -602,6 +657,10 @@
     rowErr[a.id] = "";
     try {
       await suspendAgent(a.id, want);
+      toast(
+        `${want ? "Suspend" : "Resume"} queued for "${a.name}". It applies at the agent's next check-in; the badge follows its next health report.`,
+        { tone: "ok" },
+      );
       await refresh();
     } catch (e) {
       rowErr[a.id] = `suspend ${a.name}: ${errorMessage(e)}`;
@@ -616,6 +675,7 @@
     rowErr[a.id] = "";
     try {
       await runAgentMaintenance(a.id);
+      toast(`Maintenance queued for "${a.name}". Follow it in the row's command history.`, { tone: "ok" });
       await refresh();
     } catch (e) {
       rowErr[a.id] = `maintenance ${a.name}: ${errorMessage(e)}`;
@@ -662,12 +722,10 @@
     rowErr[a.id] = "";
     try {
       await reconcileAgent(a.id);
+      toast(`Reconcile queued for "${a.name}". Follow it in the row's command history.`, { tone: "ok" });
       await refresh();
     } catch (e) {
-      rowErr[a.id] =
-        e instanceof ApiError && e.status === 409
-          ? `A reconcile is already queued or running on "${a.name}".`
-          : errorMessage(e);
+      rowErr[a.id] = actionErrorText(e, `A reconcile is already queued or running on "${a.name}".`);
     } finally {
       reconciling[a.id] = false;
     }
@@ -683,10 +741,11 @@
     rowErr[a.id] = "";
     try {
       await inventoryAgent(a.id);
+      toast(`Inventory queued for "${a.name}". Follow it in the row's command history.`, { tone: "ok" });
       await refresh();
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
-        rowErr[a.id] = `An inventory run is already queued or running on "${a.name}".`;
+        rowErr[a.id] = actionErrorText(e, `An inventory run is already queued or running on "${a.name}".`);
       } else if (e instanceof ApiError && e.status === 422) {
         rowErr[a.id] = `"${a.name}": ${errorMessage(e)} — see the agent's group settings, Inventory section.`;
       } else {
@@ -712,15 +771,13 @@
     rowErr[a.id] = "";
     try {
       await reextractAgent(a.id);
+      toast(`Re-extract queued for "${a.name}". Follow it in the row's command history.`, { tone: "ok" });
       await refresh();
     } catch (e) {
-      // 409 = the single-sweep guard (two sweeps would fight over one cursor).
-      // Say that plainly instead of surfacing the raw endpoint detail.
-      rowErr[a.id] =
-        e instanceof ApiError && e.status === 409
-          ? `re-extract ${a.name}: a sweep is already running on this agent`
-          : `re-extract ${a.name}: ${errorMessage(e)}`;
-      await refreshSweeps(); // resync the badge — a 409 means one IS in flight
+      // A plain 409 = the single-sweep guard (two sweeps would fight over one
+      // cursor). A structured 409 (agent_pending) speaks for itself.
+      rowErr[a.id] = `re-extract ${a.name}: ${actionErrorText(e, "a sweep is already running on this agent")}`;
+      await refresh(); // resync the badge — a 409 means one IS in flight
     } finally {
       reextracting[a.id] = false;
     }
@@ -776,14 +833,12 @@
         max_size: max,
         ...(items !== undefined ? { max_items: items } : {}),
       });
+      toast(`Re-hash queued for "${a.name}". Follow it in the row's command history.`, { tone: "ok" });
       await refresh();
     } catch (e) {
-      // 409 = the single-sweep guard (two sweeps would fight over one cursor).
-      rowErr[a.id] =
-        e instanceof ApiError && e.status === 409
-          ? `re-hash ${a.name}: a hash migration is already running on this agent`
-          : `re-hash ${a.name}: ${errorMessage(e)}`;
-      await refreshSweeps(); // resync the badge — a 409 means one IS in flight
+      // A plain 409 = the single-sweep guard (two sweeps would fight over one cursor).
+      rowErr[a.id] = `re-hash ${a.name}: ${actionErrorText(e, "a hash migration is already running on this agent")}`;
+      await refresh(); // resync the badge — a 409 means one IS in flight
     } finally {
       rehashingNow[a.id] = false;
     }
@@ -837,17 +892,121 @@
     muted: "neutral",
   };
 
-  async function loadEffective(id: string) {
-    if (effective[id] || effLoading[id]) return;
-    effLoading[id] = true;
-    effError[id] = "";
-    try {
-      effective[id] = await getEffectiveConfig(id);
-    } catch (e) {
-      effError[id] = errorMessage(e);
-    } finally {
-      effLoading[id] = false;
+  // The effective document changes whenever a group is saved, restored,
+  // deleted or reordered, a membership changes, a rollout moves, or the agent
+  // confirms a generation, so the cache is invalidated by every one of those
+  // actions and the expanded row re-reads it on each poll. A load that started
+  // before an invalidation is dropped when it lands (epochs).
+  const effEpochs = createEpochs();
+
+  /** `force` re-reads even when cached; with a cached value it revalidates
+   *  quietly (no loading block, and a failed re-read keeps what is shown). */
+  async function loadEffective(id: string, force = false) {
+    if (!force && (effective[id] || effLoading[id])) return;
+    const t = effEpochs.token(id);
+    const quiet = force && !!effective[id];
+    if (!quiet) {
+      effLoading[id] = true;
+      effError[id] = "";
     }
+    try {
+      const r = await getEffectiveConfig(id);
+      if (effEpochs.current(id, t)) {
+        effective[id] = r;
+        effError[id] = "";
+      }
+    } catch (e) {
+      if (!quiet && effEpochs.current(id, t)) effError[id] = errorMessage(e);
+    } finally {
+      if (!quiet && effEpochs.current(id, t)) effLoading[id] = false;
+    }
+  }
+
+  /** Drop one agent's cached effective configuration, or every agent's when
+   *  no id is given; the expanded row re-reads at once. */
+  function invalidateEffective(agentId?: string) {
+    effEpochs.invalidate(agentId);
+    effective = invalidated(effective, agentId);
+    if (agentId === undefined) effLoading = {};
+    else delete effLoading[agentId];
+    if (expanded && (agentId === undefined || agentId === expanded)) void loadEffective(expanded);
+  }
+
+  // --- per-agent command history (I21, ruling 8) ---------------------------------
+  // The expanded row lists the agent's newest commands (state, times, failure
+  // reason) with Cancel on queued ones. Newest-first with a keyset cursor
+  // (`before` = the oldest id shown); the poll re-reads the head and keeps any
+  // older pages already loaded.
+  let cmdHistory = $state<Record<string, AgentCommandOut[]>>({});
+  let cmdMore = $state<Record<string, boolean>>({});
+  let cmdLoading = $state<Record<string, boolean>>({});
+  let cmdOlderBusy = $state<Record<string, boolean>>({});
+  let cmdError = $state<Record<string, string>>({});
+  /** Cancel errors, by command id, shown beside the row. */
+  let cmdCancelErr = $state<Record<string, string>>({});
+  let cmdCancelling = $state<Record<string, boolean>>({});
+
+  async function refreshCommands(agentId: string) {
+    if (!cmdHistory[agentId]) cmdLoading[agentId] = true;
+    try {
+      const head = await listAgentCommands(agentId, COMMAND_HISTORY_LIMIT);
+      const merged = mergeCommandHead(cmdHistory[agentId] ?? [], head);
+      // Older pages kept: their "more" flag still stands. Otherwise the head
+      // is the whole list and a full head means there may be older ones.
+      if (merged.length === head.length) cmdMore[agentId] = head.length === COMMAND_HISTORY_LIMIT;
+      cmdHistory[agentId] = merged;
+      cmdError[agentId] = "";
+    } catch (e) {
+      cmdError[agentId] = errorMessage(e);
+    } finally {
+      cmdLoading[agentId] = false;
+    }
+  }
+
+  async function olderCommands(agentId: string) {
+    const list = cmdHistory[agentId] ?? [];
+    const before = list[list.length - 1]?.id;
+    if (!before) return;
+    cmdOlderBusy[agentId] = true;
+    try {
+      const page = await listAgentCommands(agentId, COMMAND_HISTORY_LIMIT, { before });
+      const cur = cmdHistory[agentId] ?? [];
+      // A poll may have replaced the list meanwhile; append only where it
+      // still ends at the cursor this page continues from.
+      if (cur[cur.length - 1]?.id === before) {
+        cmdHistory[agentId] = [...cur, ...page];
+        cmdMore[agentId] = page.length === COMMAND_HISTORY_LIMIT;
+      }
+      cmdError[agentId] = "";
+    } catch (e) {
+      cmdError[agentId] = errorMessage(e);
+    } finally {
+      cmdOlderBusy[agentId] = false;
+    }
+  }
+
+  async function cancelCommand(a: AgentOut, row: CommandRow) {
+    const ok = await confirm({
+      title: `Cancel the ${row.kind} command on "${a.name}"?`,
+      message:
+        "If the agent has not picked it up yet it never runs. If it already has, central marks it cancelled and ignores its result.",
+      confirmLabel: "Cancel command",
+      cancelLabel: "Keep it",
+    });
+    if (!ok) return;
+    cmdCancelling[row.id] = true;
+    cmdCancelErr[row.id] = "";
+    try {
+      const res = await cancelAgentCommand(row.id);
+      toast(`The ${row.kind} command on "${a.name}" is now ${commandRow(res).state}.`, { tone: "ok" });
+    } catch (e) {
+      cmdCancelErr[row.id] = errorMessage(e);
+    } finally {
+      cmdCancelling[row.id] = false;
+    }
+    // Either way the row's state moved (or was already terminal): the forced
+    // refresh re-reads the open row's history and the sweep badges.
+    await refresh();
   }
 
   // Below-table panels (agent details, a history version's JSON) open from a
@@ -865,7 +1024,9 @@
     }
     expanded = a.id;
     void focusPanel(`${detailsId(a.id)}-heading`);
-    await loadEffective(a.id);
+    // Forced: a cached document may be from before a change made while the
+    // row was closed (only the open row is re-read by the poll).
+    await Promise.all([loadEffective(a.id, true), refreshCommands(a.id)]);
   }
 
   function hideDetail(a: AgentOut) {
@@ -992,6 +1153,7 @@
     rowErr[id] = "";
     try {
       await revokeAgent(id);
+      toast(`Revoked "${name}".`, { tone: "ok" });
       await refresh();
     } catch (e) {
       rowErr[id] = errorMessage(e);
@@ -1011,25 +1173,25 @@
     rowErr[id] = "";
     try {
       await deleteAgent(id);
+      toast(`Deleted agent "${name}".`, { tone: "ok" });
       await refresh();
     } catch (e) {
-      const detail = errorMessage(e);
-      // The agent owns libraries/items: offer the one-action cascade instead
-      // of sending the operator off to delete each library by hand first.
-      if (e instanceof ApiError && e.status === 409 && detail.includes("replicated data")) {
+      // The agent owns libraries/items (409 agent_owns_data): offer the
+      // one-action cascade instead of sending the operator off to delete each
+      // library by hand first. Keyed on the code, never on the wording.
+      const offer = purgeCascadeOffer(e);
+      if (offer) {
         const cascade = await confirm({
           title: `Agent "${name}" still owns replicated data`,
-          message: detail,
-          details: [
-            "Delete the agent AND all of its libraries (including their items and scan history)?",
-            "This cannot be undone.",
-          ],
+          message: offer.message,
+          details: [offer.detail, "This cannot be undone."],
           confirmLabel: "Delete agent and libraries",
           tone: "danger",
         });
         if (cascade) {
           try {
             await deleteAgent(id, true);
+            toast(`Deleted agent "${name}" and its libraries.`, { tone: "ok" });
             await refresh();
             return;
           } catch (e2) {
@@ -1039,7 +1201,7 @@
         }
         return;
       }
-      rowErr[id] = detail;
+      rowErr[id] = errorMessage(e);
     }
   }
 
@@ -1153,72 +1315,14 @@
   }
 
   // --- config-group CRUD dialog ---------------------------------------------
-  type SelRow = {
-    preset: string;
-    pathsText: string;
-    includeText: string;
-    excludeText: string;
-    enabled: boolean;
-  };
-  type GroupForm = {
-    id: string | null; // null = create
-    /** Global: name + priority are immutable server-side (409), so the fields
-     *  render disabled rather than letting an operator author a rejected save. */
-    isSystem: boolean;
-    currentVersion: number;
-    memberCount: number;
-    name: string;
-    description: string;
-    /** Merge rank. LOWER applies first, so a HIGHER number wins a contested key. */
-    priority: number;
-    /** Free-text note stored on the published snapshot — the only place a
-     *  "why" survives into the version history. */
-    note: string;
-    /** The POLICY section of the group document: tri-state per key, plus the
-     *  keys this console does not model, preserved verbatim. See
-     *  ./agentPolicyDoc — dropping a forward-compat key is silent data loss. */
-    policyForm: PolicyFormState;
-    policyPassthrough: Record<string, unknown>;
-    /** What was stored when the dialog opened — drives the unknown/unparsed
-     *  key callouts and the raw-JSON escape hatch. */
-    storedPolicy: AgentPolicyDoc;
-    logLevel: string;
-    inventoryEnabled: boolean;
-    collectorsText: string;
-    invScheduleCron: string;
-    /** Clock the inventory schedule is read against: "" = UTC, an IANA zone
-     *  name, or "agent" = each member agent's own local time. */
-    invScheduleTz: string;
-    invInheritScanPaths: boolean;
-    /** type="number" bind:value — a number, or null when emptied (= agent default). */
-    invMaxEntries: number | null;
-    invPathsText: string;
-    invPreset: string;
-    selections: SelRow[];
-    // tri-state local-surface gates: "" = inherit, "on" | "off" explicit
-    webUI: string;
-    localAccess: string;
-    authRequired: string;
-    // --- W7 permissions collector (advanced; omitted entirely unless
-    // `permsConfigured`, so a group that never touches it keeps a minimal doc) --
-    permsConfigured: boolean;
-    permsEnabled: boolean;
-    permsResolveNames: boolean;
-    permsIncludeInherited: boolean;
-    permsIncludeEffective: boolean;
-    permsExcludeWellKnown: boolean;
-    permsCollectShareAcls: boolean;
-    permsExcludePrincipalsText: string;
-    auditConfigured: boolean;
-    auditEnabled: boolean;
-    auditRetain: number;
-    auditAlertOnChange: boolean;
-    auditWatchPathsText: string;
-  };
   /** Advanced blocks stay collapsed until asked for. */
   let advancedOpen = $state(false);
   let dialog = $state<GroupForm | null>(null);
   let dialogError = $state("");
+  /** A 409 the footer offers a way out of (reload / cancel rollout and publish). */
+  let dialogConflict = $state<GroupConflict | null>(null);
+  /** The publish mode of the attempt that hit `rollout_active`, for the retry. */
+  let conflictMode = $state<"now" | "rollout">("now");
   let dialogBusy = $state(false);
 
   // Discard check for the dialog (Modal `dirty`): the form as it was opened,
@@ -1238,10 +1342,22 @@
   }
   function dialogDirty(): boolean {
     if (!dialog) return false;
+    if (rawPending) return true;
     if (JSON.stringify(dialog) !== dialogBaseline) return true;
     if (rolloutKey() !== rolloutBaseline) return true;
     return collectorKey(collectorsToSave(collectorEditor, dialog.collectorsText)) !== collectorBaseline;
   }
+  /** The live rollout of the group being edited: from the polled rollouts list
+   *  (so it follows the tiers and disappears when done), else the group row's. */
+  const dialogRollout = $derived.by(() => {
+    const id = dialog?.id;
+    if (!id) return null;
+    const live = rollouts.find((r) => r.group_id === id && (r.status === "scheduled" || r.status === "running"));
+    if (live) return live;
+    return groups.find((g) => g.id === id)?.active_rollout ?? null;
+  });
+  /** The lifecycle one-liner is fetched from this origin into an elevated shell. */
+  const plainHttp = location.protocol === "http:";
   const dialogTitle = $derived(
     !dialog
       ? ""
@@ -1301,8 +1417,12 @@
   }
 
   const policyErrors = $derived(
-    dialog ? validatePolicyForm(dialog.policyForm, { knownPresets: presetNames }) : {},
+    dialog
+      ? validatePolicyForm(dialog.policyForm, { knownPresets: presetNames, stored: dialog.storedPolicy })
+      : {},
   );
+  /** Stored, unedited values the client check would refuse: shown, not blocking. */
+  const policyWarns = $derived(dialog ? policyWarnings(dialog.policyForm, dialog.storedPolicy) : {});
   const policyDraft = $derived(
     dialog ? buildPolicyDoc(dialog.policyForm, dialog.policyPassthrough) : {},
   );
@@ -1390,16 +1510,25 @@
     `${f.label} (${f.key}) — ${f.hint} Not set here → a lower-priority group supplies it, or ${f.fallback}.`;
 
   // --- raw JSON escape hatch (extra="allow" keys) ----------------------------
+  // The pane shows the policy section the fields build RIGHT NOW (derived, so
+  // it follows every form edit). Typing in it starts a raw draft that stays
+  // until Apply (loaded into the fields) or Discard; a pending draft counts
+  // toward the dialog's `dirty` and blocks Save, so it is never silently
+  // dropped nor silently sent.
   let rawOpen = $state(false);
-  let rawText = $state("");
+  let rawEdit = $state<string | null>(null);
   let rawError = $state("");
+  const rawLive = $derived(JSON.stringify(policyDraft, null, 2));
+  const rawText = $derived(rawEdit ?? rawLive);
+  const rawPending = $derived(rawEdit !== null && rawEdit !== rawLive);
 
   function openRaw() {
     rawOpen = !rawOpen;
-    if (rawOpen) {
-      rawText = JSON.stringify(policyDraft, null, 2);
-      rawError = "";
-    }
+    rawError = "";
+  }
+  function discardRaw() {
+    rawEdit = null;
+    rawError = "";
   }
   function applyRaw() {
     if (!dialog) return;
@@ -1418,7 +1547,7 @@
     const doc = parsed as AgentPolicyDoc;
     dialog.policyForm = formFromDoc(doc);
     dialog.policyPassthrough = passthroughFromDoc(doc, dialog.policyForm);
-    rawOpen = false;
+    rawEdit = null; // the pane follows the fields again
   }
 
   // --- phased rollout (dialog footer) ----------------------------------------
@@ -1496,6 +1625,7 @@
       const g = await rollbackConfigGroup(dialog.id, v.version);
       historyView = false;
       openEdit(g); // re-seed the form from what is now stored
+      invalidateEffective();
       await refresh();
     } catch (e) {
       dialogError = errorMessage(e);
@@ -1515,6 +1645,10 @@
   let collectorEditor = $state<CollectorEditor>({ mode: "loading" });
   let collectorAdd = $state("");
   let collectorAddError = $state("");
+  /** A set inventory field writes the block regardless of the explicit tick. */
+  const invForced = $derived(
+    dialog ? inventoryNonDefault(dialog, collectorsToSave(collectorEditor, dialog.collectorsText)) : false,
+  );
 
   // Guards against a slow response for a dialog the operator already closed
   // landing on top of the next one's (which would merge the WRONG group's
@@ -1560,29 +1694,11 @@
     return { preset: "", pathsText: "", includeText: "", excludeText: "", enabled: true };
   }
 
-  /** Field defaults mirror filearr.agent_config.PermissionsConfig / AuditConfig
-   *  so an operator who ticks "configure" starts from the same posture the
-   *  backend would apply. */
-  const PERMS_DEFAULTS = {
-    permsConfigured: false,
-    permsEnabled: false,
-    permsResolveNames: true,
-    permsIncludeInherited: false,
-    permsIncludeEffective: false,
-    permsExcludeWellKnown: true,
-    permsCollectShareAcls: false,
-    permsExcludePrincipalsText: "",
-    auditConfigured: false,
-    auditEnabled: false,
-    auditRetain: 10,
-    auditAlertOnChange: false,
-    auditWatchPathsText: "",
-  };
-
   /** Reset every piece of dialog-adjacent state, so reopening never inherits
    *  the previous group's accordion, tier draft, history page or raw JSON. */
   function resetDialogChrome() {
     dialogError = "";
+    dialogConflict = null;
     openSections = { general: true };
     rolloutOpen = false;
     tiers = [];
@@ -1592,107 +1708,31 @@
     historyOpenSeq = null;
     historyError = "";
     rawOpen = false;
-    rawText = "";
+    rawEdit = null;
     rawError = "";
   }
 
   function openCreate() {
     resetDialogChrome();
     advancedOpen = false;
-    dialog = {
-      id: null,
-      isSystem: false,
-      currentVersion: 0,
-      memberCount: 0,
-      name: "",
-      description: "",
-      // 100 is the server default and the band every hand-made group lands in;
-      // Global sits alone at 0 so it always applies first.
-      priority: 100,
-      note: "",
-      policyForm: blankPolicyForm(),
-      policyPassthrough: {},
-      storedPolicy: {},
-      logLevel: "",
-      inventoryEnabled: false,
-      collectorsText: "",
-      invScheduleCron: "",
-      invScheduleTz: "",
-      invInheritScanPaths: true,
-      invMaxEntries: null,
-      invPathsText: "",
-      invPreset: "",
-      selections: [],
-      webUI: "",
-      localAccess: "",
-      authRequired: "",
-      ...PERMS_DEFAULTS,
-    };
+    dialog = blankGroupForm();
     markDialogClean([]);
     void loadCollectorCatalogue([]);
   }
 
+  /** Fill the dialog from one group response (the list row, a PATCH/rollback
+   *  response or a fresh GET): its `latest_version` becomes `if_version`. */
   function openEdit(g: ConfigGroupOut) {
     resetDialogChrome();
-    const s = g.settings ?? {};
-    const p = s.inventory?.permissions ?? null;
-    const a = p?.audit ?? null;
-    advancedOpen = p !== null;
-    const policy = g.policy ?? {};
-    const policyForm = formFromDoc(policy);
-    dialog = {
-      id: g.id,
-      isSystem: g.is_system,
-      currentVersion: g.current_version,
-      memberCount: g.member_count,
-      name: g.name,
-      description: g.description ?? "",
-      priority: g.priority,
-      note: "",
-      policyForm,
-      policyPassthrough: passthroughFromDoc(policy, policyForm),
-      storedPolicy: policy,
-      logLevel: s.log_level ?? "",
-      inventoryEnabled: s.inventory?.enabled ?? false,
-      collectorsText: (s.inventory?.collectors ?? []).join(", "),
-      invScheduleCron: s.inventory?.schedule_cron ?? "",
-      invScheduleTz: s.inventory?.schedule_tz ?? "",
-      invInheritScanPaths: s.inventory?.inherit_scan_paths ?? false,
-      invMaxEntries: s.inventory?.max_entries || null,
-      invPathsText: (s.inventory?.paths ?? []).join("\n"),
-      invPreset: s.inventory?.preset ?? "",
-      selections: (s.scan_selections ?? []).map((sel) => ({
-        preset: sel.preset ?? "",
-        pathsText: (sel.paths ?? []).join("\n"),
-        includeText: (sel.include_regex ?? []).join("\n"),
-        excludeText: (sel.exclude_regex ?? []).join("\n"),
-        enabled: sel.enabled ?? true,
-      })),
-      webUI: toTri(s.web_ui_enabled),
-      localAccess: toTri(s.local_access_enabled),
-      authRequired: toTri(s.auth_required),
-      permsConfigured: p !== null,
-      permsEnabled: p?.enabled ?? PERMS_DEFAULTS.permsEnabled,
-      permsResolveNames: p?.resolve_names ?? PERMS_DEFAULTS.permsResolveNames,
-      permsIncludeInherited: p?.include_inherited ?? PERMS_DEFAULTS.permsIncludeInherited,
-      permsIncludeEffective:
-        p?.include_effective_access ?? PERMS_DEFAULTS.permsIncludeEffective,
-      permsExcludeWellKnown: p?.exclude_well_known ?? PERMS_DEFAULTS.permsExcludeWellKnown,
-      permsCollectShareAcls: p?.collect_share_acls ?? PERMS_DEFAULTS.permsCollectShareAcls,
-      permsExcludePrincipalsText: (p?.exclude_principals ?? []).join(", "),
-      auditConfigured: a !== null,
-      auditEnabled: a?.enabled ?? PERMS_DEFAULTS.auditEnabled,
-      auditRetain: a?.retain_snapshots ?? PERMS_DEFAULTS.auditRetain,
-      auditAlertOnChange: a?.alert_on_change ?? PERMS_DEFAULTS.auditAlertOnChange,
-      auditWatchPathsText: (a?.watch_paths ?? []).join("\n"),
-    };
-    markDialogClean(s.inventory?.collectors ?? []);
+    const form = groupToForm(g);
+    advancedOpen = form.permsConfigured;
+    dialog = form;
+    const stored = g.settings?.inventory?.collectors ?? [];
+    markDialogClean(stored);
     // The STORED names drive the merge: any of them the catalogue does not know
     // comes back as a ticked "unrecognised" row, so an edit can never drop it.
-    void loadCollectorCatalogue(s.inventory?.collectors ?? []);
+    void loadCollectorCatalogue(stored);
   }
-
-  const toTri = (v: boolean | null | undefined): string => (v === true ? "on" : v === false ? "off" : "");
 
   // 2026-08-23: friendly inventory scheduling. The cron is authored VERBATIM in
   // the clock the group picks (ScheduleField offsetMinutes=0) and central
@@ -1705,6 +1745,15 @@
       return "";
     }
   })();
+  /** This browser's UTC offset (minutes east) at a zone-less ISO date-time —
+   *  JS reads that form as local time, so DST on THAT date is honoured. */
+  const browserOffsetAt = (iso: string): number => {
+    // A space separator or a bare date would not read as LOCAL time in JS.
+    let v = iso.trim().replace(" ", "T");
+    if (/^\d{4}-\d{2}-\d{2}$/.test(v)) v += "T00:00";
+    const t = new Date(v);
+    return Number.isNaN(t.getTime()) ? -new Date().getTimezoneOffset() : -t.getTimezoneOffset();
+  };
   const invTzLabel = (tz: string): string =>
     tz === "" ? "UTC" : tz === "agent" ? "each agent's local time" : tz;
 
@@ -1722,98 +1771,6 @@
   const intervalPresetValue = (raw: string): string =>
     INTERVAL_PRESETS.some((p) => String(p.s) === raw.trim()) ? raw.trim() : "custom";
 
-  const splitLines = (t: string): string[] =>
-    t.split("\n").map((x) => x.trim()).filter(Boolean);
-  const splitTags = (t: string): string[] =>
-    t.split(/[,\n]/).map((x) => x.trim()).filter(Boolean);
-
-  // Build the typed settings object, omitting empty keys so the doc stays minimal
-  // (the backend rejects unknown keys — we only ever send the four known ones).
-  //
-  // `collectors` is computed by the caller from the checkbox editor (or, when
-  // the catalogue never loaded, from the free-text field) — see
-  // ./inventoryCollectors.collectorsToSave. Passed in rather than derived here
-  // so the payload rule stays in the DOM-free, unit-tested module.
-  // Mirrors the agent's inventory.max_entries bound (and the input's min/max).
-  const INV_MAX_ENTRIES = { min: 1000, max: 5_000_000 };
-
-  /** Whether buildSettings writes an `inventory` block (so its fields matter). */
-  function emitsInventory(f: GroupForm, collectors: string[]): boolean {
-    return f.inventoryEnabled || collectors.length > 0 || f.permsConfigured || !!f.invScheduleCron.trim();
-  }
-
-  function buildSettings(f: GroupForm, collectors: string[]): GroupSettings {
-    const settings: GroupSettings = {};
-    if (f.logLevel) settings.log_level = f.logLevel as GroupSettings["log_level"];
-    if (f.webUI) settings.web_ui_enabled = f.webUI === "on";
-    if (f.localAccess) settings.local_access_enabled = f.localAccess === "on";
-    if (f.authRequired) settings.auth_required = f.authRequired === "on";
-    if (emitsInventory(f, collectors)) {
-      const inventory: InventoryConfig = {
-        enabled: f.inventoryEnabled,
-        // Unticking every box emits `[]`, NOT a dropped key: "inventory on,
-        // no collectors" is a real (and different) document from "inventory
-        // never configured".
-        collectors,
-      };
-      // `settings` is extra="forbid" but every optional field accepts null;
-      // we still OMIT unconfigured blocks so a group's doc stays minimal (and
-      // so "never configured" reads differently from "configured, all off").
-      if (f.permsConfigured) {
-        const permissions: PermissionsConfig = {
-          enabled: f.permsEnabled,
-          resolve_names: f.permsResolveNames,
-          include_inherited: f.permsIncludeInherited,
-          include_effective_access: f.permsIncludeEffective,
-          exclude_well_known: f.permsExcludeWellKnown,
-          collect_share_acls: f.permsCollectShareAcls,
-        };
-        const principals = splitTags(f.permsExcludePrincipalsText);
-        if (principals.length) permissions.exclude_principals = principals;
-        if (f.auditConfigured) {
-          const audit: AuditConfig = {
-            enabled: f.auditEnabled,
-            retain_snapshots: f.auditRetain,
-            alert_on_change: f.auditAlertOnChange,
-          };
-          const watch = splitLines(f.auditWatchPathsText);
-          if (watch.length) audit.watch_paths = watch;
-          permissions.audit = audit;
-        }
-        inventory.permissions = permissions;
-      }
-      // 2026-08-20: central-side scheduling — the worker tick enqueues the
-      // same inventory command an operator fires by hand.
-      if (f.invScheduleCron.trim()) {
-        inventory.schedule_cron = f.invScheduleCron.trim();
-        // The tz only means anything alongside a cron (the backend 422s a
-        // dangling one), and "" = UTC = the key omitted.
-        if (f.invScheduleTz) inventory.schedule_tz = f.invScheduleTz;
-      }
-      const invPaths = splitLines(f.invPathsText);
-      if (invPaths.length) inventory.paths = invPaths;
-      if (f.invPreset.trim()) inventory.preset = f.invPreset.trim();
-      if (f.invInheritScanPaths) inventory.inherit_scan_paths = true;
-      const maxEntries = intOrNull(f.invMaxEntries, INV_MAX_ENTRIES);
-      if (maxEntries !== null) inventory.max_entries = maxEntries;
-      settings.inventory = inventory;
-    }
-    if (f.selections.length) {
-      settings.scan_selections = f.selections.map((r): ScanSelection => {
-        const sel: ScanSelection = { enabled: r.enabled };
-        if (r.preset) sel.preset = r.preset;
-        const paths = splitLines(r.pathsText);
-        if (paths.length) sel.paths = paths;
-        const inc = splitLines(r.includeText);
-        if (inc.length) sel.include_regex = inc;
-        const exc = splitLines(r.excludeText);
-        if (exc.length) sel.exclude_regex = exc;
-        return sel;
-      });
-    }
-    return settings;
-  }
-
   /** Publish the dialog. `mode` picks the publication strategy:
    *   - "now": the new version becomes `current_version` and every member gets
    *     it on its next poll;
@@ -1821,7 +1778,7 @@
    *     fleet through the tier schedule (server 422s if nothing actually
    *     changed — a rollout of an identical document would never finish
    *     meaning anything). */
-  async function saveGroup(mode: "now" | "rollout" = "now") {
+  async function saveGroup(mode: "now" | "rollout" = "now", supersede = false) {
     if (!dialog) return;
     if (!dialog.name.trim()) {
       dialogError = "Name is required.";
@@ -1864,49 +1821,97 @@
       dialogError = `Inventory "max entries per run" must be a whole number from ${INV_MAX_ENTRIES.min.toLocaleString()} to ${INV_MAX_ENTRIES.max.toLocaleString()}, or blank for the agent default.`;
       return;
     }
+    if (rawPending) {
+      dialogError = "The raw policy JSON has edits that are not applied — Apply them to the fields, or Discard them, first.";
+      return;
+    }
+    const body = groupSaveBody(dialog, {
+      collectors,
+      mode,
+      tiers,
+      startsAt: rolloutStartsAt ? new Date(rolloutStartsAt).toISOString() : null,
+      supersede,
+    });
+    // "Save & apply now" on a group with members hands the new version to all
+    // of them on their next poll — the rollout path has its own schedule, and
+    // the supersede path already asked.
+    if (body.kind === "update" && body.publishes && mode === "now" && !supersede && dialog.memberCount > 0) {
+      const n = dialog.memberCount;
+      const ok = await confirm({
+        title: `Publish "${dialog.name.trim()}" now?`,
+        message:
+          `A new version applies immediately to ${n} agent${n === 1 ? "" : "s"} ` +
+          `(${dialog.isSystem ? "the whole fleet" : "every member"}) on their next poll, about a minute. ` +
+          "Use a phased rollout to reach them in tiers instead.",
+        confirmLabel: `Apply to ${n} agent${n === 1 ? "" : "s"}`,
+      });
+      if (!ok || !dialog) return;
+    }
+    dialogBusy = true;
+    dialogError = "";
+    dialogConflict = null;
+    conflictMode = mode;
+    try {
+      if (body.kind === "create") await createConfigGroup(body.body);
+      else await updateConfigGroup(dialog.id!, body.body);
+      dialog = null;
+      invalidateEffective();
+      await refresh();
+    } catch (e) {
+      // 409 version_conflict / rollout_active get an action beside Save; the
+      // rest (422 unknown key / bad regex / bad cron / bad tiers / no document
+      // change for a rollout, 409 duplicate name or Global's fixed fields,
+      // 413) show the server's sentence.
+      dialogConflict = groupConflict(e);
+      if (!dialogConflict) dialogError = errorMessage(e);
+    } finally {
+      dialogBusy = false;
+    }
+  }
+
+  /** The 409 rollout_active way out: cancel the live rollout and publish this
+   *  draft, in one transaction, after saying what that does. */
+  async function supersedeAndPublish(mode: "now" | "rollout") {
+    if (!dialog || dialogConflict?.kind !== "rollout") return;
+    const c = dialogConflict;
+    const ok = await confirm({
+      title: "Cancel the rollout and publish?",
+      message:
+        `The live rollout of version ${c.targetVersion ?? "?"} stops, and the agents it had ` +
+        "already covered fall back with everyone else. This draft is then published " +
+        (mode === "rollout" ? "behind its own tiers." : "to every member at once."),
+      confirmLabel: "Cancel rollout and publish",
+      tone: "danger",
+    });
+    if (!ok || !dialog) return;
+    await saveGroup(mode, true);
+  }
+
+  /** The 409 version_conflict way out: refetch the group and refill the
+   *  editor — discarding local edits only after the operator agrees. */
+  async function reloadDialogGroup() {
+    if (!dialog?.id) return;
+    if (dialogDirty()) {
+      const ok = await confirm({
+        title: "Discard your edits and reload?",
+        message:
+          "The form is refilled with what is stored now, so your unsaved changes here are lost. " +
+          "Note them down first if you want to re-apply them on top.",
+        confirmLabel: "Discard and reload",
+        tone: "danger",
+      });
+      if (!ok || !dialog?.id) return;
+    }
+    const id = dialog.id;
     dialogBusy = true;
     dialogError = "";
     try {
-      const settings = buildSettings(dialog, collectors);
-      const policy = buildPolicyDoc(dialog.policyForm, dialog.policyPassthrough);
-      if (dialog.id === null) {
-        const body: ConfigGroupIn = {
-          name: dialog.name.trim(),
-          description: dialog.description.trim() || null,
-          priority: dialog.priority,
-          settings,
-          policy,
-        };
-        await createConfigGroup(body);
-      } else {
-        const patch: ConfigGroupUpdateIn = {
-          description: dialog.description.trim() || null,
-          settings,
-          policy,
-        };
-        // Global's name and priority are fixed (409 if sent at all), so they
-        // are omitted rather than sent unchanged — an unchanged value is still
-        // "a change to name/priority" as far as the endpoint is concerned.
-        if (!dialog.isSystem) {
-          patch.name = dialog.name.trim();
-          patch.priority = dialog.priority;
-        }
-        if (dialog.note.trim()) patch.note = dialog.note.trim();
-        if (mode === "rollout")
-          patch.rollout = {
-            tiers,
-            starts_at: rolloutStartsAt
-              ? new Date(rolloutStartsAt).toISOString()
-              : null,
-          };
-        await updateConfigGroup(dialog.id, patch);
-      }
-      dialog = null;
+      const g = await getConfigGroup(id);
+      if (dialog?.id !== id) return; // closed or switched while loading
+      openEdit(g);
+      invalidateEffective();
       await refresh();
     } catch (e) {
-      // Surface the backend's detail inline: 422 (unknown key / bad regex / bad
-      // cron / bad preset / bad tiers / a rollout with no document change), 409
-      // (duplicate name, Global's fixed fields, a second live rollout) or 413.
       dialogError = errorMessage(e);
     } finally {
       dialogBusy = false;
@@ -1930,6 +1935,7 @@
     groupErr[g.id] = "";
     try {
       await deleteConfigGroup(g.id);
+      invalidateEffective();
       await refresh();
     } catch (e) {
       groupErr[g.id] = errorMessage(e);
@@ -1937,53 +1943,30 @@
   }
 
   // --- priority reordering (groups table) ------------------------------------
-  // Two numeric PATCHes rather than a drag handle: no DnD dependency, and the
-  // resulting priorities stay legible numbers an operator can also type into the
-  // dialog. Deliberately NOT confirm()-guarded — it is a one-click-reversible
-  // move whose result is visible in the row order immediately, and a prompt per
-  // arrow press would make reordering unusable.
+  // One POST of the complete non-system order (the server renumbers inside one
+  // transaction, so ties and a third group's number can never decide the
+  // result). Arrows rather than a drag handle: no DnD dependency. Deliberately
+  // NOT confirm()-guarded — it is a one-click-reversible move whose result is
+  // visible in the row order immediately, and a prompt per arrow press would
+  // make reordering unusable.
   let reordering = $state(false);
   /** Global is pinned at priority 0 and is never part of the movable run. */
   const reorderable = $derived(groups.filter((g) => !g.is_system));
 
   async function reorderGroup(g: ConfigGroupOut, dir: -1 | 1) {
-    // Global is pinned at priority 0 and always applies first, so it is never
-    // part of the reorderable run.
-    const list = groups.filter((x) => !x.is_system);
-    const i = list.findIndex((x) => x.id === g.id);
-    const j = i + dir;
-    if (i < 0 || j < 0 || j >= list.length) return;
-    const other = list[j];
-
-    let mine = other.priority;
-    let theirs = g.priority;
-    if (g.priority === other.priority) {
-      // Equal priorities are legal (the server tie-breaks by name), so swapping
-      // the numbers would be a no-op. Step one of them past the other instead,
-      // keeping clear of Global's 0.
-      if (dir < 0 && other.priority > 1) {
-        mine = other.priority - 1;
-        theirs = other.priority;
-      } else if (dir < 0) {
-        mine = other.priority;
-        theirs = other.priority + 1; // push the other one later instead
-      } else {
-        mine = other.priority + 1;
-        theirs = other.priority;
-      }
-    }
-
+    const ids = reorderedIds(groups, g.id, dir);
+    if (!ids) return;
     reordering = true;
     reorderErr[g.id] = "";
     try {
-      if (mine !== g.priority) await updateConfigGroup(g.id, { priority: mine });
-      if (theirs !== other.priority)
-        await updateConfigGroup(other.id, { priority: theirs });
-      await reloadGroups();
+      await reorderConfigGroups(ids);
     } catch (e) {
+      // A 422 (the list moved under us: a group was added or deleted) says
+      // why in plain words; the refresh below shows the real order.
       reorderErr[g.id] = `reorder ${g.name}: ${errorMessage(e)}`;
-      await reloadGroups(); // a half-applied swap must not linger on screen
     } finally {
+      invalidateEffective();
+      await refresh();
       reordering = false;
     }
   }
@@ -2015,10 +1998,11 @@
     rolloutErr[r.id] = "";
     try {
       await promoteConfigRollout(r.id);
-      await Promise.all([reloadRollouts(), reloadGroups()]);
+      invalidateEffective();
+      await refresh();
     } catch (e) {
       rolloutErr[r.id] = `promote ${r.group_name}: ${errorMessage(e)}`;
-      await reloadRollouts();
+      await refresh();
     } finally {
       rolloutBusy[r.id] = false;
     }
@@ -2040,10 +2024,11 @@
     rolloutErr[r.id] = "";
     try {
       await cancelConfigRollout(r.id);
-      await Promise.all([reloadRollouts(), reloadGroups()]);
+      invalidateEffective();
+      await refresh();
     } catch (e) {
       rolloutErr[r.id] = `cancel ${r.group_name}: ${errorMessage(e)}`;
-      await reloadRollouts();
+      await refresh();
     } finally {
       rolloutBusy[r.id] = false;
     }
@@ -2078,14 +2063,14 @@
 {/snippet}
 
 {#snippet agentOnlineCell(a: AgentOut)}
-  {@const online = isOnline(a)}
+  {@const online = onlineState(a)}
   <div class="flex flex-wrap items-center gap-1" title={healthTitle(a)}>
     <!-- Offline only matters for an active agent; a pending or revoked one is
          expected to be offline, and its Status badge already says why. -->
-    <Badge tone={online ? toneForStatus("online") : a.status === "active" ? toneForStatus("offline") : "neutral"}>{online ? "online" : "offline"}</Badge>
+    <Badge tone={ONLINE_TONE[online]}>{online === "online" ? "online" : "offline"}</Badge>
     <span
       class="text-xs tabular-nums text-muted"
-      title="Last heartbeat: every authenticated request from the agent (command poll ~60s, update poll, replication) refreshes it.">{a.last_seen_at ? relTime(a.last_seen_at) : "never"}</span>
+      title="Last heartbeat: every authenticated request from the agent (command poll ~60s, update poll, replication) refreshes it.">{lastSeenText(a.last_seen_at, now)}</span>
     {#if a.health?.suspended}
       <span title="Operator-suspended: this agent is not scanning or replicating (self-reported at its last check-in). It still polls for commands — resume it with the actions on the right."><Badge tone="warn">suspended</Badge></span>
     {/if}
@@ -2154,7 +2139,14 @@
       data-details-for={a.id}
       title="Show what this agent can actually do (advertised capabilities + host tools) and which of its effective policy settings it will ignore."
       onclick={() => toggleDetail(a)}>{expanded === a.id ? "hide" : "details"}</Button>
-    {#if a.status !== "revoked"}
+    {#if actionGate(a.status) === "pending"}
+      <!-- No bound certificate yet: a command would sit queued (the server
+           refuses with agent_pending), so none is offered. Revoke still is. -->
+      <span
+        class="self-center text-2xs text-muted"
+        title="This agent has enrolled but has not checked in with its certificate yet. Commands become available once it does.">waiting for first check-in</span>
+      <Button size="sm" variant="danger" onclick={() => dropAgent(a.id, a.name)}>revoke</Button>
+    {:else if actionGate(a.status) === "actions"}
       {#if a.update_available && !a.update_pending && !a.capabilities?.container}
         <Button
           size="sm"
@@ -2175,7 +2167,7 @@
         size="sm"
         variant="ghost"
         disabled={maintaining[a.id]}
-        title="Queue a local maintenance pass: compact the agent's index (VACUUM), prune already-replicated outbox rows, sweep stale temp files. Runs at its next check-in; the result appears in the command history."
+        title="Queue a local maintenance pass: compact the agent's index (VACUUM), prune already-replicated outbox rows, sweep stale temp files. Runs at its next check-in; follow it in the command history under this row's details."
         onclick={() => maintainAgent(a)}>maintain</Button>
       <Button
         size="sm"
@@ -2187,7 +2179,7 @@
         size="sm"
         variant="ghost"
         disabled={inventorying[a.id]}
-        title="Queue one host inventory run now — the same command the group schedule fires: this agent's effective group collectors (stat / owner / perms / permissions …) over the group's paths or preset. Permission snapshots, the drift report and the item-detail Permissions section all come from this. Runs at the agent's next check-in (~1 min); the result appears in the command history."
+        title="Queue one host inventory run now — the same command the group schedule fires: this agent's effective group collectors (stat / owner / perms / permissions …) over the group's paths or preset. Permission snapshots, the drift report and the item-detail Permissions section all come from this. Runs at the agent's next check-in (~1 min); follow it in the command history under this row's details."
         onclick={() => inventoryNow(a)}>{inventorying[a.id] ? "queuing…" : "inventory"}</Button>
       <Button
         size="sm"
@@ -2355,7 +2347,7 @@
   <span class="inline-flex items-center gap-1 whitespace-nowrap tabular-nums text-muted">
     {g.priority}
     {#if !g.is_system}
-      <!-- Two-PATCH swap rather than a drag handle: no DnD dependency, and the
+      <!-- One reorder request with the whole order (see reorderGroup); the
            priorities stay numbers an operator can also type into the dialog. -->
       <Button
         size="sm"
@@ -2538,6 +2530,33 @@
     {/snippet}
     {#snippet modulePathCell(m: AgentAboutModule)}
       <a class="break-all font-mono text-accent-text underline" href={m.url} target="_blank" rel="noreferrer noopener">{m.path}</a>
+    {/snippet}
+    {#snippet cmdKindCell(r: CommandRow)}
+      <span class="font-medium">{r.kind}</span>
+    {/snippet}
+    {#snippet cmdStateCell(r: CommandRow)}
+      <Badge tone={r.tone}>{r.state}</Badge>
+    {/snippet}
+    {#snippet cmdCreatedCell(r: CommandRow)}
+      <span class="text-muted">{r.created}</span>
+    {/snippet}
+    {#snippet cmdFinishedCell(r: CommandRow)}
+      <span class="text-muted">{r.finished}</span>
+    {/snippet}
+    {#snippet cmdReasonCell(r: CommandRow)}
+      <span class="break-words {r.tone === 'danger' ? 'text-danger' : 'text-muted'}">{r.reason}</span>
+    {/snippet}
+    {#snippet cmdActionsCell(r: CommandRow)}
+      {#if r.cancellable}
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={!!cmdCancelling[r.id]}
+          onclick={() => cancelCommand(a, r)}>{cmdCancelling[r.id] ? "Cancelling…" : "Cancel"}</Button>
+      {/if}
+      {#if cmdCancelErr[r.id]}
+        <Alert tone="danger" class="mt-1 text-left" onDismiss={() => (cmdCancelErr[r.id] = "")}>{cmdCancelErr[r.id]}</Alert>
+      {/if}
     {/snippet}
     {#snippet moduleVersionCell(m: AgentAboutModule)}
       <span class="font-mono text-muted">{orUnknown(m.version, "version unknown")}</span>
@@ -2843,6 +2862,42 @@
         </p>
       </div>
 
+      <!-- Command history (I21): what the row actions queued and what became of
+           them. Newest first, re-read on every poll while the row is open. -->
+      <div class="border-t border-border pt-2">
+        <span class="font-medium text-muted">Command history</span>
+        <span class="text-muted">
+          — commands queued for this agent, newest first. A queued command runs at
+          the agent's next check-in and can be cancelled until then.
+        </span>
+        <DataTable
+          class="mt-1"
+          caption="Command history of {a.name}"
+          captionHidden
+          columns={[
+            { key: "kind", label: "Command", cell: cmdKindCell },
+            { key: "state", label: "State", cell: cmdStateCell },
+            { key: "created", label: "Queued", cell: cmdCreatedCell },
+            { key: "finished", label: "Finished", cell: cmdFinishedCell },
+            { key: "reason", label: "Failure reason", cell: cmdReasonCell },
+            { key: "actions", label: "Actions", align: "right", cell: cmdActionsCell },
+          ]}
+          rows={(cmdHistory[a.id] ?? []).map(commandRow)}
+          rowKey={(r) => r.id}
+          loading={!!cmdLoading[a.id]}
+          error={cmdError[a.id] || null}
+          onRetry={() => refreshCommands(a.id)}
+          emptyMessage="No commands have been queued for this agent." />
+        {#if cmdMore[a.id]}
+          <Button
+            size="sm"
+            variant="ghost"
+            class="mt-1"
+            disabled={!!cmdOlderBusy[a.id]}
+            onclick={() => olderCommands(a.id)}>{cmdOlderBusy[a.id] ? "Loading…" : "Show older commands"}</Button>
+        {/if}
+      </div>
+
       <!-- About / versions: what this agent IS, as opposed to what it can do.
            A third opt-in disclosure for the same reason as the one above — it
            is long, and it answers a deliberate investigation ("which exiftool
@@ -3054,11 +3109,19 @@
       consumes directly. Tokens are shown once and never stored in the clear.
     </p>
     <p class="mt-2 text-xs text-muted"
-      title="One script for the whole Windows agent lifecycle, pre-configured with this central's URL: on a machine without the agent it provisions (mints its own token via the API, installs the service, sets scan roots); on a machine with the agent it updates the binary and applies config changes (-ScanRoot, -MtlsUrl). Requires an elevated PowerShell; pass -ApiKey <admin key> when authentication is enabled.">
+      title="One script for the whole Windows agent lifecycle, pre-configured with this central's URL: on a machine without the agent it provisions (mints its own enrollment token via the API, installs the service, sets scan roots); on a machine with the agent it updates the binary and applies config changes (-ScanRoot, -MtlsUrl). Requires an elevated PowerShell. Updates and reconfiguration need no key. Provisioning on an authenticated central needs -ApiKey, and minting a token is admin-only: create a dedicated key that expires in a day for the install, revoke it afterwards, and never pass your own long-lived key on a command line (it lands in the shell history).">
       <b>Windows one-script lifecycle:</b>
       <code class="font-mono break-all select-all">irm {location.origin}/api/v1/agent-dist/manage-windows-agent.ps1 -OutFile manage-windows-agent.ps1</code>
       — then <code class="font-mono">.\manage-windows-agent.ps1 -ScanRoot D:\media</code> (elevated); the same script updates and reconfigures on later runs.
     </p>
+    {#if plainHttp}
+      <Alert tone="warn" live={false} class="mt-2 text-xs">
+        This console is served over plain <code class="font-mono">http</code>, so the
+        script above would travel unencrypted and unauthenticated into an elevated
+        shell, and a provisioning key would cross the network in the clear. Fetch it
+        from this central's <code class="font-mono">https</code> address instead.
+      </Alert>
+    {/if}
 
     <!-- Simple token mint -->
     <div class="mt-3 flex flex-wrap items-end gap-3">
@@ -3371,6 +3434,21 @@
              that raised them, which stay in view while the body scrolls. -->
         <Alert tone="danger" class="w-full" onDismiss={() => (dialogError = "")}>{dialogError}</Alert>
       {/if}
+      {#if dialogConflict?.kind === "version"}
+        <Alert tone="warn" class="w-full" onDismiss={() => (dialogConflict = null)}>
+          <span class="inline-flex flex-wrap items-center gap-2">
+            Changed by someone else{dialogConflict.latest !== null ? ` (now v${dialogConflict.latest})` : ""} — reload to see it; nothing was saved.
+            <Button size="sm" disabled={dialogBusy} onclick={reloadDialogGroup}>Reload</Button>
+          </span>
+        </Alert>
+      {:else if dialogConflict?.kind === "rollout"}
+        <Alert tone="warn" class="w-full" onDismiss={() => (dialogConflict = null)}>
+          <span class="inline-flex flex-wrap items-center gap-2">
+            A rollout of version {dialogConflict.targetVersion ?? "?"} is {dialogConflict.status} for this group, so nothing was published.
+            <Button size="sm" variant="danger" disabled={dialogBusy} onclick={() => supersedeAndPublish(conflictMode)}>Cancel rollout and publish</Button>
+          </span>
+        </Alert>
+      {/if}
       {#if !historyView}{@render groupDialogFooter(dialog, close)}{/if}
     {/if}
   {/snippet}
@@ -3382,7 +3460,7 @@
       <span
         class="text-xs text-muted"
         title="The version uncovered members receive today. Every publish writes a NEW version — nothing is ever rewritten in place.">
-        v{d.currentVersion} · {d.memberCount} member{d.memberCount === 1 ? "" : "s"}
+        v{d.currentVersion}{d.latestVersion > d.currentVersion ? ` (v${d.latestVersion} published)` : ""} · {d.memberCount} member{d.memberCount === 1 ? "" : "s"}
       </span>
       {#if !historyView}
         <Button
@@ -3392,6 +3470,17 @@
           onclick={openHistory}>history</Button>
       {/if}
     </div>
+  {/if}
+
+  {#if dialogRollout}
+    <Alert tone="warn" live={false} class="mb-3 text-xs">
+      <b>A rollout of version {dialogRollout.target_version} is live</b>
+      ({describeRollout(dialogRollout)}). A new version cannot be published
+      beside it: Save is refused, then offers to cancel the rollout and publish
+      (the agents it already covered fall back with everyone else). Name,
+      description and priority edits are not blocked. To let it finish, manage
+      it in the rollouts card.
+    </Alert>
   {/if}
 
   {#if historyView}
@@ -3566,6 +3655,19 @@
               <Badge tone="ok">scheduled by central</Badge>
             </span>
           </div>
+          <Checkbox
+            class="mt-2"
+            size="sm"
+            label="Write the inventory block in this group"
+            description={invForced
+              ? "written: a field below is set"
+              : d.invWrite
+                ? "written even with everything off — switches inventory OFF for members a lower-priority group turns it on for"
+                : "not written: this group says nothing about inventory, so a lower-priority group decides"}
+            title="An inventory block overrides the inventory block of every lower-priority group for shared members, even one with inventory off. That is how a group switches inventory off. Set any field below and the block is written anyway; tick this to write it with everything at its default."
+            disabled={invForced}
+            checked={d.invWrite || invForced}
+            onchange={(e) => (d.invWrite = e.currentTarget.checked)} />
           <!-- Collectors. The master switch above gates whether ANY of this runs,
                so the block dims (the page-family idiom — cf. AlertsPage's
                hash-only checkbox) and says so. It is deliberately NOT hard-
@@ -4038,6 +4140,15 @@
                             value={d.policyForm[f.key].value}
                             oninput={(e) => setPolicyValue(f.key, e.currentTarget.value)} />
                         </div>
+                        {#if f.key === "update_not_before" && !fieldErr && !policyWarns[f.key] && !hasZoneSuffix(d.policyForm[f.key].value)}
+                          {@const zoned = withZoneSuffix(d.policyForm[f.key].value, browserOffsetAt(d.policyForm[f.key].value))}
+                          <p class="mt-1 flex flex-wrap items-center gap-2 text-2xs text-muted">
+                            No zone: central reads this in ITS local time zone, not yours.
+                            <Button size="sm" variant="ghost"
+                              title="Append this browser's UTC offset on that date, so the hold ends at the moment you meant wherever central runs."
+                              onclick={() => setPolicyValue(f.key, zoned)}>use {zoned.slice(d.policyForm[f.key].value.trim().length)} (this browser)</Button>
+                          </p>
+                        {/if}
                       {:else if f.kind === "presets"}
                         <!-- Toggle chips (aria-pressed): a bespoke segment-style
                              control, kept raw with token classes. -->
@@ -4091,6 +4202,11 @@
                   {/if}
                   {#if fieldErr}
                     <p id={errId} class="mt-1 text-2xs text-danger">{fieldErr}</p>
+                  {:else if policyWarns[f.key]}
+                    <p class="mt-1 text-2xs text-warn"
+                      title="The stored value fails this console's check, but the server accepted it once, so saving other changes is not blocked. Edit it to clear the warning.">
+                      Stored value: {policyWarns[f.key]}
+                    </p>
                   {/if}
                   {#if !d.policyForm[f.key]?.set}
                     <p class="mt-1 text-2xs text-muted">
@@ -4148,14 +4264,20 @@
             </Alert>
           {/if}
 
-          <Button size="sm" class="mt-3" aria-expanded={rawOpen} onclick={openRaw}>{rawOpen ? "Hide" : "Show"} raw policy JSON</Button>
+          <Button size="sm" class="mt-3" aria-expanded={rawOpen} onclick={openRaw}>{rawOpen ? "Hide" : "Show"} raw policy JSON{rawPending ? " (unapplied edits)" : ""}</Button>
           {#if rawOpen}
             <p class="mt-2 text-muted">
-              The exact <code class="font-mono">policy</code> section that will be
-              sent. Apply loads it back into the fields above; nothing is stored
-              until you publish. The <code class="font-mono">settings</code>
-              section is authored by the fields above only — it is typed and
-              rejects unknown keys.
+              {#if rawPending}
+                Your raw edit — <b>not applied yet</b>. Apply loads it into the
+                fields (and from then on this pane follows them again); Discard
+                drops it. Save waits until you do one or the other.
+              {:else}
+                The <code class="font-mono">policy</code> section as the fields
+                above build it now — it follows every edit. Type here to change
+                it, then Apply. The <code class="font-mono">settings</code>
+                section is authored by the fields only — it is typed and rejects
+                unknown keys.
+              {/if}
             </p>
             <Field label="Raw policy JSON" error={rawError || undefined} class="mt-1">
               <Textarea
@@ -4163,9 +4285,13 @@
                 class="font-mono"
                 rows={10}
                 title="This group's whole policy section, including keys this console does not render (those round-trip untouched). Editing here is how you set a key the form has no field for."
-                bind:value={rawText} />
+                value={rawText}
+                oninput={(e) => (rawEdit = e.currentTarget.value === rawLive ? null : e.currentTarget.value)} />
             </Field>
-            <Button size="sm" class="mt-1" onclick={applyRaw}>Apply JSON to the fields</Button>
+            <div class="mt-1 flex flex-wrap gap-2">
+              <Button size="sm" disabled={!rawPending} onclick={applyRaw}>Apply JSON to the fields</Button>
+              <Button size="sm" variant="ghost" disabled={rawEdit === null} onclick={discardRaw}>Discard raw edits</Button>
+            </div>
           {/if}
         </div>
       {/if}
@@ -4280,7 +4406,7 @@
     <Button
       variant="primary"
       disabled={dialogBusy}
-      title="Publish a new version immediately — every member receives it on its next poll (~1 min)."
+      title="Publish a new version immediately — every member receives it on its next poll (~1 min). Asks first, naming how many agents that is. A name/description/priority-only edit publishes nothing."
       onclick={() => saveGroup("now")}>
       {dialogBusy ? "Saving…" : d.id === null ? "Create" : "Save & apply now"}
     </Button>

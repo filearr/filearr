@@ -2254,8 +2254,14 @@ async def _advance_config_rollouts(tick: datetime) -> list[str]:
         several delays have lapsed: each tier exists so somebody can look at the
         fleet between them, and collapsing them would silently skip that).
       * the LAST tier (always 100%) → ``completed``, ``finished_at`` stamped and
-        the group's ``current_version`` finally moved to ``target_version``, at
-        which point coverage stops depending on the rollout at all.
+        the group's ``current_version`` finally moved to ``target_version`` (in
+        the same transaction, and only ever forwards), at which point coverage
+        stops depending on the rollout at all.
+
+    Each rollout is advanced under ``FOR UPDATE`` locks (group row, then the
+    rollout — the API's order) with its status re-checked, so a publish that
+    supersedes it, or a cancel, committed mid-tick is never overwritten
+    (ledger 43).
 
     A cancelled rollout is simply not selected here; its covered agents fall back
     to ``current_version`` on their next poll (documented on the cancel endpoint).
@@ -2272,80 +2278,104 @@ async def _advance_config_rollouts(tick: datetime) -> list[str]:
     if await maintmode.is_active_standalone():
         return []
 
-    async def _finish(session, rollout) -> None:
-        """Publish the target version to everyone (the last tier is always 100%)
-        and record it. Runs AFTER the rollout row is committed `completed`, so a
-        crash between the two re-runs only this idempotent half."""
-        group = await session.get(AgentConfigGroup, rollout.group_id)
-        if group is not None:
-            group.current_version = rollout.target_version
-            await session.commit()
-        await audit.emit(
-            audit.AGENT_CONFIG_ROLLOUT_COMPLETED,
-            details={
-                "rollout_id": str(rollout.id),
-                "group_id": str(rollout.group_id),
-                "target_version": rollout.target_version,
-            },
-        )
+    def _step(rollout) -> bool:
+        """Apply this tick's transition to a LOCKED, live rollout; True when it
+        changed."""
+        tiers = rollout.tiers or []
+        if not tiers:
+            return False
+        if rollout.status == "scheduled":
+            if rollout.starts_at is not None and rollout.starts_at > tick:
+                return False
+            # Tier 0's own delay counts from the start instant, so a rollout
+            # authored as "wait 30 minutes, then 10%" goes running-at-tier-0
+            # only once that delay has passed. started_at records WHEN the
+            # window opened, which is what the delay is measured from.
+            rollout.status = "running"
+            rollout.started_at = tick
+            first_delay = int(tiers[0].get("delay_minutes", 0) or 0)
+            if first_delay > 0:
+                # Hold at tier -1 (covering nobody) until the delay elapses;
+                # tier_started_at anchors that wait.
+                rollout.tier_started_at = tick
+            else:
+                rollout.current_tier = 0
+                rollout.tier_started_at = tick
+                if len(tiers) == 1:
+                    rollout.status = "completed"
+                    rollout.finished_at = tick
+            return True
+        nxt = rollout.current_tier + 1
+        if nxt >= len(tiers):
+            return False  # already at the last tier
+        anchor = rollout.tier_started_at or rollout.started_at or tick
+        delay = int(tiers[nxt].get("delay_minutes", 0) or 0)
+        if tick < anchor + timedelta(minutes=delay):
+            return False
+        rollout.current_tier = nxt
+        rollout.tier_started_at = tick
+        if nxt == len(tiers) - 1:
+            rollout.status = "completed"
+            rollout.finished_at = tick
+        return True
 
     advanced: list[str] = []
     async with SessionLocal() as session:
-        rollouts = list(
-            (
+        # Unlocked scan for candidates only; every decision below is re-made
+        # under lock (ledger 43: a superseding publish / cancel / promote may
+        # commit between this scan and the advance).
+        candidates = (
+            await session.execute(
+                select(AgentConfigRollout.id, AgentConfigRollout.group_id)
+                .where(AgentConfigRollout.status.in_(("scheduled", "running")))
+                .order_by(AgentConfigRollout.created_at)
+            )
+        ).all()
+        await session.rollback()
+        for rollout_id, group_id in candidates:
+            # Same lock order as the PATCH/rollback/cancel/promote paths: the
+            # group row first, then the rollout.
+            group = (
+                await session.execute(
+                    select(AgentConfigGroup)
+                    .where(AgentConfigGroup.id == group_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            ).scalar_one_or_none()
+            rollout = (
                 await session.execute(
                     select(AgentConfigRollout)
-                    .where(AgentConfigRollout.status.in_(("scheduled", "running")))
-                    .order_by(AgentConfigRollout.created_at)
+                    .where(AgentConfigRollout.id == rollout_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
                 )
-            ).scalars()
-        )
-        for rollout in rollouts:
-            tiers = rollout.tiers or []
-            if not tiers:
+            ).scalar_one_or_none()
+            if (
+                group is None
+                or rollout is None
+                or rollout.status not in ("scheduled", "running")
+                or not _step(rollout)
+            ):
+                await session.rollback()
                 continue
-            if rollout.status == "scheduled":
-                if rollout.starts_at is not None and rollout.starts_at > tick:
-                    continue
-                # Tier 0's own delay counts from the start instant, so a rollout
-                # authored as "wait 30 minutes, then 10%" goes running-at-tier-0
-                # only once that delay has passed. started_at records WHEN the
-                # window opened, which is what the delay is measured from.
-                rollout.status = "running"
-                rollout.started_at = tick
-                first_delay = int(tiers[0].get("delay_minutes", 0) or 0)
-                if first_delay > 0:
-                    # Hold at tier -1 (covering nobody) until the delay elapses;
-                    # tier_started_at anchors that wait.
-                    rollout.tier_started_at = tick
-                else:
-                    rollout.current_tier = 0
-                    rollout.tier_started_at = tick
-                    if len(tiers) == 1:
-                        rollout.status = "completed"
-                        rollout.finished_at = tick
-                await session.commit()
-                if rollout.status == "completed":
-                    await _finish(session, rollout)
-                advanced.append(str(rollout.id))
-                continue
-
-            nxt = rollout.current_tier + 1
-            if nxt >= len(tiers):
-                continue  # already at the last tier; completion happens below
-            anchor = rollout.tier_started_at or rollout.started_at or tick
-            delay = int(tiers[nxt].get("delay_minutes", 0) or 0)
-            if tick < anchor + timedelta(minutes=delay):
-                continue
-            rollout.current_tier = nxt
-            rollout.tier_started_at = tick
-            if nxt == len(tiers) - 1:
-                rollout.status = "completed"
-                rollout.finished_at = tick
-            await session.commit()
             if rollout.status == "completed":
-                await _finish(session, rollout)
+                # Publish the target to everyone (the last tier is 100%) in the
+                # SAME transaction as the completion, and only ever forwards: a
+                # newer immediate publish must never be rolled back by this.
+                if (group.current_version or 0) < rollout.target_version:
+                    group.current_version = rollout.target_version
+            await session.commit()
             advanced.append(str(rollout.id))
+            if rollout.status == "completed":
+                await audit.emit(
+                    audit.AGENT_CONFIG_ROLLOUT_COMPLETED,
+                    details={
+                        "rollout_id": str(rollout.id),
+                        "group_id": str(rollout.group_id),
+                        "target_version": rollout.target_version,
+                    },
+                )
     return advanced
 
 

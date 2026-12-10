@@ -116,3 +116,22 @@ export function buildDisplayPath(prefix: string | null | undefined, relPath = ""
   const rel = relSegments(relPath).join("/");
   return rel ? `${base}/${rel}` : base;
 }
+
+/**
+ * `path` relative to `root`, segment-safe, or null when `path` is not inside
+ * `root`. `/media2/x` is NOT under `/media`; the root itself is "" ; trailing
+ * and doubled separators are ignored; `\\` is read as `/` (Windows-style
+ * roots), and a drive-letter root (`C:\Media`) compares case-insensitively.
+ * `..` segments anywhere make the answer null (never guess about traversal).
+ */
+export function relPathUnder(root: string, path: string): string | null {
+  const split = (v: string) => (v ?? "").replace(/\\/g, "/").split("/").filter((s) => s && s !== ".");
+  const r = split(root);
+  const p = split(path);
+  if (r.includes("..") || p.includes("..")) return null;
+  const fold = /^[A-Za-z]:$/.test(r[0] ?? "");
+  const same = (a: string, b: string) => (fold ? a.toLowerCase() === b.toLowerCase() : a === b);
+  if (p.length < r.length) return null;
+  for (let i = 0; i < r.length; i++) if (!same(r[i], p[i])) return null;
+  return p.slice(r.length).join("/");
+}

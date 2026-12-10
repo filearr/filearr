@@ -14,7 +14,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { textShapeError } from "../src/lib/agentPolicyDoc.ts";
+import { hasZoneSuffix, policyWarnings, textShapeError, withZoneSuffix } from "../src/lib/agentPolicyDoc.ts";
 import {
   EDITABLE_POLICY_KEYS,
   POLICY_FIELDS,
@@ -425,15 +425,87 @@ test("cronShapeError catches the obvious typos, accepts 5 fields", () => {
   assert.match(cronShapeError("0 3 * *") ?? "", /got 4/);
   assert.match(cronShapeError("0 3 * * * *") ?? "", /got 6/);
   assert.match(cronShapeError("   ") ?? "", /required/);
-  assert.match(cronShapeError("0 3 * * @weekly") ?? "", /unexpected characters/);
+  assert.match(cronShapeError("0 3 * * @weekly") ?? "", /Not a valid cron/);
 });
 
-// Scope-string tests lived here until P13 (2026-08-11) replaced whole-document
-// policy scopes with per-key layering across configuration groups. The merge
-// order, tie-break and provenance rules that took their place are pinned in
-// configGroups.node.test.ts.
+test("I27: scan_cron is checked by the schedule parser, so `?` and impossible values fail", () => {
+  assert.match(cronShapeError("0 3 ? * *") ?? "", /Not a valid cron/);
+  assert.match(cronShapeError("0 3 * * ?") ?? "", /Not a valid cron/);
+  assert.match(cronShapeError("61 3 * * *") ?? "", /Not a valid cron/);
+  assert.match(cronShapeError("0 3 31 2 *") ?? "", /Not a valid cron/);
+  assert.equal(cronShapeError("0 3 L * *"), null);
+  const form = blankPolicyForm();
+  form.scan_cron = { set: true, value: "0 3 ? * *" };
+  assert.match(validatePolicyForm(form).scan_cron, /Not a valid cron/);
+});
 
-// --- update_window / update_not_before (2026-08-18) -------------------------
+test("I27: update_not_before accepts what the server's fromisoformat reads, nothing looser", () => {
+  for (const ok of [
+    "2026-08-23T02:00",
+    "2026-08-23T02:00:30",
+    "2026-08-23T02:00Z",
+    "2026-08-23T02:00:00z",
+    "2026-08-23T02:00:00.000Z",
+    "2026-08-23T02:00:00.123456+02:00",
+    "2026-08-23T02:00+02:00",
+    "2026-08-23T02:00:00-05:30",
+    "2026-08-23T02:00+0200",
+    "2026-08-23T02:00+02",
+    "2026-08-23T02:00+02:00:30",
+    "2026-08-23 02:00",
+    "2026-08-23T02",
+    "2026-08-23",
+    "2028-02-29T00:00",
+  ])
+    assert.equal(textShapeError("update_not_before", ok), null, ok);
+  for (const bad of [
+    "Jan 5 2026",
+    "2026/08/23T02:00",
+    "2026-13-01T00:00",
+    "2026-02-30T00:00",
+    "2027-02-29T00:00",
+    "2026-08-23T24:00",
+    "2026-08-23T02:60",
+    "2026-08-23T02:00+2",
+    "2026-08-23T02:00 UTC",
+    "2026-08-23T02:00:00.",
+    "8/23/2026",
+  ])
+    assert.match(textShapeError("update_not_before", bad) ?? "", /ISO-8601|out of range/, bad);
+});
+
+test("I27: a stored value the console would refuse warns but never blocks a save", () => {
+  const stored = { update_not_before: "next tuesday" };
+  const form = formFromDoc(stored);
+  assert.equal(form.update_not_before.set, true);
+  assert.equal(validatePolicyForm(form, { stored }).update_not_before, undefined);
+  assert.match(policyWarnings(form, stored).update_not_before ?? "", /ISO-8601/);
+  // Edited away from the stored value: an error again.
+  form.update_not_before = { set: true, value: "next wednesday" };
+  assert.match(validatePolicyForm(form, { stored }).update_not_before ?? "", /ISO-8601/);
+  assert.equal(policyWarnings(form, stored).update_not_before, undefined);
+  // A valid value warns about nothing.
+  const ok = formFromDoc({ update_not_before: "2026-08-23T02:00Z" });
+  assert.deepEqual(policyWarnings(ok, { update_not_before: "2026-08-23T02:00Z" }), {});
+});
+
+test("I27: the zone suffix helper appends an offset once", () => {
+  assert.equal(hasZoneSuffix("2026-08-23T02:00"), false);
+  assert.equal(hasZoneSuffix("2026-08-23"), false);
+  assert.equal(hasZoneSuffix("2026-08-23T02:00Z"), true);
+  assert.equal(hasZoneSuffix("2026-08-23T02:00:00.000Z"), true);
+  assert.equal(hasZoneSuffix("2026-08-23T02:00-05:00"), true);
+  assert.equal(hasZoneSuffix("2026-08-23T02:00+0200"), true);
+  assert.equal(hasZoneSuffix("2026-08-23T02:00+02"), true);
+  assert.equal(withZoneSuffix("2026-08-23T02:00", 120), "2026-08-23T02:00+02:00");
+  assert.equal(withZoneSuffix(" 2026-08-23T02:00 ", -330), "2026-08-23T02:00-05:30");
+  assert.equal(withZoneSuffix("2026-08-23T02:00", 0), "2026-08-23T02:00Z");
+  assert.equal(withZoneSuffix("2026-08-23T02:00+01:00", 120), "2026-08-23T02:00+01:00");
+  // Date only: midnight is spelled out so the result is still a valid value.
+  assert.equal(withZoneSuffix("2026-08-23", 60), "2026-08-23T00:00+01:00");
+  assert.equal(textShapeError("update_not_before", withZoneSuffix("2026-08-23", 60)), null);
+});
+
 test("text policy keys: shape checks and round-trip", () => {
   assert.equal(textShapeError("update_window", "sat,sun 02:00-05:00"), null);
   assert.equal(textShapeError("update_window", "* 01:00-04:00 America/Chicago"), null);

@@ -166,8 +166,10 @@ async def create_session(
 
     ``expires_absolute = now + FILEARR_SESSION_TTL_HOURS`` (30d default, fixed at
     creation); ``last_seen_at`` starts the 7d inactivity window. Only the sha256
-    of the token is persisted; the returned raw value is set as the HttpOnly +
-    SameSite=Strict (+ Secure over https) cookie by the caller."""
+    of the token is persisted; the returned raw value is set as the HttpOnly
+    cookie by the caller (``security.set_session_cookie``): SameSite from
+    ``FILEARR_SESSION_COOKIE_SAMESITE`` (default ``lax`` so an OIDC callback's
+    cross-site return carries it), Secure over https."""
     from filearr import app_settings
 
     tok = mint_session_token()

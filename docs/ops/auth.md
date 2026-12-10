@@ -200,6 +200,24 @@ withholding it on cross-site POST/PATCH/DELETE and sub-resource requests — eve
 state-changing Filearr endpoint is a non-GET JSON API, so CSRF protection is
 preserved. Operators who never use SSO may set it back to `strict`.
 
+## Origin check (P8)
+
+SameSite is not the only CSRF guard. Every POST/PUT/PATCH/DELETE that is
+authenticated by the session cookie must carry an `Origin` header (or, failing
+that, a `Referer`) naming this instance: the request's own host, the
+`X-Forwarded-Proto`/`X-Forwarded-Host` the TLS front sets, or
+`FILEARR_PUBLIC_BASE_URL`. Anything else is refused with
+`403 {"detail": {"code": "origin_mismatch", ...}}`, and so is a cookie mutation
+that sends neither header. Login and bootstrap are refused only when a foreign
+Origin is present, so a scripted login without browser headers still works.
+Bearer-key requests are exempt.
+
+If the console is embedded in, or proxied under, another site, list that
+site's origin(s) in `FILEARR_ALLOWED_ORIGINS` (comma-separated
+`scheme://host[:port]`, e.g. `https://portal.example.com`). Keep this list
+short when `FILEARR_SESSION_COOKIE_SAMESITE=none`: every listed origin can make
+state-changing requests with a signed-in user's cookie.
+
 ## Configuration (env only)
 
 | Variable | Default | Meaning |

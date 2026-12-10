@@ -664,7 +664,7 @@ _LOG_LEVELNO = {"info": 20, "warning": 30, "error": 40, "critical": 50}
 
 @router.get(
     "/system/logs",
-    dependencies=[Depends(require_scope("read"))],
+    dependencies=[Depends(require_scope("admin"))],
 )
 async def logs_view(
     min_level: Literal["info", "warning", "error", "critical"] = "info",
@@ -678,9 +678,10 @@ async def logs_view(
 
     Newest first, keyset-paginated by row id (``before_id`` = the last id of
     the previous page). ``q`` substring-matches message and logger name.
-    Same read scope as the page's other monitoring views (failed jobs already
-    expose error text and paths). ``enabled`` reflects the sink config so the
-    UI can explain an empty panel; a pre-migration DB degrades to empty."""
+    ADMIN scope (P8 I15, ruling 2): the stream carries tracebacks, unfiltered
+    file paths and login-failure source IPs — none of it RBAC-scoped.
+    ``enabled`` reflects the sink config so the UI can explain an empty panel;
+    a pre-migration DB degrades to empty."""
     limit = max(1, min(limit, 1000))
     stmt = select(AppLog).where(AppLog.levelno >= _LOG_LEVELNO[min_level])
     if source is not None:
@@ -942,8 +943,9 @@ async def features_view(session: AsyncSession = Depends(get_session)) -> dict:
     "/system/about",
     dependencies=[Depends(require_scope("read"))],
 )
-async def about_view(session: AsyncSession = Depends(get_session)) -> dict:
-    """The complete running build stack (read scope).
+async def about_view(request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    """The complete running build stack (read scope; host/agent-grade fields are
+    admin-only — see :func:`filearr.about.non_admin_view`).
 
     Sections: ``application`` (version, deploy build stamp, licence, Python and
     platform), ``services`` (Meilisearch/PostgreSQL probed live, Procrastinate
@@ -970,7 +972,11 @@ async def about_view(session: AsyncSession = Depends(get_session)) -> dict:
     disclosure is the dependency patch levels, and (b) the page's whole purpose
     is to be reachable by whoever is looking at a broken instance, which is
     routinely someone without an admin key. Deployments that disagree can gate
-    ``read`` itself — which is the control that actually decides who sees this."""
+    ``read`` itself — which is the control that actually decides who sees this.
+
+    P8 I15 (ruling 2): a NON-admin caller gets the version/licence/source view
+    only — host identity (platform, tool and model paths, probe error text),
+    the key fingerprints and the agent fleet are stripped."""
     from starlette.concurrency import run_in_threadpool
 
     from filearr import about
@@ -988,8 +994,11 @@ async def about_view(session: AsyncSession = Depends(get_session)) -> dict:
     # filearr.keyguard). Evaluated live rather than served from the startup
     # cache so an operator who fixes the key and reloads sees it clear without
     # restarting the container.
-    from filearr import keyguard
+    from filearr import keyguard, security
 
+    if "admin" not in await security.caller_scopes(request, session):
+        # Skip the fingerprint check (and its stamping write) entirely.
+        return about.non_admin_view(payload)
     payload["application"]["key_fingerprints"] = await keyguard.check_all(session)
     return payload
 

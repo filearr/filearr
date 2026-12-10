@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { ApiError, NetworkError, errorMessage, errorStatus, friendlyError, parseRetryAfter } from "../src/lib/apiErrors.ts";
+import { ApiError, NetworkError, errorCode, errorMessage, errorStatus, friendlyError, parseRetryAfter } from "../src/lib/apiErrors.ts";
 
 const json = (o: unknown) => JSON.stringify(o);
 const statusOf409 = "That conflicts with the current state. Reload and try again.";
@@ -225,4 +225,36 @@ test("429 with a known Retry-After says when to try again", () => {
   assert.equal(errorMessage(new ApiError(429, "")), "Too many requests. Try again shortly.");
   // Only 429 gets the suffix (a 503 Retry-After is the server's business).
   assert.equal(errorMessage(new ApiError(503, "", 10)), "The server returned an error (503).");
+});
+
+test("structured detail {code, message} renders its message, except on 401", () => {
+  const d = (code: string, message: string) => json({ detail: { code, message } });
+  assert.equal(errorMessage(new ApiError(409, d("last_admin", "You can't remove the last admin."))), "You can't remove the last admin.");
+  assert.equal(errorMessage(new ApiError(403, d("origin_mismatch", "Cross-site request refused."))), "Cross-site request refused.");
+  assert.equal(errorMessage(new ApiError(422, d("x", "Bad value."))), "Bad value.");
+  assert.equal(errorMessage(new ApiError(401, d("x", "nope"))), "Your session has expired. Sign in again.");
+  // no usable message: status sentence as before
+  assert.equal(errorMessage(new ApiError(409, json({ detail: { code: "x", message: "  " } }))), statusOf409);
+});
+
+test("errorCode returns detail.code for ApiError with a dict detail, else null", () => {
+  assert.equal(errorCode(new ApiError(409, json({ detail: { code: "role_in_use", message: "m" } }))), "role_in_use");
+  assert.equal(errorCode(new ApiError(409, json({ detail: "plain" }))), null);
+  assert.equal(errorCode(new ApiError(409, json({ detail: { message: "m" } }))), null);
+  assert.equal(errorCode(new ApiError(409, "")), null);
+  assert.equal(errorCode(new Error("x")), null);
+  assert.equal(errorCode(null), null);
+});
+
+test("a secret_rebind_required 422 reads as its message (I-3)", () => {
+  const body = JSON.stringify({
+    detail: {
+      code: "secret_rebind_required",
+      message: "A stored secret is never sent to a new server: re-enter it (or clear it) when changing ldap_server",
+      fields: ["ldap_bind_password", "ldap_server"],
+    },
+  });
+  const e = new ApiError(422, body);
+  assert.equal(errorCode(e), "secret_rebind_required");
+  assert.match(errorMessage(e), /^A stored secret is never sent to a new server/);
 });

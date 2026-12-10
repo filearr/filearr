@@ -85,7 +85,8 @@ async def _verify_credentials(
             raise HTTPException(
                 status.HTTP_401_UNAUTHORIZED, "API key's service account is disabled"
             )
-    if scope not in api_key.scopes and "admin" not in api_key.scopes:
+    # P8 I9: admin ⇒ write ⇒ read, so a pre-P8 write-only key can read too.
+    if scope not in expand_scopes(api_key.scopes):
         raise HTTPException(status.HTTP_403_FORBIDDEN, f"Scope '{scope}' required")
     api_key.last_used_at = now
     if request is not None:

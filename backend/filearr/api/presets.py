@@ -33,36 +33,47 @@ router = APIRouter()
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,63}$")
 
 
-def _preset_out(name: str, bundle: PresetBundle) -> PresetOut:
+def _preset_out(name: str, bundle: PresetBundle, version: int | None = None) -> PresetOut:
+    builtin = is_builtin_preset(name)
     return PresetOut(
         name=name,
         label=bundle.label,
         patterns=list(bundle.exclude),
         default_enabled=bundle.default_enabled,
         caveat=bundle.caveat,
-        builtin=is_builtin_preset(name),
+        builtin=builtin,
+        version=None if builtin else version,
     )
+
+
+async def _custom_versions(session: AsyncSession) -> dict[str, int]:
+    """Custom bundles' edit counters, one query (the registry view carries none)."""
+    rows = await session.execute(
+        select(PresetBundleRow.name, PresetBundleRow.version).where(
+            PresetBundleRow.is_builtin.is_(False)
+        )
+    )
+    return {n: (v or 1) for n, v in rows.all()}
 
 
 @router.get("", response_model=PresetsResponse, dependencies=[Depends(require_scope("read"))])
 async def list_presets(session: AsyncSession = Depends(get_session)) -> PresetsResponse:
     """All preset bundles (builtin + custom)."""
     await preset_registry.ensure_loaded(session)
+    versions = await _custom_versions(session)
     return PresetsResponse(
-        presets=[_preset_out(name, b) for name, b in PRESET_BUNDLES.items()],
+        presets=[_preset_out(name, b, versions.get(name)) for name, b in PRESET_BUNDLES.items()],
     )
 
 
-@router.get(
-    "/{name}", response_model=PresetOut, dependencies=[Depends(require_scope("read"))]
-)
+@router.get("/{name}", response_model=PresetOut, dependencies=[Depends(require_scope("read"))])
 async def get_preset_detail(name: str, session: AsyncSession = Depends(get_session)) -> PresetOut:
     """A single preset bundle by name; 404 if unknown."""
     await preset_registry.ensure_loaded(session)
     bundle = PRESET_BUNDLES.get(name)
     if bundle is None:
         raise HTTPException(404, "preset not found")
-    return _preset_out(name, bundle)
+    return _preset_out(name, bundle, (await _custom_versions(session)).get(name))
 
 
 class PresetIn(BaseModel):
@@ -76,11 +87,21 @@ class PresetPatchIn(BaseModel):
     label: str | None = Field(default=None, min_length=1, max_length=120)
     patterns: list[str] | None = Field(default=None, max_length=500)
     caveat: str | None = Field(default=None, max_length=500)
+    #: P8 M12: the ``version`` the editor loaded; a mismatch is a 409
+    #: ``version_conflict`` (absent = no precondition, last write wins).
+    if_version: int | None = Field(default=None, ge=1)
 
 
 class ForkIn(BaseModel):
+    """P8 I24: the fork carries the editor's edits so it is ONE atomic create —
+    an invalid pattern is a 422 that leaves nothing behind. Absent ``label`` /
+    ``patterns`` / ``caveat`` copy the source; an explicit ``caveat: null``
+    clears it."""
+
     name: str = Field(min_length=2, max_length=64)
     label: str | None = Field(default=None, max_length=120)
+    patterns: list[str] | None = Field(default=None, max_length=500)
+    caveat: str | None = Field(default=None, max_length=500)
 
 
 def _clean_patterns(patterns: list[str]) -> list[str]:
@@ -132,8 +153,13 @@ async def create_preset(
     patterns = _clean_patterns(body.patterns)
     session.add(
         PresetBundleRow(
-            name=name, label=body.label.strip(), exclude=patterns,
-            default_enabled=False, caveat=(body.caveat or None), is_builtin=False, version=1,
+            name=name,
+            label=body.label.strip(),
+            exclude=patterns,
+            default_enabled=False,
+            caveat=(body.caveat or None),
+            is_builtin=False,
+            version=1,
         )
     )
     await session.commit()
@@ -141,11 +167,13 @@ async def create_preset(
     await audit.emit(
         audit.PRESET_CREATED, request=request, details={"name": name, "patterns": len(patterns)}
     )
-    return _preset_out(name, PRESET_BUNDLES[name])
+    return _preset_out(name, PRESET_BUNDLES[name], 1)
 
 
 @router.post(
-    "/{name}/fork", response_model=PresetOut, status_code=201,
+    "/{name}/fork",
+    response_model=PresetOut,
+    status_code=201,
     dependencies=[Depends(require_scope("admin"))],
 )
 async def fork_preset(
@@ -160,11 +188,17 @@ async def fork_preset(
     new = _valid_name(body.name)
     if new in PRESET_BUNDLES:
         raise HTTPException(409, f"a preset named {new!r} already exists")
+    patterns = _clean_patterns(body.patterns) if body.patterns is not None else list(src.exclude)
+    caveat = (body.caveat or None) if "caveat" in body.model_fields_set else src.caveat
     session.add(
         PresetBundleRow(
-            name=new, label=(body.label or f"{src.label} (copy)").strip(),
-            exclude=list(src.exclude), default_enabled=False, caveat=src.caveat,
-            is_builtin=False, version=1,
+            name=new,
+            label=(body.label or f"{src.label} (copy)").strip(),
+            exclude=patterns,
+            default_enabled=False,
+            caveat=caveat,
+            is_builtin=False,
+            version=1,
         )
     )
     await session.commit()
@@ -172,7 +206,7 @@ async def fork_preset(
     await audit.emit(
         audit.PRESET_CREATED, request=request, details={"name": new, "forked_from": name}
     )
-    return _preset_out(new, PRESET_BUNDLES[new])
+    return _preset_out(new, PRESET_BUNDLES[new], 1)
 
 
 @router.patch("/{name}", response_model=PresetOut, dependencies=[Depends(require_scope("admin"))])
@@ -182,21 +216,35 @@ async def patch_preset(
     """Edit a CUSTOM bundle (409 for a builtin: fork it instead)."""
     if is_builtin_preset(name):
         raise HTTPException(409, "builtin presets are read-only -- fork it under a new name")
-    row = await session.get(PresetBundleRow, name)
+    row = await session.get(PresetBundleRow, name, with_for_update=True)
     if row is None or row.is_builtin:
         raise HTTPException(404, "preset not found")
+    current = row.version or 1
+    if body.if_version is not None and body.if_version != current:
+        raise HTTPException(
+            409,
+            {
+                "code": "version_conflict",
+                "message": (
+                    f"This preset changed since you opened it (now version {current}, "
+                    f"you edited version {body.if_version}). Reload it and re-apply "
+                    "your changes."
+                ),
+                "current_version": current,
+            },
+        )
     if body.label is not None:
         row.label = body.label.strip()
     if body.patterns is not None:
         row.exclude = _clean_patterns(body.patterns)
     if "caveat" in body.model_fields_set:
         row.caveat = body.caveat or None
-    row.version = (row.version or 1) + 1
+    row.version = current + 1
     row.updated_at = datetime.now(UTC)
     await session.commit()
     await _refresh(session)
     await audit.emit(audit.PRESET_UPDATED, request=request, details={"name": name})
-    return _preset_out(name, PRESET_BUNDLES[name])
+    return _preset_out(name, PRESET_BUNDLES[name], row.version)
 
 
 @router.delete("/{name}", status_code=204, dependencies=[Depends(require_scope("admin"))])
@@ -212,10 +260,14 @@ async def delete_preset(
     if row is None or row.is_builtin:
         raise HTTPException(404, "preset not found")
     users = (
-        await session.execute(
-            select(Library.name).where(Library.enabled_presets.any(name)).limit(5)
+        (
+            await session.execute(
+                select(Library.name).where(Library.enabled_presets.any(name)).limit(5)
+            )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     if users:
         raise HTTPException(
             409,

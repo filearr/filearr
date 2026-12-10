@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from filearr import audit
 from filearr.db import get_session
 from filearr.models import SecurityEvent
 from filearr.security import require_scope
@@ -64,6 +65,22 @@ def _out(row: SecurityEvent) -> SecurityEventOut:
         ts=row.ts,
         details=row.details,
     )
+
+
+class AuditEventTypes(BaseModel):
+    event_types: list[str]
+
+
+@router.get(
+    "/audit/event-types",
+    response_model=AuditEventTypes,
+    dependencies=[Depends(require_scope("admin"))],
+)
+async def list_event_types() -> AuditEventTypes:
+    """Every event type the audit log can record (sorted) — the filter
+    vocabulary, served so the console never hard-codes a stale subset (P8 I13).
+    Same admin scope as the feed itself."""
+    return AuditEventTypes(event_types=list(audit.EVENT_TYPES))
 
 
 @router.get(
