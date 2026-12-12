@@ -35,11 +35,12 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import case, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from filearr import agent_about, agentsync, audit, toolversions
 from filearr.agentsync import EnrollmentError
+from filearr.api._sort import order_by
 from filearr.config import get_settings
 from filearr.db import get_session
 from filearr.models import Agent, EnrollmentToken, Item, Library, ScanRun
@@ -989,6 +990,25 @@ async def update_agent(
     return _agent_out(agent)
 
 
+# P9 ruling 7: the GET /agents sort whitelist. ``status`` sorts by the very
+# string the API exposes (SQL mirror of :func:`agentsync.agent_status`:
+# revoked > active > pending); ``version`` is the agent's self-reported version
+# TEXT, so it orders lexically ("1.10.0" < "1.9.0") — not semver.
+AGENT_SORT_KEYS = {
+    "name": Agent.name,
+    "hostname": Agent.hostname,
+    "platform": Agent.platform,
+    "status": case(
+        (Agent.revoked_at.is_not(None), "revoked"),
+        (Agent.cert_fingerprint.is_not(None), "active"),
+        else_="pending",
+    ),
+    "version": Agent.agent_version,
+    "created_at": Agent.created_at,
+    "last_seen": Agent.last_seen_at,
+}
+
+
 @router.get(
     "/agents",
     response_model=AgentPage,
@@ -997,21 +1017,26 @@ async def update_agent(
 async def list_agents(
     limit: int = 50,
     offset: int = 0,
+    sort: str | None = None,
+    order: str | None = None,
     session: AsyncSession = Depends(get_session),
 ) -> AgentPage:
-    """Registered agents, newest first, PAGINATED — a fleet can reach hundreds
-    or thousands of agents, so the console never loads the whole table.
-    ``limit`` is capped server-side; the fleet-status tallies stay on the
-    dedicated one-query ``/agents/summary``."""
+    """Registered agents, PAGINATED — a fleet can reach hundreds or thousands
+    of agents, so the console never loads the whole table. ``limit`` is capped
+    server-side; the fleet-status tallies stay on the dedicated one-query
+    ``/agents/summary``.
+
+    P9 ruling 7: ``sort`` ∈ :data:`AGENT_SORT_KEYS`, ``order`` ∈ {asc, desc}
+    (``api/_sort.py``: NULLS LAST, ``id`` tiebreak, 422 ``bad_sort`` off the
+    whitelist). No ``sort`` keeps the historical order, newest first."""
+    clauses = order_by(
+        sort, order, columns=AGENT_SORT_KEYS, tiebreak=Agent.id, default="created_at"
+    )
     limit = max(1, min(limit, 200))
     offset = max(0, offset)
     total = (await session.execute(select(func.count()).select_from(Agent))).scalar_one()
     rows = (
-        (
-            await session.execute(
-                select(Agent).order_by(Agent.created_at.desc()).limit(limit).offset(offset)
-            )
-        )
+        (await session.execute(select(Agent).order_by(*clauses).limit(limit).offset(offset)))
         .scalars()
         .all()
     )
