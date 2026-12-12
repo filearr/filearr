@@ -105,7 +105,9 @@
   </p>
 
   <div class="mt-3 flex flex-wrap items-end gap-2">
-    <Field label="Event type">
+    <!-- Fixed width (CLS): the Select would otherwise widen when the event
+         vocabulary lands and re-wrap the filter row over the table. -->
+    <Field label="Event type" class="w-56">
       {#if vocabFailed}
         <Input bind:value={fType} placeholder="e.g. login_failure (blank = all)" />
       {:else}
