@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: superpowers:subagent-driven-development. Steps use checkbox (`- [ ]`) syntax.
 
-**Date:** 2026-12-12 · **Rulings:** proposed, awaiting owner acceptance · **Spec:** `memory/projects/frontend-review-2.md` §"P9 — Page structure and mobile" + the **P9 checklist** in its P8 status line + items deferred to P9 in the P5/P6 status lines + "Carry-overs still open".
+**Date:** 2026-12-12 · **Rulings:** owner-accepted 2026-12-12 (all thirteen as proposed) · **Spec:** `memory/projects/frontend-review-2.md` §"P9 — Page structure and mobile" + the **P9 checklist** in its P8 status line + items deferred to P9 in the P5/P6 status lines + "Carry-overs still open".
 **Branch:** `claude/frontend-p9-page-structure` off `main`.
 **Goal:** The four big pages become navigable sub-routes with one owner of their state. The app works at 360 px with no horizontal page scroll and no hidden overflow. Every colour comes from a token and axe reports 0 colour-contrast nodes in both themes. No route shifts layout by more than CLS 0.1. The Search items deferred from P6 are closed.
 
@@ -56,7 +56,7 @@ Two read-only audits. Line numbers below are from that audit; re-check them befo
     - Toast focus-move.
   - Done: skip link, Tabs value fallback, accent-text/border-strong contrast, System option on the Account page.
 
-## Rulings (orchestrator — proposed)
+## Rulings (orchestrator; owner-accepted 2026-12-12)
 1. **Sub-routes.**
    - Hash form: `#/<page>/<sub>`. `routes.ts` gains `SUBROUTES: Partial<Record<Page, readonly Sub[]>>`, and `routeFromHash` returns `{page, sub, browseLib, browsePath}`.
    - A bare page, or an unknown or forbidden sub, resolves to the first sub the principal may open. App applies that with `history.replaceState`, so Back is never trapped.
