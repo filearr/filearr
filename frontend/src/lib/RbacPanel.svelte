@@ -238,7 +238,7 @@
 {/snippet}
 
 <section class="mt-8">
-  <h2 class="text-lg font-semibold">Access control (RBAC)</h2>
+  <h3 class="text-lg font-semibold">Access control (RBAC)</h3>
   <p class="text-sm text-slate-500">
     Groups + path-scoped grants. Grants only ever narrow a principal within its
     global-role ceiling and are enforced on search and every data endpoint

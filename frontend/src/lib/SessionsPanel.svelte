@@ -214,7 +214,6 @@
 
 <section class="mt-8">
   {#if isAdmin}
-    <h2 class="text-lg font-semibold">Sessions</h2>
     <p class="text-xs text-slate-500">
       Global timeouts and forced sign-out. Your own sessions are on the Account page.
     </p>

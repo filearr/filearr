@@ -99,7 +99,7 @@
 {/snippet}
 
 <section class="mt-8">
-  <h2 class="text-lg font-semibold">Security audit</h2>
+  <h3 class="text-lg font-semibold">Security audit</h3>
   <p class="text-xs text-slate-500">
     Login/logout, account lifecycle, permission changes and lockouts.
   </p>

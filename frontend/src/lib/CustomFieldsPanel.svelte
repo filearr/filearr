@@ -20,12 +20,15 @@
     type Library,
     errorMessage,
   } from "./api";
-  import { invalidateCustomFields } from "./configCache";
+  import { cachedLibraries, invalidateCustomFields } from "./configCache";
   import { HELP } from "./help";
   import Help from "./Help.svelte";
   import { Alert, Button, Checkbox, DataTable, Field, Input, Modal, Select, Textarea, confirm } from "./ui";
 
-  let { libraries = [] }: { libraries?: Library[] } = $props();
+  // P9 ruling 6: the panel lives on Admin → Custom fields and loads the
+  // library list itself (shared per page load through configCache;
+  // LibrariesPage invalidates it after a library add / edit / delete).
+  let libraries = $state<Library[]>([]);
 
   let fields = $state<CustomField[]>([]);
   let loadError = $state("");
@@ -71,7 +74,7 @@
   async function refresh() {
     loading = true;
     try {
-      fields = await listCustomFields();
+      [fields, libraries] = await Promise.all([listCustomFields(), cachedLibraries()]);
       loadError = "";
     } catch (e) {
       loadError = errorMessage(e);
@@ -244,7 +247,6 @@
 {/snippet}
 
 <section class="mt-8">
-  <h2 class="text-lg font-semibold">Custom fields</h2>
   <p class="mt-1 max-w-2xl text-xs text-slate-500">
     Admin-defined metadata fields. Values are stored per item under
     <code>user_metadata</code> and type-checked on edit. Deleting a definition keeps

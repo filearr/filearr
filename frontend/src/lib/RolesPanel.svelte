@@ -180,7 +180,6 @@
 
 <section class="mt-8">
   <div class="flex flex-wrap items-center gap-2">
-    <h2 class="text-lg font-semibold">Roles</h2>
     <Button class="ml-auto" aria-expanded={showCompare} onclick={() => (showCompare = !showCompare)}>
       {showCompare ? "Hide comparison" : "Compare roles"}
     </Button>

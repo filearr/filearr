@@ -288,7 +288,6 @@
 {/snippet}
 
 <section class="mt-8">
-  <h2 class="text-lg font-semibold">Users</h2>
   <p class="text-xs text-slate-500">
     Local and federated accounts. Roles are defined in the Roles panel; changing a
     user's role signs them out everywhere. Federated accounts sign in through

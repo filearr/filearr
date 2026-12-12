@@ -15,7 +15,7 @@
   import { DELETE_SUCCESS_NOTE, deleteBlockedReason, deleteImpactDetails } from "./libraryDelete";
   import {
     cancelScan, clearFailedJobs, forceClearScan, stopScan, failedJobs, libraryErrors,
-    libraryHashStatus, listLibraries, listPresets, listScans, listShareMap,
+    libraryHashStatus, listLibraries, listScans, listShareMap,
     deleteImpact, deleteLibrary, errorStatus, rehashLibrary,
     retryExtracts, retryAllExtracts, scanEventsUrl, mintScanEventsToken, scanLibrary, targetedScan, getTaxonomy,
     stats as fetchStats,
@@ -25,22 +25,20 @@
     errorMessage,
   } from "./api";
   import LibraryEditModal from "./LibraryEditModal.svelte";
-  import CustomFieldsPanel from "./CustomFieldsPanel.svelte";
   import LibraryDiagnoseModal from "./LibraryDiagnoseModal.svelte";
-  import PresetsPanel from "./PresetsPanel.svelte";
   import { gotoBrowse } from "./routes";
   import { focusPanel, focusRowButton } from "./rowPanel";
-  import { canSeePanel } from "./access";
+  import { cachedPresets, invalidateLibraries } from "./configCache";
   import type { AuthPrincipal } from "./api";
   import { Alert, Badge, Button, Checkbox, DataTable, Field, Input, Modal, StateBlock, confirm, toneForStatus, type Tone } from "./ui";
 
   // Libraries tab (split out of the Admin page 2026-08-19): everything about
-  // the catalog's libraries — the list/scan controls, agent libraries, custom
-  // fields, scan presets, recent scans and failed jobs. Users / roles / keys /
-  // sessions / audit live on the Admin tab. `me` is the session principal
-  // (null when auth is disabled); it gates the admin-only Presets panel.
+  // the catalog's libraries — the list/scan controls, agent libraries, recent
+  // scans and failed jobs. Users / roles / keys / sessions / audit, custom
+  // fields and exclusion presets live on the Admin tab (P9 ruling 6).
+  // App passes every page the principal; nothing on this page is gated by it
+  // any more, but the props stay so App's mount is unchanged.
   let { me = null, authDisabled = false }: { me?: AuthPrincipal | null; authDisabled?: boolean } = $props();
-  const see = (panel: Parameters<typeof canSeePanel>[0]) => canSeePanel(panel, me, authDisabled);
 
   let libraries = $state<Library[]>([]);
   // First-load flag: the libraries query joins scan/stat data and can take a
@@ -634,6 +632,7 @@
   // After a successful add, close the dialog and reconcile.
   function afterAdd() {
     adding = false;
+    invalidateLibraries();
     void refresh();
     void refreshAggregates();
   }
@@ -728,6 +727,7 @@
   // After a successful edit, close the modal and reconcile everything.
   function afterEdit() {
     editing = null;
+    invalidateLibraries();
     void refresh();
   }
 
@@ -780,6 +780,7 @@
     }
     try {
       await deleteLibrary(lib.id, lib.name);
+      invalidateLibraries();
       toast(`Deleted ${lib.name}. ${DELETE_SUCCESS_NOTE}`, { tone: "ok" });
       await refresh();
       void refreshAggregates();
@@ -800,7 +801,7 @@
     listShareMap()
       .then((m) => (shareMap = m))
       .catch(() => (shareMap = []));
-    listPresets()
+    cachedPresets()
       .then((m) => (presetsMeta = m))
       .catch((e) => (loadError = errorMessage(e)));
     // W8: taxonomy for the type-gating selectors. Non-fatal — an empty tree just
@@ -1389,9 +1390,6 @@
   <div class="mt-6">
     <Button variant="primary" onclick={() => (adding = true)}>Add library…</Button>
   </div>
-
-  {#if see("customFields")}<CustomFieldsPanel {libraries} />{/if}
-  {#if see("presets")}<PresetsPanel />{/if}
 
   <!-- Recent scans: on demand (open / Refresh), never polled (B15). -->
   <div class="mt-8 flex flex-wrap items-center gap-3">

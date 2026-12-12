@@ -231,7 +231,7 @@
 
 <section class="mt-8">
   <div class="flex items-center gap-3">
-    <h2 class="text-lg font-semibold">API keys</h2>
+    <h3 class="text-lg font-semibold">API keys</h3>
     <Button
       variant={showMint ? "secondary" : "primary"}
       onclick={() => { showMint = !showMint; mintError = ""; expiresError = ""; }}

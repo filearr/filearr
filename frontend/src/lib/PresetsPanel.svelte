@@ -12,6 +12,7 @@
     errorCode,
     type Preset,
   } from "./api";
+  import { invalidatePresets } from "./configCache";
   import { checkPatterns } from "./presetLimits";
   import { Alert, Badge, Button, DataTable, Field, Input, Textarea, confirm } from "./ui";
 
@@ -91,6 +92,8 @@
           ...(fVersion != null ? { if_version: fVersion } : {}),
         });
       }
+      // LibrariesPage reads the catalogue through configCache (presetsMeta).
+      invalidatePresets();
       editor = null;
       await load();
     } catch (e) {
@@ -114,6 +117,7 @@
     deleteError = "";
     try {
       await deletePreset(p.name);
+      invalidatePresets();
       await load();
     } catch (e) {
       deleteError = friendlyError(e, "delete the preset");
@@ -146,7 +150,7 @@
 
 <section class="mt-8">
   <div class="flex items-center gap-3">
-    <h2 class="text-lg font-semibold">Exclusion presets</h2>
+    <h3 class="text-lg font-semibold">Exclusion presets</h3>
     <Button variant="primary" onclick={openCreate}>New preset</Button>
   </div>
   <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">
@@ -162,7 +166,7 @@
       <div class="text-sm font-medium">
         {editor.mode === "create" ? "New preset" : editor.mode === "fork" ? `Fork of ${editor.from}` : `Edit ${editor.name}`}
       </div>
-      <div class="grid grid-cols-2 gap-3">
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Field label="Name (a-z, 0-9, - _)">
           <Input class="font-mono" bind:value={fName} disabled={editor.mode === "edit"} placeholder="no-raw-photos" />
         </Field>
