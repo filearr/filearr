@@ -3,7 +3,7 @@
   import { COPY_FAILED, copyText } from "./clipboard";
   import { toast } from "./ui/toast.svelte";
   import * as safeStorage from "./safeStorage";
-  import { itemPathLibrary, resolveItemPath, safeHref, shareInFormat } from "./pathlinks";
+  import { itemPathLibrary, resolveItemPath, safeHref, shareInFormat, showsItemShare } from "./pathlinks";
   import { effectiveFormat } from "./osFormat";
   import { shareFormat, detectedPlatform } from "./osFormat.svelte";
   import { semanticEnabled } from "./semanticProbe";
@@ -89,6 +89,9 @@
   const pathFormat = $derived(effectiveFormat(shareFormat.pref, detectedPlatform));
   const itemShareRaw = $derived(str("share_url"));
   const itemShareUrl = $derived(itemShareRaw ? shareInFormat(itemShareRaw, pathFormat) : null);
+  // Shown once: a library-sourced share_url is what the breadcrumb's file row
+  // already opens and copies, so only a hint / mapping location gets its row.
+  const itemShareShown = $derived(showsItemShare(item));
   // D9: only an allowed scheme / absolute path becomes a link; else plain text.
   const itemShareHref = $derived(safeHref(itemShareUrl));
   // A25: the one copy path (pathlinks.resolveItemPath), the same string a
@@ -464,7 +467,8 @@
     copyLibsAsked = true;
     listLibraries()
       .then((list) => (copyLibs = new Map(list.map((l) => [l.id, l]))))
-      .catch(() => {});
+      // A failure lets the next item's copies ask again (once per item).
+      .catch(() => (copyLibsAsked = false));
   });
   function copyPathOf(c: ItemCopy): string {
     const lib = copyLibs?.get(c.library_id) ?? (item && c.library_id === libId ? itemPathLibrary(item) : null);
@@ -558,13 +562,15 @@
           {relPath}
           isFile={true}
           fileCopyPath={itemCopyPath}
+          itemShare={itemShareShown}
           onNavigate={navigate}
         />
         <!-- P10-T11/T12 unified network location: the item's own resolved
              share_url (agent hint > admin mapping > library share), in the
-             viewer's OS path format. Rendered ONLY when present, below the
+             viewer's OS path format. Rendered only for a hint / mapping
+             location (a library one is the breadcrumb's file row), below the
              breadcrumb's file actions (A24: it no longer hides them). -->
-        {#if itemShareUrl}
+        {#if itemShareShown && itemShareUrl}
           <div class="mt-2 flex flex-wrap items-center gap-2 text-xs">
             {#if itemShareHref}
               <a

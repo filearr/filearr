@@ -25,6 +25,7 @@
     nativePath = null,
     containerPath = null,
     fileCopyPath = null,
+    itemShare = false,
     onNavigate,
   }: {
     libraryName: string;
@@ -41,6 +42,10 @@
     // file row's Copy path matches a Search row and the Copies list. Without it
     // (browse view) the fallback order below applies.
     fileCopyPath?: string | null;
+    // The caller shows the item's own network location (agent hint / admin
+    // mapping) with a working Open link, so the "set a library share" note
+    // does not apply.
+    itemShare?: boolean;
     onNavigate: (folderRelPath: string) => void;
   } = $props();
 
@@ -174,7 +179,7 @@
         onclick={() => copy("file", fileCopyText())}>
         {copied === "file" ? "Copied!" : "Copy path"}
       </button>
-      {#if !sharePrefix}
+      {#if !sharePrefix && !itemShare}
         <span class="text-muted">Set a share location on the library to enable Open links.</span>
       {/if}
     </div>

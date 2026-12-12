@@ -158,3 +158,18 @@ test("deriveUncFromUrl mirrors the backend's _derive_unc_from_url", () => {
   assert.equal(deriveUncFromUrl("smb:///m"), null);
   assert.equal(deriveUncFromUrl(null), null);
 });
+
+// Fix round: the item-level share row is shown only for a location the
+// breadcrumb cannot show (agent hint / admin mapping), never twice.
+import { showsItemShare } from "../src/lib/pathlinks.ts";
+
+test("showsItemShare: agent hint and mapping only", () => {
+  assert.equal(showsItemShare({ share_url: "smb://h/x", share_source: "agent_hint" }), true);
+  assert.equal(showsItemShare({ share_url: "\\\\h\\x", share_source: "mapping" }), true);
+  assert.equal(showsItemShare({ share_url: "smb://nas/media/a", share_source: "library" }), false);
+  assert.equal(showsItemShare({ share_url: "", share_source: "agent_hint" }), false);
+  assert.equal(showsItemShare({ share_url: null, share_source: null }), false);
+  assert.equal(showsItemShare(null), false);
+  // an unknown / missing source with a URL is still shown (never hide a location)
+  assert.equal(showsItemShare({ share_url: "smb://h/x" }), true);
+});

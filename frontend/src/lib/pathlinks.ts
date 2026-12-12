@@ -223,3 +223,11 @@ export function resolveItemPath(
   if (nativePrefix) return joinNative(nativePrefix, rel);
   return s(subject.path) ?? rel;
 }
+
+/** Whether the detail pane shows the item's own share_url row: only for a
+ *  location the breadcrumb's library-share row cannot show (agent hint, admin
+ *  mapping, or an unlabelled one). A library-sourced share_url is the same
+ *  location as the breadcrumb's Open file / Copy path, so it is not repeated. */
+export function showsItemShare(item: PathSubject | null | undefined): boolean {
+  return !!s(item?.share_url) && item?.share_source !== "library";
+}
