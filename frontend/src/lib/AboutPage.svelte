@@ -13,7 +13,7 @@
   // The render helpers and the Markdown dump are in ./about (DOM-free, unit
   // tested) — this component is layout only.
   import { systemAbout, friendlyError } from "./api";
-  import { Alert, Button, StateBlock } from "./ui";
+  import { Alert, Button, ScrollRegion, StateBlock } from "./ui";
   import { copyText } from "./clipboard";
   import { safeHref } from "./pathlinks";
   import {
@@ -214,7 +214,7 @@
         Probed live, one at a time. A service that cannot be reached says so here
         rather than blanking the row — that is itself the answer.
       </p>
-      <div class="overflow-x-auto">
+      <ScrollRegion label="Services table">
         <table class="w-full min-w-[32rem] text-left text-xs">
           <caption class="sr-only">Services</caption>
           <thead class="text-muted">
@@ -233,7 +233,7 @@
             {/each}
           </tbody>
         </table>
-      </div>
+      </ScrollRegion>
     </section>
 
     <!-- Backend dependencies ---------------------------------------------- -->
@@ -245,7 +245,7 @@
         The direct dependencies, with the version each is actually running in
         this process — not the version the project pins.
       </p>
-      <div class="overflow-x-auto">
+      <ScrollRegion label="Backend dependencies (Python) table">
         <table class="w-full min-w-[32rem] text-left text-xs">
           <caption class="sr-only">Backend dependencies (Python)</caption>
           <thead class="text-muted">
@@ -266,7 +266,7 @@
             {/each}
           </tbody>
         </table>
-      </div>
+      </ScrollRegion>
     </section>
 
     <!-- Frontend bundle ---------------------------------------------------- -->
@@ -282,7 +282,7 @@
           <span class="font-mono">{frontend.node}</span> at
           <span class="font-mono">{formatWhen(frontend.built_at)}</span>.
         </p>
-        <div class="overflow-x-auto">
+        <ScrollRegion label="Frontend bundle packages table">
           <table class="w-full min-w-[32rem] text-left text-xs">
             <caption class="sr-only">Frontend bundle packages</caption>
             <thead class="text-muted">
@@ -301,7 +301,7 @@
               {/each}
             </tbody>
           </table>
-        </div>
+        </ScrollRegion>
       {:else}
         <p class="text-xs text-muted">
           Build-time frontend information is unavailable in this build.
@@ -322,7 +322,7 @@
         minimum Filearr recommends — still working, but hover it for what that
         costs.
       </p>
-      <div class="overflow-x-auto">
+      <ScrollRegion label="Extraction tools on this server table">
         <table class="w-full min-w-[36rem] text-left text-xs">
           <caption class="sr-only">Extraction tools on this server</caption>
           <thead class="text-muted">
@@ -342,7 +342,7 @@
             {/each}
           </tbody>
         </table>
-      </div>
+      </ScrollRegion>
     </section>
 
     <!-- Agent fleet -------------------------------------------------------- -->
@@ -360,7 +360,7 @@
         {:else if about.agents.versions.length === 0}
           <p class="text-xs text-muted">No agents enrolled.</p>
         {:else}
-          <div class="overflow-x-auto">
+          <ScrollRegion label="Agent versions table">
             <table class="w-full min-w-[20rem] text-left text-xs">
               <caption class="sr-only">Agent versions</caption>
               <thead class="text-muted">
@@ -377,7 +377,7 @@
                 {/each}
               </tbody>
             </table>
-          </div>
+          </ScrollRegion>
         {/if}
       </section>
     {/if}
@@ -391,7 +391,7 @@
       <p class="mb-3 text-xs text-muted">
         {embeddingSummary(e).text}. {e.license_note}
       </p>
-      <div class="overflow-x-auto">
+      <ScrollRegion label="Embedding model details table">
         <table class="w-full min-w-[32rem] text-left text-xs">
           <caption class="sr-only">Embedding model details</caption>
           <tbody>
@@ -442,7 +442,7 @@
             </tr>
           </tbody>
         </table>
-      </div>
+      </ScrollRegion>
     </section>
   {/if}
 </div>

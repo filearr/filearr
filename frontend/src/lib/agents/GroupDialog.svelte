@@ -242,7 +242,7 @@
       beside it: Save is refused, then offers to cancel the rollout and publish
       (the agents it already covered fall back with everyone else). Name,
       description and priority edits are not blocked. To let it finish, manage
-      it in the rollouts card.
+      it on the Rollouts tab.
     </Alert>
   {/if}
 
