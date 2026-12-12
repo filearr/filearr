@@ -1,25 +1,8 @@
 <script lang="ts">
   import { fmtDateTime } from "./format";
   import { onDestroy, onMount } from "svelte";
-  import { usePolling, type Poller } from "./polling";
-  import { refreshGate } from "./refreshGate";
   import type { Sub } from "./routes";
-  import {
-    COMMAND_HISTORY_LIMIT,
-    actionErrorText,
-    actionGate,
-    commandRow,
-    createEpochs,
-    createRefreshKinds,
-    invalidated,
-    lastSeenText,
-    mergeCommandHead,
-    onlineState,
-    purgeCascadeOffer,
-    refreshParts,
-    type CommandRow,
-  } from "./agentsFleet";
-  import { COPY_FAILED, copyText } from "./clipboard";
+  import { actionGate, commandRow, lastSeenText, onlineState, type CommandRow } from "./agentsFleet";
   import {
     Alert,
     Badge,
@@ -33,139 +16,46 @@
     Select,
     StateBlock,
     Textarea,
-    confirm,
-    toast,
     toneForStatus,
     type Tone,
   } from "./ui";
-  import { intOrNull } from "./numInput";
-  import {
-    INV_MAX_ENTRIES,
-    blankGroupForm,
-    emitsInventory,
-    groupConflict,
-    groupSaveBody,
-    groupToForm,
-    inventoryNonDefault,
-    reorderedIds,
-    type GroupConflict,
-    type GroupForm,
-    type SelRow,
-  } from "./configGroupPayload";
-  import { focusPanel, focusRowButton } from "./rowPanel";
+  import type { GroupForm, SelRow } from "./configGroupPayload";
   import ScheduleField from "./ScheduleField.svelte";
   import {
     CAPABILITY_TOOLS,
     POLICY_FIELDS,
     POLICY_SECTIONS,
     RESERVED_POLICY_KEYS,
-    buildPolicyDoc,
-    formFromDoc,
     hasZoneSuffix,
     ignoredPolicySettings,
-    policyWarnings,
-    passthroughFromDoc,
-    unknownPolicyKeys,
-    unparsedPolicyKeys,
-    validatePolicyForm,
     withZoneSuffix,
     type AgentCapabilities,
-    type AgentPolicyDoc,
     type PolicyFieldSpec,
-    type PolicyFormState,
   } from "./agentPolicyDoc";
+  import { MAX_ROLLOUT_TIERS, describeRollout, provenanceFor, tierEtaMinutes } from "./configGroups";
+  import { toolChip } from "./hostTools";
   import {
-    MAX_ROLLOUT_TIERS,
-    describeRollout,
-    mergeDocuments,
-    provenanceFor,
-    tierEtaMinutes,
-    validateTiers,
-    type ConfigLayer,
-  } from "./configGroups";
-  import {
-    minimumsByName,
-    toolChip,
-    type HostToolMinimum,
-  } from "./hostTools";
-  import {
-    agentAboutMarkdown,
     agentToolCell,
     buildRows,
     modulesSummary,
     orUnknown,
     rehashCell,
     toolPathCell,
-    type AgentAbout,
     type AgentAboutModule,
     type AgentAboutTool,
   } from "./agentAbout";
+  import { collectorStanding, preservedUnknownCollectors } from "./inventoryCollectors";
   import {
-    MAX_COLLECTORS,
-    addCollectorName,
-    collectorEditorFromFetch,
-    collectorStanding,
-    collectorsToSave,
-    preservedUnknownCollectors,
-    toggleCollector,
-    type CollectorEditor,
-  } from "./inventoryCollectors";
-  import {
-    ApiError,
-    agentAbout,
-    cancelAgentCommand,
-    getAgentSummary,
-    getEffectiveConfig,
-    listAgentCommands,
-    listAgents,
-    listConfigGroupHistory,
-    listConfigRollouts,
-    listReleaseRollouts,
-    createReleaseRollout,
-    cancelReleaseRollout,
-    promoteReleaseRollout,
-    type ReleaseRolloutOut,
-    listEnrollmentTokens,
-    listPresets,
-    mintEnrollmentToken,
-    promoteConfigRollout,
-    cancelConfigRollout,
-    rollbackConfigGroup,
-    setAgentConfigGroups,
-    reextractAgent,
-    reconcileAgent,
-    inventoryAgent,
-    rehashSweepAgent,
-    revokeAgent,
-    runAgentMaintenance,
-    suspendAgent,
-    triggerAgentUpdate,
-    deleteAgent,
-    revokeEnrollmentToken,
-    listConfigGroups,
-    listInventoryCollectors,
-    listHostToolMinimums,
-    createConfigGroup,
-    updateConfigGroup,
-    deleteConfigGroup,
-    getConfigGroup,
-    reorderConfigGroups,
-    issueInstallerConfig,
     AGENT_LOG_LEVELS,
     SCAN_PRESET_NAMES,
     MAX_RETAIN_SNAPSHOTS,
     type AgentOut,
-    type AgentCommandOut,
-    type AgentFleetSummary,
     type EnrollmentTokenOut,
     type ConfigGroupOut,
     type ConfigVersionOut,
     type EffectiveConfigOut,
-    type RolloutOut,
-    type RolloutTier,
-    type InstallerConfigOut,
-    errorMessage,
   } from "./api";
+  import { AGENTS_PAGE, AgentsController, agentsContext, type RolloutRow } from "./agents/AgentsController.svelte";
 
   // W6-D4 — the agent management page: fleet status header, the agents table,
   // enrollment + console-installer card, and configuration-group CRUD.
@@ -184,130 +74,15 @@
   // `sub` is the section App resolved from `#/agents/<sub>` (routes.ts
   // SUBROUTES, gated by access.ts); the page does not split into sections yet.
   let { sub = null }: { sub?: Sub | null } = $props();
-  // Errors by origin. The page load: a StateBlock in place of the page on the
-  // first load, an Alert over the kept data on a later refresh. Every action
-  // error sits beside the control that raised it, keyed by its row where the
-  // control is per-row, until dismissed or retried.
-  let loadError = $state("");
-  let loaded = $state(false);
-  /** Fleet row actions (update … delete, and the re-hash band check), by agent id. */
-  let rowErr = $state<Record<string, string>>({});
-  /** Saving an agent's configuration-group membership, by agent id. */
-  let memberErr = $state<Record<string, string>>({});
-  /** Revoking / deleting an enrollment token, by token hash. */
-  let tokenErr = $state<Record<string, string>>({});
-  /** Promote / cancel on a live rollout, by rollout id. */
-  let rolloutErr = $state<Record<string, string>>({});
-  /** Deleting a configuration group, by group id. */
-  let groupErr = $state<Record<string, string>>({});
-  /** The priority arrows of a configuration group, by group id. */
-  let reorderErr = $state<Record<string, string>>({});
-  let mintErr = $state("");
-  let installerErr = $state("");
-  let relErr = $state("");
-  let agents = $state<AgentOut[]>([]);
-  let tokens = $state<EnrollmentTokenOut[]>([]);
-  let groups = $state<ConfigGroupOut[]>([]);
-  let rollouts = $state<RolloutOut[]>([]);
-  let summary = $state<AgentFleetSummary | null>(null);
 
-  // Server-side pagination for the registered-agents table: a large fleet can
-  // reach hundreds/thousands of agents, so the console only ever loads one
-  // window. The status header keeps its own one-query /agents/summary tallies.
-  const AGENTS_PAGE = 50;
-  let agentsTotal = $state(0);
-  let agentsOffset = $state(0);
-
-  async function agentsPage(delta: number) {
-    const next = agentsOffset + delta * AGENTS_PAGE;
-    const lastStart = Math.max(0, (Math.ceil(agentsTotal / AGENTS_PAGE) - 1) * AGENTS_PAGE);
-    agentsOffset = Math.max(0, Math.min(next, lastStart));
-    await refresh();
-  }
-
-  // The row's online dot is the server's `online` flag (same threshold as the
-  // fleet tiles); relative times are rendered against this ticking clock so
-  // "2 min ago" keeps moving between polls.
-  let now = $state(Date.now());
-
-  async function refreshSummary() {
-    try {
-      summary = await getAgentSummary();
-    } catch {
-      /* transient — keep last-known tallies */
-    }
-  }
-
-  // One refresh at a time (refreshGate.ts, P7). The 15 s poll makes a plain
-  // call, which joins a run already in flight. Every mutation reloads through
-  // `refresh()` — never a direct reload of one list — which requests a FULL
-  // run and forces the gate: one trailing run after the current one, so what
-  // it shows was fetched after the action and an older poll can never land
-  // over it. The poll loads the current agents page, summary, rollouts, sweep
-  // badges and the expanded row; only full runs load groups and tokens
-  // (`refreshParts`, Node-tested).
-  const refreshKinds = createRefreshKinds();
-  const gatedRefresh = refreshGate(loadAll);
-  const refresh = () => {
-    refreshKinds.request();
-    return gatedRefresh({ force: true });
-  };
-
-  async function loadAll() {
-    const parts = refreshParts(refreshKinds.take());
-    loadError = "";
-    try {
-      const [page, toks, grps] = await Promise.all([
-        listAgents(AGENTS_PAGE, agentsOffset),
-        parts.has("tokens") ? listEnrollmentTokens() : null,
-        parts.has("groups") ? listConfigGroups() : null,
-        // Live rollouts feed the rollouts card and the per-group status chip.
-        // Swallowed on failure: a rollout read must not blank the fleet table.
-        reloadRollouts(),
-      ]);
-      agents = page.items;
-      agentsTotal = page.total;
-      // A shrink (revoke-purge on the last page) can strand the offset past
-      // the end — snap back and refetch the final page (inside the gate, so
-      // no other refresh interleaves with it).
-      if (agentsOffset > 0 && agentsOffset >= page.total) {
-        agentsOffset = Math.max(0, (Math.ceil(page.total / AGENTS_PAGE) - 1) * AGENTS_PAGE);
-        const last = await listAgents(AGENTS_PAGE, agentsOffset);
-        agents = last.items;
-        agentsTotal = last.total;
-      }
-      if (toks) tokens = toks;
-      if (grps) groups = grps;
-      const open = expanded && agents.some((a) => a.id === expanded) ? expanded : null;
-      await Promise.all([
-        refreshSummary(),
-        refreshSweeps(),
-        // Own error slots: a failed detail read must not blank the table.
-        ...(open ? [loadEffective(open, true), refreshCommands(open)] : []),
-      ]);
-      loaded = true;
-    } catch (e) {
-      loadError = errorMessage(e);
-    }
-  }
-
-  let poller: Poller | undefined;
-  let clock: ReturnType<typeof setInterval> | undefined;
-  onMount(() => {
-    void refresh();
-    loadToolMinimums();
-    loadPresets();
-    // The whole page rides one 15 s tick through the gate: the agents table
-    // (status, last seen, online, update/suspend badges), the header tallies,
-    // the sweep badges, rollouts (the engine promotes on central's own minute
-    // tick) and the expanded row. A tick that lands mid-refresh joins it.
-    poller = usePolling(() => gatedRefresh(), 15000);
-    clock = setInterval(() => (now = Date.now()), 15000);
-  });
-  onDestroy(() => {
-    poller?.stop();
-    if (clock) clearInterval(clock);
-  });
+  // One state owner (P9 ruling 5): the AgentsController created here holds
+  // every piece of page state and every action, the refresh gate, the 15 s
+  // poller and the 15 s clock, and is provided through context for the
+  // sections the page splits into next. `show()` starts the first load and
+  // the poller on mount; `destroy()` stops them.
+  const c = agentsContext.set(new AgentsController({ uid }));
+  onMount(() => c.show());
+  onDestroy(() => c.destroy());
 
   function fmt(iso: string | null): string {
     return iso ? fmtDateTime(iso) : "—";
@@ -316,7 +91,7 @@
    *  "due now" floor — finer than the shared `relTime`'s "in 2 h". */
   function untilTime(iso: string | null): string {
     if (!iso) return "—";
-    const s = Math.floor((new Date(iso).getTime() - now) / 1000);
+    const s = Math.floor((new Date(iso).getTime() - c.now) / 1000);
     if (s <= 0) return "due now";
     if (s < 60) return `in ${s}s`;
     const m = Math.floor(s / 60);
@@ -442,452 +217,9 @@
     if (s === "consumed") return "neutral";
     return "warn";
   }
-
-  // --- configuration groups: the ONE grouping --------------------------------
-  // `groups` arrives in MERGE order (the server sorts by priority then name), so
-  // the table and every checkbox list below can render it as-is: top to bottom
-  // reads as "what overrides what". Global is always first.
-  const groupsById = $derived(new Map(groups.map((g) => [g.id, g])));
-
-  /** The EXPLICIT groups an agent is in, in merge order. Global is implicit and
-   *  deliberately not listed here — it is on every row, so printing it on every
-   *  row would be noise; the effective-config viewer names it where it matters. */
-  function groupsOf(a: AgentOut): ConfigGroupOut[] {
-    return groups.filter((g) => !g.is_system && a.config_group_ids.includes(g.id));
-  }
-
-  async function reloadRollouts() {
-    try {
-      // No status filter = live only (scheduled + running), which is exactly
-      // what the card renders. Finished rollouts are history, not status.
-      rollouts = await listConfigRollouts();
-    } catch {
-      /* keep last-known — an advisory card must not fail the page */
-    }
-    try {
-      relRollouts = await listReleaseRollouts();
-    } catch {
-      /* same */
-    }
-  }
-
-  // --- phased BINARY release rollouts (roadmap §23) --------------------------
-  // Same tier engine as the config rollouts; the target is a version string
-  // central can offer (its baked agent version, or an uploaded signed release).
-  let relRollouts = $state<ReleaseRolloutOut[]>([]);
-  let relFormOpen = $state(false);
-  let relVersion = $state("");
-  let relTiers = $state<RolloutTier[]>([]);
-  let relStartsAt = $state("");
-  let relBusy = $state(false);
-  const relTierError = $derived(relFormOpen ? validateTiers(relTiers) : null);
-  /** Versions central is currently offering to at least one agent — the
-   *  natural targets for a phased rollout (usually exactly one: the baked
-   *  central version every stale agent would take). */
-  const offerableVersions = $derived(
-    Array.from(new Set(agents.map((a) => a.update_target).filter((v): v is string => !!v))),
-  );
-  function openRelForm() {
-    relFormOpen = true;
-    if (!relVersion) relVersion = offerableVersions[0] ?? "";
-    if (!relTiers.length)
-      relTiers = [
-        { percent: 10, delay_minutes: 0 },
-        { percent: 50, delay_minutes: 60 },
-        { percent: 100, delay_minutes: 60 },
-      ];
-  }
-  async function submitRelRollout() {
-    if (relTierError || !relVersion.trim()) return;
-    relBusy = true;
-    relErr = "";
-    try {
-      await createReleaseRollout(relVersion.trim(), {
-        tiers: relTiers,
-        starts_at: relStartsAt ? new Date(relStartsAt).toISOString() : null,
-      });
-      relFormOpen = false;
-      relStartsAt = "";
-      invalidateEffective();
-      await refresh();
-    } catch (e) {
-      relErr = `release rollout: ${errorMessage(e)}`;
-    } finally {
-      relBusy = false;
-    }
-  }
-  async function promoteRelRollout(r: ReleaseRolloutOut) {
-    const ok = await confirm({
-      title: `Promote the ${r.release_version} rollout?`,
-      message: `Promote the ${r.release_version} rollout to its next tier now? A tier only ever widens.`,
-      confirmLabel: "Promote now",
-    });
-    if (!ok) return;
-    rolloutBusy[r.id] = true;
-    rolloutErr[r.id] = "";
-    try {
-      await promoteReleaseRollout(r.id);
-      invalidateEffective();
-      await refresh();
-    } catch (e) {
-      rolloutErr[r.id] = `promote: ${errorMessage(e)}`;
-    } finally {
-      rolloutBusy[r.id] = false;
-    }
-  }
-  async function cancelRelRollout(r: ReleaseRolloutOut) {
-    const ok = await confirm({
-      title: `Cancel the phased rollout of ${r.release_version}?`,
-      message:
-        "Central STOPS OFFERING it to agents not yet covered. Nothing rolls back: an agent " +
-        "that already swapped its binary keeps running it (only the agent's own boot-counter " +
-        "rollback can un-install a binary). The version stays available — a per-agent update " +
-        "click still applies it.",
-      confirmLabel: "Cancel rollout",
-      cancelLabel: "Keep rolling out",
-    });
-    if (!ok) return;
-    rolloutBusy[r.id] = true;
-    rolloutErr[r.id] = "";
-    try {
-      await cancelReleaseRollout(r.id);
-      invalidateEffective();
-      await refresh();
-    } catch (e) {
-      rolloutErr[r.id] = `cancel: ${errorMessage(e)}`;
-    } finally {
-      rolloutBusy[r.id] = false;
-    }
-  }
-
-  // --- per-agent membership editing (agent detail row) -----------------------
-  // A full REPLACE endpoint, so the editor holds a draft set and PUTs the whole
-  // thing. Editing in place against `a.config_group_ids` would make each
-  // checkbox its own round trip and let a slow response undo a later tick.
-  let memberDraft = $state<Record<string, string[]>>({});
-  let savingMembers = $state<Record<string, boolean>>({});
-
-  const memberIds = (a: AgentOut): string[] => memberDraft[a.id] ?? a.config_group_ids;
-
-  function toggleMembership(a: AgentOut, groupId: string, on: boolean) {
-    const current = memberIds(a);
-    memberDraft[a.id] = on
-      ? [...current, groupId]
-      : current.filter((id) => id !== groupId);
-  }
-
-  const membersDirty = (a: AgentOut): boolean => {
-    const draft = memberDraft[a.id];
-    if (!draft) return false;
-    const before = [...a.config_group_ids].sort().join("|");
-    return [...draft].sort().join("|") !== before;
-  };
-
-  async function saveMembership(a: AgentOut) {
-    const ids = memberIds(a);
-    // Consequential and fleet-visible (it changes the document the machine
-    // receives), so it confirms like the other agent-scoped actions.
-    const names = ids.map((id) => groupsById.get(id)?.name ?? id);
-    const ok = await confirm({
-      title: `Set agent "${a.name}" configuration groups?`,
-      message: `Set agent "${a.name}" configuration groups to: ${
-        names.length ? names.join(", ") : "(Global only)"
-      }?`,
-      details: [
-        "Groups layer in priority order and the highest-priority group wins each key it sets.",
-        "The new document lands on the agent's next poll (~1 min).",
-      ],
-      confirmLabel: "Save membership",
-    });
-    if (!ok) return;
-    savingMembers[a.id] = true;
-    memberErr[a.id] = "";
-    try {
-      const res = await setAgentConfigGroups(a.id, ids);
-      a.config_group_ids = res.group_ids;
-      agents = agents; // trigger reactivity
-      delete memberDraft[a.id];
-      // The membership change rewrites the effective document, so the cached
-      // viewer payload is stale the instant this returns.
-      invalidateEffective(a.id);
-      toast(`Saved the configuration groups of "${a.name}". It picks them up at its next poll.`, { tone: "ok" });
-      await refresh();
-    } catch (e) {
-      memberErr[a.id] = `configuration groups for ${a.name}: ${errorMessage(e)}`;
-      delete memberDraft[a.id];
-      await refresh(); // resync the checkboxes to server truth
-    } finally {
-      savingMembers[a.id] = false;
-    }
-  }
-
-  // Per-agent "update at next check-in": queue a self_update command. The
-  // button only renders when the list said update_available && !update_pending,
-  // but a 409 can still race (someone else clicked / agent just updated) — the
-  // refresh resyncs either way.
-  let updating: Record<string, boolean> = $state({});
-  async function updateAgentNow(id: string, name: string) {
-    updating[id] = true;
-    rowErr[id] = "";
-    try {
-      await triggerAgentUpdate(id);
-      toast(`Update queued for "${name}". It applies at the agent's next check-in.`, { tone: "ok" });
-      await refresh();
-    } catch (e) {
-      rowErr[id] = `update ${name}: ${errorMessage(e)}`;
-      await refresh();
-    } finally {
-      updating[id] = false;
-    }
-  }
-
-  // Suspend/resume + local maintenance (2026-08-09): queue agent-scoped
-  // commands, applied at the next check-in; `health.suspended` is the applied
-  // truth the badge renders (so a just-clicked suspend shows after ~1 min).
-  let suspending: Record<string, boolean> = $state({});
-  async function toggleSuspend(a: AgentOut) {
-    const want = !a.health?.suspended;
-    if (
-      want &&
-      !(await confirm({
-        title: `Suspend agent "${a.name}"?`,
-        message:
-          "It stops scanning and replicating until resumed (it keeps checking in for commands, so you can resume it from here).",
-        confirmLabel: "Suspend",
-      }))
-    )
-      return;
-    suspending[a.id] = true;
-    rowErr[a.id] = "";
-    try {
-      await suspendAgent(a.id, want);
-      toast(
-        `${want ? "Suspend" : "Resume"} queued for "${a.name}". It applies at the agent's next check-in; the badge follows its next health report.`,
-        { tone: "ok" },
-      );
-      await refresh();
-    } catch (e) {
-      rowErr[a.id] = `suspend ${a.name}: ${errorMessage(e)}`;
-    } finally {
-      suspending[a.id] = false;
-    }
-  }
-
-  let maintaining: Record<string, boolean> = $state({});
-  async function maintainAgent(a: AgentOut) {
-    maintaining[a.id] = true;
-    rowErr[a.id] = "";
-    try {
-      await runAgentMaintenance(a.id);
-      toast(`Maintenance queued for "${a.name}". Follow it in the row's command history.`, { tone: "ok" });
-      await refresh();
-    } catch (e) {
-      rowErr[a.id] = `maintenance ${a.name}: ${errorMessage(e)}`;
-    } finally {
-      maintaining[a.id] = false;
-    }
-  }
-
-  // Re-extract (extraction parity phase 3, 2026-08-10): the agent sweeps its
-  // EXISTING local index and re-runs extraction over items a scan will never
-  // touch again — everything catalogued before `extract_enabled` was on, or
-  // before that host gained ffprobe/exiftool/poppler/tesseract. Central holds
-  // no cursor: it enqueues the command and the agent resumes its own sweep.
-  let reextracting: Record<string, boolean> = $state({});
-  // Agent ids with a queued/in-flight `reextract`. The equivalent flag for
-  // self_update (`update_pending`) is computed on the agents list; there is no
-  // per-kind flag for this one, so the page asks the command endpoint directly —
-  // TWO requests for the whole table (pending + picked_up), not one per row.
-  let sweeping = $state<Set<string>>(new Set());
-  // Agent ids with a queued/in-flight `rehash_sweep` (QH-T6). A SEPARATE set
-  // from `sweeping`, not a merged one: the two sweeps have independent cursors
-  // and independent 409 guards, so an agent can legitimately be running both,
-  // and each button must disable only on its own kind.
-  let rehashing = $state<Set<string>>(new Set());
-  async function refreshSweeps() {
-    try {
-      const [queued, running, rhQueued, rhRunning] = await Promise.all([
-        listAgentCommands(undefined, 200, { kind: "reextract", state: "pending" }),
-        listAgentCommands(undefined, 200, { kind: "reextract", state: "picked_up" }),
-        listAgentCommands(undefined, 200, { kind: "rehash_sweep", state: "pending" }),
-        listAgentCommands(undefined, 200, { kind: "rehash_sweep", state: "picked_up" }),
-      ]);
-      sweeping = new Set([...queued, ...running].map((c) => c.agent_id));
-      rehashing = new Set([...rhQueued, ...rhRunning].map((c) => c.agent_id));
-    } catch {
-      /* transient — keep the last-known sweep sets (the badges are advisory) */
-    }
-  }
-
-  let reconciling: Record<string, boolean> = $state({});
-
-  async function reconcileNow(a: AgentOut) {
-    reconciling[a.id] = true;
-    rowErr[a.id] = "";
-    try {
-      await reconcileAgent(a.id);
-      toast(`Reconcile queued for "${a.name}". Follow it in the row's command history.`, { tone: "ok" });
-      await refresh();
-    } catch (e) {
-      rowErr[a.id] = actionErrorText(e, `A reconcile is already queued or running on "${a.name}".`);
-    } finally {
-      reconciling[a.id] = false;
-    }
-  }
-
-  // 2026-08-23: the run-it-now handle for host inventory (permission snapshots
-  // included). Uses the agent's effective group inventory settings, so the
-  // group dialog remains the one place the collectors/paths are authored.
-  let inventorying: Record<string, boolean> = $state({});
-
-  async function inventoryNow(a: AgentOut) {
-    inventorying[a.id] = true;
-    rowErr[a.id] = "";
-    try {
-      await inventoryAgent(a.id);
-      toast(`Inventory queued for "${a.name}". Follow it in the row's command history.`, { tone: "ok" });
-      await refresh();
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 409) {
-        rowErr[a.id] = actionErrorText(e, `An inventory run is already queued or running on "${a.name}".`);
-      } else if (e instanceof ApiError && e.status === 422) {
-        rowErr[a.id] = `"${a.name}": ${errorMessage(e)} — see the agent's group settings, Inventory section.`;
-      } else {
-        rowErr[a.id] = errorMessage(e);
-      }
-    } finally {
-      inventorying[a.id] = false;
-    }
-  }
-
-  async function reextract(a: AgentOut) {
-    // Fleet-visible and potentially hours long on a large index, so it confirms
-    // first — same idiom as suspend/revoke (a confirm() naming the agent and
-    // stating the cost).
-    const ok = await confirm({
-      title: `Re-extract metadata on agent "${a.name}"?`,
-      message:
-        "It sweeps every item in that agent's index and can run for hours on a large library. The sweep is resumable and re-emits metadata only — file contents never leave the agent.",
-      confirmLabel: "Re-extract",
-    });
-    if (!ok) return;
-    reextracting[a.id] = true;
-    rowErr[a.id] = "";
-    try {
-      await reextractAgent(a.id);
-      toast(`Re-extract queued for "${a.name}". Follow it in the row's command history.`, { tone: "ok" });
-      await refresh();
-    } catch (e) {
-      // A plain 409 = the single-sweep guard (two sweeps would fight over one
-      // cursor). A structured 409 (agent_pending) speaks for itself.
-      rowErr[a.id] = `re-extract ${a.name}: ${actionErrorText(e, "a sweep is already running on this agent")}`;
-      await refresh(); // resync the badge — a 409 means one IS in flight
-    } finally {
-      reextracting[a.id] = false;
-    }
-  }
-
-  // Re-hash (quick_hash migration, QH-T6, 2026-08-12): the agent re-reads every
-  // file in its index between 64 KiB and 128 KiB and corrects the hashes the
-  // pre-2026-07-18 hasher got wrong (it read a fixed 64 KiB head and skipped the
-  // rest of the band, producing false duplicates). Nothing else can fix those
-  // rows: the agent's scan only re-hashes files whose size or mtime moved, and
-  // central neither holds the files nor any hash provenance for agent rows.
-  let rehashingNow: Record<string, boolean> = $state({});
-  // Advanced knobs, per agent so two open rows cannot clobber each other's
-  // draft. Empty string = "use the default", which is the case that must stay
-  // one click away — the defect band is the right answer for ~every operator.
-  let rehashBand: Record<string, { min: string; max: string; items: string }> = $state({});
-  const bandOf = (id: string) => rehashBand[id] ?? { min: "", max: "", items: "" };
-
-  async function rehashSweep(a: AgentOut) {
-    const b = bandOf(a.id);
-    const min = b.min.trim() === "" ? 65537 : Number(b.min);
-    const max = b.max.trim() === "" ? 131072 : Number(b.max);
-    const items = b.items.trim() === "" ? undefined : Number(b.items);
-    rowErr[a.id] = "";
-    if (!Number.isFinite(min) || !Number.isFinite(max) || min < 1 || min > max) {
-      rowErr[a.id] = `re-hash ${a.name}: the size band must satisfy 0 < min ≤ max`;
-      return;
-    }
-    // The confirm has to state the REAL cost, because this action's cost is
-    // invisible from the console and lands entirely on someone else's machine:
-    // it is a full read of every file in the band, over whatever network mount
-    // that agent uses, for hours.
-    const inBand = a.health?.index_items
-      ? `That index holds about ${a.health.index_items.toLocaleString()} items in total; typically a few percent fall in this band. `
-      : "";
-    const ok = await confirm({
-      title: `Re-hash files on agent "${a.name}"?`,
-      message:
-        `It re-reads EVERY indexed file between ${min.toLocaleString()} and ${max.toLocaleString()} bytes — ` +
-        `the whole file, not a sample — to recompute its hashes. ${inBand}` +
-        `On the live fleet this was ~99,000 files and ran for hours; over a network mount, longer.`,
-      details: [
-        "It is safe to stop (suspend the agent) and resume: the cursor is durable.",
-        "Only files whose stored hash is actually wrong are re-sent, and file contents never leave the agent.",
-      ],
-      confirmLabel: "Re-hash",
-    });
-    if (!ok) return;
-    rehashingNow[a.id] = true;
-    try {
-      await rehashSweepAgent(a.id, {
-        min_size: min,
-        max_size: max,
-        ...(items !== undefined ? { max_items: items } : {}),
-      });
-      toast(`Re-hash queued for "${a.name}". Follow it in the row's command history.`, { tone: "ok" });
-      await refresh();
-    } catch (e) {
-      // A plain 409 = the single-sweep guard (two sweeps would fight over one cursor).
-      rowErr[a.id] = `re-hash ${a.name}: ${actionErrorText(e, "a hash migration is already running on this agent")}`;
-      await refresh(); // resync the badge — a 409 means one IS in flight
-    } finally {
-      rehashingNow[a.id] = false;
-    }
-  }
-
-  // --- per-agent detail: capabilities vs. effective policy -------------------
-  // "Which of my settings does THIS agent actually honour?" Extraction capability
-  // is a property of the agent HOST (ffprobe/tesseract/exiftool on PATH), not of
-  // the build, so a fleet-wide `extract_ocr: true` can be silently dead on some
-  // machines. The effective document is fetched LAZILY on expand — one request per
-  // agent an operator actually opens, never one per table row.
   const EXTRACTION_FIELDS = POLICY_FIELDS.filter((f) => f.section === "extraction");
-
-  let expanded = $state<string | null>(null);
-  let effective = $state<Record<string, EffectiveConfigOut>>({});
-  let effLoading = $state<Record<string, boolean>>({});
-  let effError = $state<Record<string, string>>({});
-  /** The FULL effective-configuration report is a second, opt-in disclosure
-   *  inside the already-expanded detail row: ~30 keys with source badges is a
-   *  wall, and the common question ("what will this agent ignore") is answered
-   *  by the extraction summary above it. */
-  let effFull = $state<Record<string, boolean>>({});
-
   const capsOf = (a: AgentOut): AgentCapabilities | null =>
     (a.capabilities as AgentCapabilities | null) ?? null;
-
-  // Host-tool MINIMUM versions (2026-08-11). The per-agent judgement already
-  // rides each row as `tool_verdicts` — central computes it, because the same
-  // comparator has to judge central's own tools on the About page and two
-  // implementations would eventually disagree. What this fetch adds is the
-  // PROSE behind a verdict: the number and the one-line consequence that make
-  // an amber chip actionable instead of merely alarming.
-  //
-  // Fetched once on mount (static, fleet-wide, ~7 rows) and deliberately
-  // swallowed on failure: losing it costs a tooltip its numbers, and failing
-  // the whole Agents page over a tooltip would be a far worse trade.
-  let toolMinimums = $state<Record<string, HostToolMinimum>>({});
-  async function loadToolMinimums() {
-    try {
-      toolMinimums = minimumsByName(await listHostToolMinimums());
-    } catch {
-      /* see above — the verdict still colours the chip */
-    }
-  }
-
   const TOOL_CHIP_TONE: Record<"ok" | "warn" | "muted", Tone> = {
     ok: "ok",
     // Amber is reserved for `outdated`, and matches the "this agent will ignore"
@@ -895,219 +227,6 @@
     warn: "warn",
     muted: "neutral",
   };
-
-  // The effective document changes whenever a group is saved, restored,
-  // deleted or reordered, a membership changes, a rollout moves, or the agent
-  // confirms a generation, so the cache is invalidated by every one of those
-  // actions and the expanded row re-reads it on each poll. A load that started
-  // before an invalidation is dropped when it lands (epochs).
-  const effEpochs = createEpochs();
-
-  /** `force` re-reads even when cached; with a cached value it revalidates
-   *  quietly (no loading block, and a failed re-read keeps what is shown). */
-  async function loadEffective(id: string, force = false) {
-    if (!force && (effective[id] || effLoading[id])) return;
-    const t = effEpochs.token(id);
-    const quiet = force && !!effective[id];
-    if (!quiet) {
-      effLoading[id] = true;
-      effError[id] = "";
-    }
-    try {
-      const r = await getEffectiveConfig(id);
-      if (effEpochs.current(id, t)) {
-        effective[id] = r;
-        effError[id] = "";
-      }
-    } catch (e) {
-      if (!quiet && effEpochs.current(id, t)) effError[id] = errorMessage(e);
-    } finally {
-      if (!quiet && effEpochs.current(id, t)) effLoading[id] = false;
-    }
-  }
-
-  /** Drop one agent's cached effective configuration, or every agent's when
-   *  no id is given; the expanded row re-reads at once. */
-  function invalidateEffective(agentId?: string) {
-    effEpochs.invalidate(agentId);
-    effective = invalidated(effective, agentId);
-    if (agentId === undefined) effLoading = {};
-    else delete effLoading[agentId];
-    if (expanded && (agentId === undefined || agentId === expanded)) void loadEffective(expanded);
-  }
-
-  // --- per-agent command history (I21, ruling 8) ---------------------------------
-  // The expanded row lists the agent's newest commands (state, times, failure
-  // reason) with Cancel on queued ones. Newest-first with a keyset cursor
-  // (`before` = the oldest id shown); the poll re-reads the head and keeps any
-  // older pages already loaded.
-  let cmdHistory = $state<Record<string, AgentCommandOut[]>>({});
-  let cmdMore = $state<Record<string, boolean>>({});
-  let cmdLoading = $state<Record<string, boolean>>({});
-  let cmdOlderBusy = $state<Record<string, boolean>>({});
-  let cmdError = $state<Record<string, string>>({});
-  /** Cancel errors, by command id, shown beside the row. */
-  let cmdCancelErr = $state<Record<string, string>>({});
-  let cmdCancelling = $state<Record<string, boolean>>({});
-
-  async function refreshCommands(agentId: string) {
-    if (!cmdHistory[agentId]) cmdLoading[agentId] = true;
-    try {
-      const head = await listAgentCommands(agentId, COMMAND_HISTORY_LIMIT);
-      const merged = mergeCommandHead(cmdHistory[agentId] ?? [], head);
-      // Older pages kept: their "more" flag still stands. Otherwise the head
-      // is the whole list and a full head means there may be older ones.
-      if (merged.length === head.length) cmdMore[agentId] = head.length === COMMAND_HISTORY_LIMIT;
-      cmdHistory[agentId] = merged;
-      cmdError[agentId] = "";
-    } catch (e) {
-      cmdError[agentId] = errorMessage(e);
-    } finally {
-      cmdLoading[agentId] = false;
-    }
-  }
-
-  async function olderCommands(agentId: string) {
-    const list = cmdHistory[agentId] ?? [];
-    const before = list[list.length - 1]?.id;
-    if (!before) return;
-    cmdOlderBusy[agentId] = true;
-    try {
-      const page = await listAgentCommands(agentId, COMMAND_HISTORY_LIMIT, { before });
-      const cur = cmdHistory[agentId] ?? [];
-      // A poll may have replaced the list meanwhile; append only where it
-      // still ends at the cursor this page continues from.
-      if (cur[cur.length - 1]?.id === before) {
-        cmdHistory[agentId] = [...cur, ...page];
-        cmdMore[agentId] = page.length === COMMAND_HISTORY_LIMIT;
-      }
-      cmdError[agentId] = "";
-    } catch (e) {
-      cmdError[agentId] = errorMessage(e);
-    } finally {
-      cmdOlderBusy[agentId] = false;
-    }
-  }
-
-  async function cancelCommand(a: AgentOut, row: CommandRow) {
-    const ok = await confirm({
-      title: `Cancel the ${row.kind} command on "${a.name}"?`,
-      message:
-        "If the agent has not picked it up yet it never runs. If it already has, central marks it cancelled and ignores its result.",
-      confirmLabel: "Cancel command",
-      cancelLabel: "Keep it",
-    });
-    if (!ok) return;
-    cmdCancelling[row.id] = true;
-    cmdCancelErr[row.id] = "";
-    try {
-      const res = await cancelAgentCommand(row.id);
-      toast(`The ${row.kind} command on "${a.name}" is now ${commandRow(res).state}.`, { tone: "ok" });
-    } catch (e) {
-      cmdCancelErr[row.id] = errorMessage(e);
-    } finally {
-      cmdCancelling[row.id] = false;
-    }
-    // Either way the row's state moved (or was already terminal): the forced
-    // refresh re-reads the open row's history and the sweep badges.
-    await refresh();
-  }
-
-  // Below-table panels (agent details, a history version's JSON) open from a
-  // row button but render after the whole table, so opening one moves focus
-  // to its heading and closing it from the panel returns focus to the row's
-  // button. DataTable renders each cell twice (one copy hidden by CSS), so the
-  // button is found by a data attribute and the visible copy is picked.
-  const detailsId = (agentId: string) => `${uid}-details-${agentId}`;
-  const historyJsonId = (seq: number) => `${uid}-history-json-${seq}`;
-
-  async function toggleDetail(a: AgentOut) {
-    if (expanded === a.id) {
-      expanded = null;
-      return;
-    }
-    expanded = a.id;
-    void focusPanel(`${detailsId(a.id)}-heading`);
-    // Forced: a cached document may be from before a change made while the
-    // row was closed (only the open row is re-read by the poll).
-    await Promise.all([loadEffective(a.id, true), refreshCommands(a.id)]);
-  }
-
-  function hideDetail(a: AgentOut) {
-    expanded = null;
-    void focusRowButton("data-details-for", a.id);
-  }
-
-  function toggleHistoryJson(h: ConfigVersionOut) {
-    if (historyOpenSeq === h.seq) {
-      historyOpenSeq = null;
-      return;
-    }
-    historyOpenSeq = h.seq;
-    void focusPanel(`${historyJsonId(h.seq)}-heading`);
-  }
-
-  function hideHistoryJson(h: ConfigVersionOut) {
-    historyOpenSeq = null;
-    void focusRowButton("data-json-for", String(h.seq));
-  }
-
-  // ---- per-agent About / dependency report (2026-08-11) --------------------
-  //
-  // The console could always answer "which build is this SERVER running" (the
-  // About page) and knew exactly one string about a remote agent's software:
-  // its `agent_version`. This panel is the agent-side equivalent — build stack,
-  // Go module dependencies, and host tools with version, resolved PATH and
-  // central's verdict.
-  //
-  // A THIRD, opt-in disclosure inside the already-expanded row, alongside the
-  // effective-configuration one and for the same reason: it is long, and the
-  // question it answers ("what exactly is installed over there") is a
-  // deliberate investigation, not something to scroll past while checking
-  // membership. The capability CHIPS above stay exactly as they are — they are
-  // the at-a-glance view scanned across a fleet, this is the detailed view read
-  // about one machine.
-  //
-  // Fetched lazily on first open, one request per agent an operator actually
-  // asks about, and cached for the page's lifetime: it is a snapshot of what
-  // the agent last reported, so re-fetching on every toggle would cost a
-  // request to show the same bytes.
-  let aboutOpen = $state<Record<string, boolean>>({});
-  let about = $state<Record<string, AgentAbout>>({});
-  let aboutLoading = $state<Record<string, boolean>>({});
-  let aboutError = $state<Record<string, string>>({});
-  /** The module table is collapsed inside the panel that is itself collapsed:
-   *  ~120 rows of Go modules is the longest thing on this page by far, and it
-   *  is read once a year when a CVE lands in a transitive dependency. */
-  let modulesOpen = $state<Record<string, boolean>>({});
-  let aboutCopied = $state<string | null>(null);
-
-  async function toggleAbout(a: AgentOut) {
-    aboutOpen[a.id] = !aboutOpen[a.id];
-    if (aboutOpen[a.id]) await loadAbout(a);
-  }
-
-  async function loadAbout(a: AgentOut) {
-    if (about[a.id] || aboutLoading[a.id]) return;
-    aboutLoading[a.id] = true;
-    aboutError[a.id] = "";
-    try {
-      about[a.id] = await agentAbout(a.id);
-    } catch (e) {
-      aboutError[a.id] = errorMessage(e);
-    } finally {
-      aboutLoading[a.id] = false;
-    }
-  }
-
-  async function copyAbout(a: AgentOut) {
-    const report = about[a.id];
-    if (!report) return;
-    if (!(await copyText(agentAboutMarkdown(report)))) return toast(COPY_FAILED, { tone: "warn" });
-    aboutCopied = a.id;
-    setTimeout(() => (aboutCopied = null), 2000);
-  }
-
   /** Tone → classes for the About panel's cells. Same vocabulary the About page
    *  uses; `warn` stays reserved for a tool below its minimum so amber keeps
    *  meaning "act on this", and `bad` appears only for the path rule violation
@@ -1145,238 +264,8 @@
       .filter((k) => !known.has(k))
       .sort();
   }
-
-  async function dropAgent(id: string, name: string) {
-    const ok = await confirm({
-      title: `Revoke agent "${name}"?`,
-      message: "It will be denied all replication/config access.",
-      confirmLabel: "Revoke",
-      tone: "danger",
-    });
-    if (!ok) return;
-    rowErr[id] = "";
-    try {
-      await revokeAgent(id);
-      toast(`Revoked "${name}".`, { tone: "ok" });
-      await refresh();
-    } catch (e) {
-      rowErr[id] = errorMessage(e);
-    }
-  }
-  // Hard delete: 409 while the agent still owns libraries/items — that message
-  // surfaces verbatim (preserve the 409-owns-data messaging).
-  async function purgeAgent(id: string, name: string) {
-    const ok = await confirm({
-      title: `DELETE agent "${name}" permanently?`,
-      message: "This is a hard delete and cannot be undone. It only succeeds while the agent owns no libraries or items.",
-      confirmLabel: "Delete agent",
-      tone: "danger",
-      typedName: name,
-    });
-    if (!ok) return;
-    rowErr[id] = "";
-    try {
-      await deleteAgent(id);
-      toast(`Deleted agent "${name}".`, { tone: "ok" });
-      await refresh();
-    } catch (e) {
-      // The agent owns libraries/items (409 agent_owns_data): offer the
-      // one-action cascade instead of sending the operator off to delete each
-      // library by hand first. Keyed on the code, never on the wording.
-      const offer = purgeCascadeOffer(e);
-      if (offer) {
-        const cascade = await confirm({
-          title: `Agent "${name}" still owns replicated data`,
-          message: offer.message,
-          details: [offer.detail, "This cannot be undone."],
-          confirmLabel: "Delete agent and libraries",
-          tone: "danger",
-        });
-        if (cascade) {
-          try {
-            await deleteAgent(id, true);
-            toast(`Deleted agent "${name}" and its libraries.`, { tone: "ok" });
-            await refresh();
-            return;
-          } catch (e2) {
-            rowErr[id] = errorMessage(e2);
-            return;
-          }
-        }
-        return;
-      }
-      rowErr[id] = errorMessage(e);
-    }
-  }
-
-  // --- enrollment tokens -----------------------------------------------------
-  // The token carries group NAMES, not ids: it is minted before the agent
-  // exists and is frequently pasted into an installer by hand. Every enrolling
-  // agent joins Global regardless, so an empty selection is a valid, complete
-  // answer rather than "no configuration".
-  let newGroupNames = $state<string[]>([]);
-  let newTtl = $state<number | undefined>(undefined);
-  let minting = $state(false);
-  let minted = $state<{ token: string; expires_at: string } | null>(null);
-  let mintedCopied = $state(false);
-
-  function toggleMintGroup(name: string, on: boolean) {
-    newGroupNames = on
-      ? [...newGroupNames, name]
-      : newGroupNames.filter((n) => n !== name);
-  }
-
-  async function mint() {
-    minting = true;
-    mintedCopied = false;
-    mintErr = "";
-    try {
-      const r = await mintEnrollmentToken(newGroupNames, newTtl || undefined);
-      minted = { token: r.token, expires_at: r.expires_at };
-      await refresh();
-    } catch (e) {
-      mintErr = errorMessage(e);
-    } finally {
-      minting = false;
-    }
-  }
-  async function copyMinted() {
-    if (minted) mintedCopied = await copyText(minted.token);
-  }
-  async function dropToken(hash: string, force = false) {
-    if (
-      force &&
-      !(await confirm({
-        title: "Delete this token row?",
-        message: "Delete this consumed token row? Its consumed-by link is preserved in the audit log.",
-        confirmLabel: "Delete",
-        tone: "danger",
-      }))
-    )
-      return;
-    tokenErr[hash] = "";
-    try {
-      await revokeEnrollmentToken(hash, force);
-      await refresh();
-    } catch (e) {
-      tokenErr[hash] = errorMessage(e);
-    }
-  }
-
-  // --- console installer -----------------------------------------------------
-  let insName = $state("");
-  // Ids here (unlike the token mint): the installer request resolves them
-  // server-side and writes the resulting NAMES into the sidecar.
-  let insGroupIds = $state<string[]>([]);
-  let insLogLevel = $state("");
-
-  function toggleInsGroup(id: string, on: boolean) {
-    insGroupIds = on ? [...insGroupIds, id] : insGroupIds.filter((g) => g !== id);
-  }
-  let issuing = $state(false);
-  let installer = $state<InstallerConfigOut | null>(null);
-  let sidecarCopied = $state(false);
-  let hintCopied = $state<string | null>(null);
-
-  const sidecarJson = $derived(installer ? JSON.stringify(installer.sidecar, null, 2) : "");
-
-  async function issueInstaller() {
-    issuing = true;
-    sidecarCopied = false;
-    hintCopied = null;
-    installerErr = "";
-    try {
-      installer = await issueInstallerConfig({
-        agent_name: insName.trim() || null,
-        config_group_ids: insGroupIds,
-        log_level: insLogLevel || null,
-      });
-      await refresh(); // the mint created a new token row
-    } catch (e) {
-      installerErr = errorMessage(e);
-    } finally {
-      issuing = false;
-    }
-  }
-  async function copySidecar() {
-    if (sidecarJson) sidecarCopied = await copyText(sidecarJson);
-  }
-  function downloadSidecar() {
-    if (!sidecarJson) return;
-    const blob = new Blob([sidecarJson], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "filearr-agent.json";
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  }
-  async function copyHint(os: "windows" | "linux" | "macos") {
-    if (!installer) return;
-    if (await copyText(installer.install_hint[os])) hintCopied = os;
-  }
-
-  // --- config-group CRUD dialog ---------------------------------------------
-  /** Advanced blocks stay collapsed until asked for. */
-  let advancedOpen = $state(false);
-  let dialog = $state<GroupForm | null>(null);
-  let dialogError = $state("");
-  /** A 409 the footer offers a way out of (reload / cancel rollout and publish). */
-  let dialogConflict = $state<GroupConflict | null>(null);
-  /** The publish mode of the attempt that hit `rollout_active`, for the retry. */
-  let conflictMode = $state<"now" | "rollout">("now");
-  let dialogBusy = $state(false);
-
-  // Discard check for the dialog (Modal `dirty`): the form as it was opened,
-  // and the inventory collectors it was opened with (the collector editor
-  // lives outside the form and loads after it opens).
-  let dialogBaseline = "";
-  let collectorBaseline = "";
-  // The phased-rollout draft (tiers + start time) lives in the footer, outside
-  // the form, so it has its own baseline.
-  let rolloutBaseline = "";
-  const collectorKey = (names: string[]): string => [...names].sort().join("\n");
-  const rolloutKey = (): string => JSON.stringify([tiers, rolloutStartsAt]);
-  function markDialogClean(storedCollectors: string[]) {
-    dialogBaseline = JSON.stringify(dialog);
-    collectorBaseline = collectorKey(storedCollectors);
-    rolloutBaseline = rolloutKey();
-  }
-  function dialogDirty(): boolean {
-    if (!dialog) return false;
-    if (rawPending) return true;
-    if (JSON.stringify(dialog) !== dialogBaseline) return true;
-    if (rolloutKey() !== rolloutBaseline) return true;
-    return collectorKey(collectorsToSave(collectorEditor, dialog.collectorsText)) !== collectorBaseline;
-  }
-  /** The live rollout of the group being edited: from the polled rollouts list
-   *  (so it follows the tiers and disappears when done), else the group row's. */
-  const dialogRollout = $derived.by(() => {
-    const id = dialog?.id;
-    if (!id) return null;
-    const live = rollouts.find((r) => r.group_id === id && (r.status === "scheduled" || r.status === "running"));
-    if (live) return live;
-    return groups.find((g) => g.id === id)?.active_rollout ?? null;
-  });
   /** The lifecycle one-liner is fetched from this origin into an elevated shell. */
   const plainHttp = location.protocol === "http:";
-  const dialogTitle = $derived(
-    !dialog
-      ? ""
-      : dialog.id === null
-        ? "New configuration group"
-        : dialog.isSystem
-          ? "Edit the Global group"
-          : `Edit “${dialog.name}”`,
-  );
-
-  // --- dialog section accordion ----------------------------------------------
-  // The dialog now holds ~40 fields (settings + every policy key), so everything
-  // except General is COLLAPSED on open. An accordion beats a sidebar here
-  // because the sections are of wildly different heights and an operator
-  // usually came to change exactly one thing.
   const SETTINGS_SECTIONS: { id: string; label: string; blurb: string }[] = [
     {
       id: "delivery",
@@ -1405,105 +294,6 @@
       blurb: "Per-OS presets and path specs the agent expands into scan roots.",
     },
   ];
-
-  let openSections = $state<Record<string, boolean>>({ general: true });
-  const toggleSection = (id: string) => (openSections[id] = !openSections[id]);
-
-  /** Known preset names for the policy form's preset check. Static and small;
-   *  a failure degrades to server-side validation only. */
-  let presetNames = $state<string[]>([]);
-  async function loadPresets() {
-    try {
-      presetNames = (await listPresets()).presets.map((p) => p.name);
-    } catch {
-      presetNames = [];
-    }
-  }
-
-  const policyErrors = $derived(
-    dialog
-      ? validatePolicyForm(dialog.policyForm, { knownPresets: presetNames, stored: dialog.storedPolicy })
-      : {},
-  );
-  /** Stored, unedited values the client check would refuse: shown, not blocking. */
-  const policyWarns = $derived(dialog ? policyWarnings(dialog.policyForm, dialog.storedPolicy) : {});
-  const policyDraft = $derived(
-    dialog ? buildPolicyDoc(dialog.policyForm, dialog.policyPassthrough) : {},
-  );
-  const unknownKeys = $derived(dialog ? unknownPolicyKeys(dialog.storedPolicy) : []);
-  const unparsedKeys = $derived(
-    dialog ? unparsedPolicyKeys(dialog.storedPolicy, dialog.policyForm) : [],
-  );
-
-  /** Number of policy keys this group will contribute to the merge. `0` is a
-   *  perfectly good answer (a settings-only group) and reads better than a
-   *  blank. */
-  const policyKeyCount = $derived(Object.keys(policyDraft).length);
-
-  /** Client-side merge PREVIEW: keys this draft sets that a HIGHER-priority
-   *  group also sets, and therefore loses.
-   *
-   *  This is the "why is my value not applying" answer, and it is the one
-   *  question the server cannot pre-answer — the document has not been saved
-   *  yet. It runs the same layering the backend does (./configGroups, which is
-   *  unit-tested against exactly that contract) over the draft plus every other
-   *  group.
-   *
-   *  Deliberately phrased as a conditional: it compares against ALL groups, not
-   *  the ones any particular agent is in, so the honest claim is "for an agent
-   *  in both, that group wins" — never "this value is dead". */
-  const shadowedKeys = $derived.by<{ key: string; by: string }[]>(() => {
-    // Bound to a local so the null-narrowing survives into the callbacks below.
-    const d = dialog;
-    if (!d) return [];
-    const draftId = d.id ?? "__draft__";
-    const layers: ConfigLayer[] = [
-      ...groups
-        .filter((g) => g.id !== d.id)
-        .map((g) => ({
-          id: g.id,
-          name: g.name,
-          priority: g.priority,
-          policy: g.policy,
-        })),
-      {
-        id: draftId,
-        name: d.name || "(this group)",
-        priority: d.priority,
-        policy: policyDraft,
-      },
-    ];
-    const merged = mergeDocuments(layers);
-    return Object.keys(policyDraft)
-      .filter((k) => merged.provenance[`policy.${k}`]?.group_id !== draftId)
-      .sort()
-      .map((key) => ({
-        key,
-        by: merged.provenance[`policy.${key}`]?.group_name ?? "another group",
-      }));
-  });
-
-  // --- policy field editing (tri-state) --------------------------------------
-  // "Inherit (not set)" no longer means "fall back to a broader SCOPE": the key
-  // is simply absent from this group's contribution, so a lower-priority group
-  // — or the agent's built-in default — supplies it.
-  function setBoolMode(key: string, mode: string) {
-    if (!dialog) return;
-    if (mode === "") dialog.policyForm[key] = { set: false, value: dialog.policyForm[key]?.value ?? "" };
-    else dialog.policyForm[key] = { set: true, value: mode };
-  }
-  function setExplicit(key: string, on: boolean) {
-    if (!dialog) return;
-    dialog.policyForm[key] = { set: on, value: dialog.policyForm[key]?.value ?? "" };
-  }
-  function setPolicyValue(key: string, value: string) {
-    if (!dialog) return;
-    dialog.policyForm[key] = { set: true, value };
-  }
-  const boolMode = (key: string): string => {
-    const s = dialog?.policyForm[key];
-    return s?.set ? s.value : "";
-  };
   const sectionFields = (section: string): PolicyFieldSpec[] =>
     POLICY_FIELDS.filter((f) => f.section === section);
 
@@ -1512,232 +302,9 @@
    *  deciding whether this group should set it at all. */
   const fieldTitle = (f: PolicyFieldSpec): string =>
     `${f.label} (${f.key}) — ${f.hint} Not set here → a lower-priority group supplies it, or ${f.fallback}.`;
-
-  // --- raw JSON escape hatch (extra="allow" keys) ----------------------------
-  // The pane shows the policy section the fields build RIGHT NOW (derived, so
-  // it follows every form edit). Typing in it starts a raw draft that stays
-  // until Apply (loaded into the fields) or Discard; a pending draft counts
-  // toward the dialog's `dirty` and blocks Save, so it is never silently
-  // dropped nor silently sent.
-  let rawOpen = $state(false);
-  let rawEdit = $state<string | null>(null);
-  let rawError = $state("");
-  const rawLive = $derived(JSON.stringify(policyDraft, null, 2));
-  const rawText = $derived(rawEdit ?? rawLive);
-  const rawPending = $derived(rawEdit !== null && rawEdit !== rawLive);
-
-  function openRaw() {
-    rawOpen = !rawOpen;
-    rawError = "";
-  }
-  function discardRaw() {
-    rawEdit = null;
-    rawError = "";
-  }
-  function applyRaw() {
-    if (!dialog) return;
-    rawError = "";
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(rawText);
-    } catch (e) {
-      rawError = `Not valid JSON: ${errorMessage(e)}`;
-      return;
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      rawError = "The policy section must be a JSON object.";
-      return;
-    }
-    const doc = parsed as AgentPolicyDoc;
-    dialog.policyForm = formFromDoc(doc);
-    dialog.policyPassthrough = passthroughFromDoc(doc, dialog.policyForm);
-    rawEdit = null; // the pane follows the fields again
-  }
-
-  // --- phased rollout (dialog footer) ----------------------------------------
-  // Publishing with tiers leaves `current_version` alone: uncovered agents keep
-  // the old document and each tier widens the hash-bucket share that receives
-  // the new one. Cancelling mid-flight therefore ROLLS BACK the covered agents.
-  let rolloutOpen = $state(false);
-  let tiers = $state<RolloutTier[]>([]);
-  let rolloutStartsAt = $state("");
-  const tierError = $derived(rolloutOpen ? validateTiers(tiers) : null);
-
-  function openRollout() {
-    rolloutOpen = true;
-    if (!tiers.length) {
-      // A sane default an operator can accept as-is: a small first wave, a half
-      // fleet an hour later, everyone an hour after that.
-      const untouched = rolloutKey() === rolloutBaseline;
-      tiers = [
-        { percent: 10, delay_minutes: 0 },
-        { percent: 50, delay_minutes: 60 },
-        { percent: 100, delay_minutes: 60 },
-      ];
-      // Seeding the default is not an edit: only a change to it is dirty.
-      if (untouched) rolloutBaseline = rolloutKey();
-    }
-  }
-  function addTier() {
-    if (tiers.length >= MAX_ROLLOUT_TIERS) return;
-    const last = tiers[tiers.length - 1];
-    tiers = [
-      ...tiers,
-      { percent: Math.min(100, (last?.percent ?? 0) + 25), delay_minutes: 60 },
-    ];
-  }
-
-  // --- version history (in-dialog view) --------------------------------------
-  let historyView = $state(false);
-  let historyRows = $state<ConfigVersionOut[]>([]);
-  let historyLoading = $state(false);
-  let historyError = $state("");
-  let historyOpenSeq = $state<number | null>(null);
-
-  async function openHistory() {
-    if (!dialog?.id) return;
-    historyView = true;
-    historyOpenSeq = null;
-    historyLoading = true;
-    historyError = "";
-    try {
-      historyRows = await listConfigGroupHistory(dialog.id, 20);
-    } catch (e) {
-      historyError = errorMessage(e);
-    } finally {
-      historyLoading = false;
-    }
-  }
-
-  async function restoreVersion(v: ConfigVersionOut) {
-    if (!dialog?.id) return;
-    const ok = await confirm({
-      title: `Restore version ${v.version} of "${dialog.name}"?`,
-      message:
-        "It is copied forward as a NEW version and published IMMEDIATELY — " +
-        "reverting a bad configuration should not wait behind a rollout, so " +
-        "any live rollout for this group is cancelled and the agents it had " +
-        "already covered fall back with everyone else. Unsaved edits in this " +
-        "dialog are discarded.",
-      confirmLabel: "Restore and publish",
-    });
-    // The dialog may have been closed while the confirm was up.
-    if (!ok || !dialog?.id) return;
-    dialogBusy = true;
-    dialogError = "";
-    try {
-      const g = await rollbackConfigGroup(dialog.id, v.version);
-      historyView = false;
-      openEdit(g); // re-seed the form from what is now stored
-      invalidateEffective();
-      await refresh();
-    } catch (e) {
-      dialogError = errorMessage(e);
-    } finally {
-      dialogBusy = false;
-    }
-  }
-
-  // --- inventory-collector picker (see ./inventoryCollectors) ----------------
-  // The vocabulary used to be an operator's guess: a comma-separated box whose
-  // legal values only existed in the agent's Go source. It is now a checkbox
-  // list built from GET /agents/inventory-collectors — admin-only and a query
-  // over the agents table, so it is fetched when the dialog OPENS, never on page
-  // load. `dialog.collectorsText` stays the live value while the request is in
-  // flight and permanently if it fails, so a failure degrades to the old
-  // free-text editing instead of an empty list that would read as "none exist".
-  let collectorEditor = $state<CollectorEditor>({ mode: "loading" });
-  let collectorAdd = $state("");
-  let collectorAddError = $state("");
-  /** A set inventory field writes the block regardless of the explicit tick. */
-  const invForced = $derived(
-    dialog ? inventoryNonDefault(dialog, collectorsToSave(collectorEditor, dialog.collectorsText)) : false,
-  );
-
-  // Guards against a slow response for a dialog the operator already closed
-  // landing on top of the next one's (which would merge the WRONG group's
-  // stored names, i.e. write group A's collectors into group B).
-  let collectorReq = 0;
-
-  async function loadCollectorCatalogue(stored: string[]) {
-    const req = ++collectorReq;
-    collectorEditor = { mode: "loading" };
-    collectorAdd = "";
-    collectorAddError = "";
-    try {
-      const catalogue = await listInventoryCollectors();
-      if (req !== collectorReq) return;
-      collectorEditor = collectorEditorFromFetch(stored, { ok: true, catalogue });
-    } catch (e) {
-      if (req !== collectorReq) return;
-      collectorEditor = collectorEditorFromFetch(stored, {
-        ok: false,
-        error: errorMessage(e),
-      });
-    }
-  }
-
-  function setCollector(name: string, checked: boolean) {
-    if (collectorEditor.mode !== "list") return;
-    collectorEditor = {
-      mode: "list",
-      choices: toggleCollector(collectorEditor.choices, name, checked),
-    };
-  }
-
-  function addCollector() {
-    if (collectorEditor.mode !== "list") return;
-    const res = addCollectorName(collectorEditor.choices, collectorAdd);
-    collectorAddError = res.error;
-    if (res.error) return;
-    collectorEditor = { mode: "list", choices: res.choices };
-    collectorAdd = "";
-  }
-
   function emptySel(): SelRow {
     return { preset: "", pathsText: "", includeText: "", excludeText: "", enabled: true };
   }
-
-  /** Reset every piece of dialog-adjacent state, so reopening never inherits
-   *  the previous group's accordion, tier draft, history page or raw JSON. */
-  function resetDialogChrome() {
-    dialogError = "";
-    dialogConflict = null;
-    openSections = { general: true };
-    rolloutOpen = false;
-    tiers = [];
-    rolloutStartsAt = "";
-    historyView = false;
-    historyRows = [];
-    historyOpenSeq = null;
-    historyError = "";
-    rawOpen = false;
-    rawEdit = null;
-    rawError = "";
-  }
-
-  function openCreate() {
-    resetDialogChrome();
-    advancedOpen = false;
-    dialog = blankGroupForm();
-    markDialogClean([]);
-    void loadCollectorCatalogue([]);
-  }
-
-  /** Fill the dialog from one group response (the list row, a PATCH/rollback
-   *  response or a fresh GET): its `latest_version` becomes `if_version`. */
-  function openEdit(g: ConfigGroupOut) {
-    resetDialogChrome();
-    const form = groupToForm(g);
-    advancedOpen = form.permsConfigured;
-    dialog = form;
-    const stored = g.settings?.inventory?.collectors ?? [];
-    markDialogClean(stored);
-    // The STORED names drive the merge: any of them the catalogue does not know
-    // comes back as a ticked "unrecognised" row, so an edit can never drop it.
-    void loadCollectorCatalogue(stored);
-  }
-
   // 2026-08-23: friendly inventory scheduling. The cron is authored VERBATIM in
   // the clock the group picks (ScheduleField offsetMinutes=0) and central
   // evaluates it there: UTC by default, a named IANA zone (DST-aware), or each
@@ -1774,269 +341,6 @@
   ];
   const intervalPresetValue = (raw: string): string =>
     INTERVAL_PRESETS.some((p) => String(p.s) === raw.trim()) ? raw.trim() : "custom";
-
-  /** Publish the dialog. `mode` picks the publication strategy:
-   *   - "now": the new version becomes `current_version` and every member gets
-   *     it on its next poll;
-   *   - "rollout": `current_version` stays put and the new version reaches the
-   *     fleet through the tier schedule (server 422s if nothing actually
-   *     changed — a rollout of an identical document would never finish
-   *     meaning anything). */
-  async function saveGroup(mode: "now" | "rollout" = "now", supersede = false) {
-    if (!dialog) return;
-    if (!dialog.name.trim()) {
-      dialogError = "Name is required.";
-      return;
-    }
-    if (Object.keys(policyErrors).length) {
-      dialogError = "Fix the highlighted policy fields first.";
-      return;
-    }
-    if (mode === "rollout") {
-      const err = tierError ?? validateTiers(tiers);
-      if (err) {
-        dialogError = err;
-        return;
-      }
-    }
-    // Mirror the server bound so a typo doesn't cost a round trip.
-    if (
-      dialog.permsConfigured &&
-      dialog.auditConfigured &&
-      (!Number.isInteger(dialog.auditRetain) ||
-        dialog.auditRetain < 1 ||
-        dialog.auditRetain > MAX_RETAIN_SNAPSHOTS)
-    ) {
-      dialogError = `Audit "retain snapshots" must be a whole number from 1 to ${MAX_RETAIN_SNAPSHOTS}.`;
-      return;
-    }
-    const collectors = collectorsToSave(collectorEditor, dialog.collectorsText);
-    if (collectors.length > MAX_COLLECTORS) {
-      dialogError = `At most ${MAX_COLLECTORS} inventory collectors can be selected (${collectors.length} selected).`;
-      return;
-    }
-    // Only when the inventory block is written; a stray value in the dimmed
-    // section must not block an unrelated edit.
-    if (
-      emitsInventory(dialog, collectors) &&
-      dialog.invMaxEntries !== null &&
-      intOrNull(dialog.invMaxEntries, INV_MAX_ENTRIES) === null
-    ) {
-      dialogError = `Inventory "max entries per run" must be a whole number from ${INV_MAX_ENTRIES.min.toLocaleString()} to ${INV_MAX_ENTRIES.max.toLocaleString()}, or blank for the agent default.`;
-      return;
-    }
-    if (rawPending) {
-      dialogError = "The raw policy JSON has edits that are not applied — Apply them to the fields, or Discard them, first.";
-      return;
-    }
-    const body = groupSaveBody(dialog, {
-      collectors,
-      mode,
-      tiers,
-      startsAt: rolloutStartsAt ? new Date(rolloutStartsAt).toISOString() : null,
-      supersede,
-    });
-    // "Save & apply now" on a group with members hands the new version to all
-    // of them on their next poll — the rollout path has its own schedule, and
-    // the supersede path already asked.
-    if (body.kind === "update" && body.publishes && mode === "now" && !supersede && dialog.memberCount > 0) {
-      const n = dialog.memberCount;
-      const ok = await confirm({
-        title: `Publish "${dialog.name.trim()}" now?`,
-        message:
-          `A new version applies immediately to ${n} agent${n === 1 ? "" : "s"} ` +
-          `(${dialog.isSystem ? "the whole fleet" : "every member"}) on their next poll, about a minute. ` +
-          "Use a phased rollout to reach them in tiers instead.",
-        confirmLabel: `Apply to ${n} agent${n === 1 ? "" : "s"}`,
-      });
-      if (!ok || !dialog) return;
-    }
-    dialogBusy = true;
-    dialogError = "";
-    dialogConflict = null;
-    conflictMode = mode;
-    try {
-      if (body.kind === "create") await createConfigGroup(body.body);
-      else await updateConfigGroup(dialog.id!, body.body);
-      dialog = null;
-      invalidateEffective();
-      await refresh();
-    } catch (e) {
-      // 409 version_conflict / rollout_active get an action beside Save; the
-      // rest (422 unknown key / bad regex / bad cron / bad tiers / no document
-      // change for a rollout, 409 duplicate name or Global's fixed fields,
-      // 413) show the server's sentence.
-      dialogConflict = groupConflict(e);
-      if (!dialogConflict) dialogError = errorMessage(e);
-    } finally {
-      dialogBusy = false;
-    }
-  }
-
-  /** The 409 rollout_active way out: cancel the live rollout and publish this
-   *  draft, in one transaction, after saying what that does. */
-  async function supersedeAndPublish(mode: "now" | "rollout") {
-    if (!dialog || dialogConflict?.kind !== "rollout") return;
-    const c = dialogConflict;
-    const ok = await confirm({
-      title: "Cancel the rollout and publish?",
-      message:
-        `The live rollout of version ${c.targetVersion ?? "?"} stops, and the agents it had ` +
-        "already covered fall back with everyone else. This draft is then published " +
-        (mode === "rollout" ? "behind its own tiers." : "to every member at once."),
-      confirmLabel: "Cancel rollout and publish",
-      tone: "danger",
-    });
-    if (!ok || !dialog) return;
-    await saveGroup(mode, true);
-  }
-
-  /** The 409 version_conflict way out: refetch the group and refill the
-   *  editor — discarding local edits only after the operator agrees. */
-  async function reloadDialogGroup() {
-    if (!dialog?.id) return;
-    if (dialogDirty()) {
-      const ok = await confirm({
-        title: "Discard your edits and reload?",
-        message:
-          "The form is refilled with what is stored now, so your unsaved changes here are lost. " +
-          "Note them down first if you want to re-apply them on top.",
-        confirmLabel: "Discard and reload",
-        tone: "danger",
-      });
-      if (!ok || !dialog?.id) return;
-    }
-    const id = dialog.id;
-    dialogBusy = true;
-    dialogError = "";
-    try {
-      const g = await getConfigGroup(id);
-      if (dialog?.id !== id) return; // closed or switched while loading
-      openEdit(g);
-      invalidateEffective();
-      await refresh();
-    } catch (e) {
-      dialogError = errorMessage(e);
-    } finally {
-      dialogBusy = false;
-    }
-  }
-
-  async function removeGroup(g: ConfigGroupOut) {
-    const n = g.member_count;
-    const ok = await confirm({
-      title: `Delete configuration group "${g.name}"?`,
-      message:
-        n > 0
-          ? `${n} member agent(s) stop receiving its keys — each of those keys ` +
-            "falls back to the next-highest group that sets it, or to the " +
-            "agent's built-in default."
-          : undefined,
-      confirmLabel: "Delete group",
-      tone: "danger",
-    });
-    if (!ok) return;
-    groupErr[g.id] = "";
-    try {
-      await deleteConfigGroup(g.id);
-      invalidateEffective();
-      await refresh();
-    } catch (e) {
-      groupErr[g.id] = errorMessage(e);
-    }
-  }
-
-  // --- priority reordering (groups table) ------------------------------------
-  // One POST of the complete non-system order (the server renumbers inside one
-  // transaction, so ties and a third group's number can never decide the
-  // result). Arrows rather than a drag handle: no DnD dependency. Deliberately
-  // NOT confirm()-guarded — it is a one-click-reversible move whose result is
-  // visible in the row order immediately, and a prompt per arrow press would
-  // make reordering unusable.
-  let reordering = $state(false);
-  /** Global is pinned at priority 0 and is never part of the movable run. */
-  const reorderable = $derived(groups.filter((g) => !g.is_system));
-
-  async function reorderGroup(g: ConfigGroupOut, dir: -1 | 1) {
-    const ids = reorderedIds(groups, g.id, dir);
-    if (!ids) return;
-    reordering = true;
-    reorderErr[g.id] = "";
-    try {
-      await reorderConfigGroups(ids);
-    } catch (e) {
-      // A 422 (the list moved under us: a group was added or deleted) says
-      // why in plain words; the refresh below shows the real order.
-      reorderErr[g.id] = `reorder ${g.name}: ${errorMessage(e)}`;
-    } finally {
-      invalidateEffective();
-      await refresh();
-      reordering = false;
-    }
-  }
-
-  // --- live rollouts card ----------------------------------------------------
-  let rolloutBusy = $state<Record<string, boolean>>({});
-
-  /** One table for both kinds of live rollout: configuration rollouts first,
-   *  then phased binary releases, each row tagged with its kind. */
-  type RolloutRow =
-    | { kind: "config"; key: string; r: RolloutOut }
-    | { kind: "release"; key: string; r: ReleaseRolloutOut };
-  const rolloutRows = $derived<RolloutRow[]>([
-    ...rollouts.map((r) => ({ kind: "config" as const, key: `config:${r.id}`, r })),
-    ...relRollouts.map((r) => ({ kind: "release" as const, key: `release:${r.id}`, r })),
-  ]);
-
-  async function promoteRollout(r: RolloutOut) {
-    const ok = await confirm({
-      title: `Promote "${r.group_name}" to the next tier now?`,
-      message:
-        `Version ${r.target_version} immediately reaches the next tier's share ` +
-        "of the fleet instead of waiting out the configured delay. This cannot " +
-        "be un-promoted — a tier only ever widens.",
-      confirmLabel: "Promote now",
-    });
-    if (!ok) return;
-    rolloutBusy[r.id] = true;
-    rolloutErr[r.id] = "";
-    try {
-      await promoteConfigRollout(r.id);
-      invalidateEffective();
-      await refresh();
-    } catch (e) {
-      rolloutErr[r.id] = `promote ${r.group_name}: ${errorMessage(e)}`;
-      await refresh();
-    } finally {
-      rolloutBusy[r.id] = false;
-    }
-  }
-
-  async function cancelRollout(r: RolloutOut) {
-    const ok = await confirm({
-      title: `Cancel the rollout of version ${r.target_version} for "${r.group_name}"?`,
-      message:
-        `The group stays on its current version, so the ${r.covered_percent}% of ` +
-        "agents already covered ROLL BACK to it on their next poll. The version " +
-        "itself is kept — start a new rollout, or publish it immediately, to " +
-        "deliver it later.",
-      confirmLabel: "Cancel rollout",
-      cancelLabel: "Keep rolling out",
-    });
-    if (!ok) return;
-    rolloutBusy[r.id] = true;
-    rolloutErr[r.id] = "";
-    try {
-      await cancelConfigRollout(r.id);
-      invalidateEffective();
-      await refresh();
-    } catch (e) {
-      rolloutErr[r.id] = `cancel ${r.group_name}: ${errorMessage(e)}`;
-      await refresh();
-    } finally {
-      rolloutBusy[r.id] = false;
-    }
-  }
 </script>
 
 <!-- Honesty chip: the setting is validated, stored and delivered over the config
@@ -2074,14 +378,14 @@
     <Badge tone={ONLINE_TONE[online]}>{online === "online" ? "online" : "offline"}</Badge>
     <span
       class="text-xs tabular-nums text-muted"
-      title="Last heartbeat: every authenticated request from the agent (command poll ~60s, update poll, replication) refreshes it.">{lastSeenText(a.last_seen_at, now)}</span>
+      title="Last heartbeat: every authenticated request from the agent (command poll ~60s, update poll, replication) refreshes it.">{lastSeenText(a.last_seen_at, c.now)}</span>
     {#if a.health?.suspended}
       <span title="Operator-suspended: this agent is not scanning or replicating (self-reported at its last check-in). It still polls for commands — resume it with the actions on the right."><Badge tone="warn">suspended</Badge></span>
     {/if}
-    {#if sweeping.has(a.id)}
+    {#if c.sweeping.has(a.id)}
       <span title="A re-extract sweep is queued or running: the agent is re-running extraction over its existing index and re-emitting the metadata. It resumes across restarts, so this can stay up for hours on a large library."><Badge tone="accent">re-extracting</Badge></span>
     {/if}
-    {#if rehashing.has(a.id)}
+    {#if c.rehashing.has(a.id)}
       <span title="A hash migration is queued or running: the agent is re-reading every indexed file in the 64-128 KiB band to correct hashes computed before the 2026-07-18 fix. Expect sustained disk/network I/O on that machine; it resumes across restarts, so this can stay up for hours."><Badge tone="accent">re-hashing</Badge></span>
     {/if}
     {#if a.health?.central_maintenance}
@@ -2110,7 +414,7 @@
      viewer names it where the provenance actually matters. -->
 {#snippet agentGroupsCell(a: AgentOut)}
   <div class="flex flex-wrap gap-1">
-    {#each groupsOf(a) as g (g.id)}
+    {#each c.groupsOf(a) as g (g.id)}
       <span title={`Priority ${g.priority} — a higher priority applies later and wins the keys it sets. Current version ${g.current_version}.`}><Badge>{g.name}</Badge></span>
     {:else}
       <span class="text-2xs text-muted" title="This agent is only in the implicit Global group, so it receives the fleet-wide baseline and nothing else.">Global only</span>
@@ -2138,59 +442,59 @@
     <Button
       size="sm"
       variant="ghost"
-      aria-expanded={expanded === a.id}
-      aria-controls={expanded === a.id ? detailsId(a.id) : undefined}
+      aria-expanded={c.expanded === a.id}
+      aria-controls={c.expanded === a.id ? c.detailsId(a.id) : undefined}
       data-details-for={a.id}
       title="Show what this agent can actually do (advertised capabilities + host tools) and which of its effective policy settings it will ignore."
-      onclick={() => toggleDetail(a)}>{expanded === a.id ? "hide" : "details"}</Button>
+      onclick={() => c.toggleDetail(a)}>{c.expanded === a.id ? "hide" : "details"}</Button>
     {#if actionGate(a.status) === "pending"}
       <!-- No bound certificate yet: a command would sit queued (the server
            refuses with agent_pending), so none is offered. Revoke still is. -->
       <span
         class="self-center text-2xs text-muted"
         title="This agent has enrolled but has not checked in with its certificate yet. Commands become available once it does.">waiting for first check-in</span>
-      <Button size="sm" variant="danger" onclick={() => dropAgent(a.id, a.name)}>revoke</Button>
+      <Button size="sm" variant="danger" onclick={() => c.dropAgent(a.id, a.name)}>revoke</Button>
     {:else if actionGate(a.status) === "actions"}
       {#if a.update_available && !a.update_pending && !a.capabilities?.container}
         <Button
           size="sm"
           variant="ghost"
-          disabled={updating[a.id]}
+          disabled={c.updating[a.id]}
           title={`Queue an update to ${a.update_target} — applied at the agent's next check-in (~1 min)`}
-          onclick={() => updateAgentNow(a.id, a.name)}>update</Button>
+          onclick={() => c.updateAgentNow(a.id, a.name)}>update</Button>
       {/if}
       <Button
         size="sm"
         variant="ghost"
-        disabled={suspending[a.id]}
+        disabled={c.suspending[a.id]}
         title={a.health?.suspended
           ? "Queue a resume — the agent restarts scanning + replication at its next check-in (~1 min)"
           : "Queue a suspend — the agent stops scanning + replicating at its next check-in (~1 min); it keeps checking in so it can be resumed"}
-        onclick={() => toggleSuspend(a)}>{a.health?.suspended ? "resume" : "suspend"}</Button>
+        onclick={() => c.toggleSuspend(a)}>{a.health?.suspended ? "resume" : "suspend"}</Button>
       <Button
         size="sm"
         variant="ghost"
-        disabled={maintaining[a.id]}
+        disabled={c.maintaining[a.id]}
         title="Queue a local maintenance pass: compact the agent's index (VACUUM), prune already-replicated outbox rows, sweep stale temp files. Runs at its next check-in; follow it in the command history under this row's details."
-        onclick={() => maintainAgent(a)}>maintain</Button>
+        onclick={() => c.maintainAgent(a)}>maintain</Button>
       <Button
         size="sm"
         variant="ghost"
-        disabled={reconciling[a.id]}
+        disabled={c.reconciling[a.id]}
         title="Queue an immediate full-manifest consistency sweep: the agent checks each root's complete index against central and re-syncs any drift (deletions missed while offline included). Normally automatic — the agent also catches up at startup when its last sweep is overdue — this is the run-it-now handle. Sets the 'Last reconcile' watermark that gates recycle-bin purge of this agent's items."
-        onclick={() => reconcileNow(a)}>{reconciling[a.id] ? "queuing…" : "reconcile"}</Button>
+        onclick={() => c.reconcileNow(a)}>{c.reconciling[a.id] ? "queuing…" : "reconcile"}</Button>
       <Button
         size="sm"
         variant="ghost"
-        disabled={inventorying[a.id]}
+        disabled={c.inventorying[a.id]}
         title="Queue one host inventory run now — the same command the group schedule fires: this agent's effective group collectors (stat / owner / perms / permissions …) over the group's paths or preset. Permission snapshots, the drift report and the item-detail Permissions section all come from this. Runs at the agent's next check-in (~1 min); follow it in the command history under this row's details."
-        onclick={() => inventoryNow(a)}>{inventorying[a.id] ? "queuing…" : "inventory"}</Button>
+        onclick={() => c.inventoryNow(a)}>{c.inventorying[a.id] ? "queuing…" : "inventory"}</Button>
       <Button
         size="sm"
         variant="ghost"
-        disabled={reextracting[a.id] || sweeping.has(a.id)}
+        disabled={c.reextracting[a.id] || c.sweeping.has(a.id)}
         title="Re-run extraction across this agent's EXISTING index and re-emit the metadata — the catch-up for items scanned before extraction (or before ffprobe/exiftool/poppler/tesseract) was available on that host. Only extracted metadata is re-sent; file contents never leave the agent. Resumable, and a repeat run at an unchanged extraction configuration does nothing."
-        onclick={() => reextract(a)}>{sweeping.has(a.id) ? "sweeping…" : "re-extract"}</Button>
+        onclick={() => c.reextract(a)}>{c.sweeping.has(a.id) ? "sweeping…" : "re-extract"}</Button>
       <!-- QH-T6, next to re-extract because they are the same SHAPE of action
            (an hours-long resumable sweep of the agent's existing index) even
            though they repair different things. The band/max_items knobs live
@@ -2200,19 +504,19 @@
       <Button
         size="sm"
         variant="ghost"
-        disabled={rehashingNow[a.id] || rehashing.has(a.id)}
+        disabled={c.rehashingNow[a.id] || c.rehashing.has(a.id)}
         title="Re-read every indexed file between 64 KiB and 128 KiB on this agent and correct its hashes. Files in that band were under-hashed before 2026-07-18 (only the first 64 KiB was read), which produced false duplicate detections; the agent's ordinary scan will never revisit them, because their size and modification time have not changed. Re-reads whole files for hours — only the rows whose hash is actually wrong are re-sent, and file contents never leave the agent. Open 'details' to change the size band."
-        onclick={() => rehashSweep(a)}>{rehashing.has(a.id) ? "re-hashing…" : "re-hash"}</Button>
-      <Button size="sm" variant="danger" onclick={() => dropAgent(a.id, a.name)}>revoke</Button>
+        onclick={() => c.rehashSweep(a)}>{c.rehashing.has(a.id) ? "re-hashing…" : "re-hash"}</Button>
+      <Button size="sm" variant="danger" onclick={() => c.dropAgent(a.id, a.name)}>revoke</Button>
     {/if}
     <Button
       size="sm"
       variant="danger"
       title="Hard delete — only while the agent owns no libraries/items"
-      onclick={() => purgeAgent(a.id, a.name)}>delete</Button>
+      onclick={() => c.purgeAgent(a.id, a.name)}>delete</Button>
   </div>
-  {#if rowErr[a.id]}
-    <Alert tone="danger" class="mt-1 text-left" onDismiss={() => (rowErr[a.id] = "")}>{rowErr[a.id]}</Alert>
+  {#if c.rowErr[a.id]}
+    <Alert tone="danger" class="mt-1 text-left" onDismiss={() => (c.rowErr[a.id] = "")}>{c.rowErr[a.id]}</Alert>
   {/if}
 {/snippet}
 
@@ -2238,13 +542,13 @@
 {#snippet tokenActionsCell(t: EnrollmentTokenOut)}
   <div class="flex flex-wrap justify-end gap-1">
     {#if t.status === "active"}
-      <Button size="sm" variant="danger" onclick={() => dropToken(t.token_hash)}>revoke</Button>
+      <Button size="sm" variant="danger" onclick={() => c.dropToken(t.token_hash)}>revoke</Button>
     {:else}
-      <Button size="sm" variant="danger" onclick={() => dropToken(t.token_hash, true)}>delete</Button>
+      <Button size="sm" variant="danger" onclick={() => c.dropToken(t.token_hash, true)}>delete</Button>
     {/if}
   </div>
-  {#if tokenErr[t.token_hash]}
-    <Alert tone="danger" class="mt-1 text-left" onDismiss={() => (tokenErr[t.token_hash] = "")}>{tokenErr[t.token_hash]}</Alert>
+  {#if c.tokenErr[t.token_hash]}
+    <Alert tone="danger" class="mt-1 text-left" onDismiss={() => (c.tokenErr[t.token_hash] = "")}>{c.tokenErr[t.token_hash]}</Alert>
   {/if}
 {/snippet}
 
@@ -2309,31 +613,31 @@
         <Button
           size="sm"
           variant="ghost"
-          disabled={rolloutBusy[r.id]}
+          disabled={c.rolloutBusy[r.id]}
           title="Advance to the next tier immediately instead of waiting out its delay."
-          onclick={() => promoteRollout(r)}>promote now</Button>
+          onclick={() => c.promoteRollout(r)}>promote now</Button>
       {/if}
       <Button
         size="sm"
         variant="danger"
-        disabled={rolloutBusy[r.id]}
+        disabled={c.rolloutBusy[r.id]}
         title="Stop the rollout. The group stays on its current version, so agents already covered roll BACK to it on their next poll."
-        onclick={() => cancelRollout(r)}>cancel</Button>
+        onclick={() => c.cancelRollout(r)}>cancel</Button>
     {:else}
       {@const r = row.r}
       {#if r.status === "running"}
-        <Button size="sm" variant="ghost" disabled={rolloutBusy[r.id]} onclick={() => promoteRelRollout(r)}>promote now</Button>
+        <Button size="sm" variant="ghost" disabled={c.rolloutBusy[r.id]} onclick={() => c.promoteRelRollout(r)}>promote now</Button>
       {/if}
       <Button
         size="sm"
         variant="danger"
-        disabled={rolloutBusy[r.id]}
+        disabled={c.rolloutBusy[r.id]}
         title="Stop OFFERING this version to agents not yet covered. Nothing rolls back — a binary already swapped in stays."
-        onclick={() => cancelRelRollout(r)}>cancel</Button>
+        onclick={() => c.cancelRelRollout(r)}>cancel</Button>
     {/if}
   </div>
-  {#if rolloutErr[row.r.id]}
-    <Alert tone="danger" class="mt-1 text-left" onDismiss={() => (rolloutErr[row.r.id] = "")}>{rolloutErr[row.r.id]}</Alert>
+  {#if c.rolloutErr[row.r.id]}
+    <Alert tone="danger" class="mt-1 text-left" onDismiss={() => (c.rolloutErr[row.r.id] = "")}>{c.rolloutErr[row.r.id]}</Alert>
   {/if}
 {/snippet}
 
@@ -2357,20 +661,20 @@
         size="sm"
         variant="ghost"
         aria-label="Apply {g.name} earlier"
-        disabled={reordering || reorderable[0]?.id === g.id}
+        disabled={c.reordering || c.reorderable[0]?.id === g.id}
         title="Apply this group EARLIER (lower priority), so groups below it can override it."
-        onclick={() => reorderGroup(g, -1)}><span aria-hidden="true">↑</span></Button>
+        onclick={() => c.reorderGroup(g, -1)}><span aria-hidden="true">↑</span></Button>
       <Button
         size="sm"
         variant="ghost"
         aria-label="Apply {g.name} later"
-        disabled={reordering || reorderable[reorderable.length - 1]?.id === g.id}
+        disabled={c.reordering || c.reorderable[c.reorderable.length - 1]?.id === g.id}
         title="Apply this group LATER (higher priority), so it overrides the groups above it."
-        onclick={() => reorderGroup(g, 1)}><span aria-hidden="true">↓</span></Button>
+        onclick={() => c.reorderGroup(g, 1)}><span aria-hidden="true">↓</span></Button>
     {/if}
   </span>
-  {#if reorderErr[g.id]}
-    <Alert tone="danger" class="mt-1" onDismiss={() => (reorderErr[g.id] = "")}>{reorderErr[g.id]}</Alert>
+  {#if c.reorderErr[g.id]}
+    <Alert tone="danger" class="mt-1" onDismiss={() => (c.reorderErr[g.id] = "")}>{c.reorderErr[g.id]}</Alert>
   {/if}
 {/snippet}
 
@@ -2400,13 +704,13 @@
 
 {#snippet groupActionsCell(g: ConfigGroupOut)}
   <div class="flex flex-wrap justify-end gap-1">
-    <Button size="sm" onclick={() => openEdit(g)}>edit</Button>
+    <Button size="sm" onclick={() => c.openEdit(g)}>edit</Button>
     {#if !g.is_system}
-      <Button size="sm" variant="danger" onclick={() => removeGroup(g)}>delete</Button>
+      <Button size="sm" variant="danger" onclick={() => c.removeGroup(g)}>delete</Button>
     {/if}
   </div>
-  {#if groupErr[g.id]}
-    <Alert tone="danger" class="mt-1 text-left" onDismiss={() => (groupErr[g.id] = "")}>{groupErr[g.id]}</Alert>
+  {#if c.groupErr[g.id]}
+    <Alert tone="danger" class="mt-1 text-left" onDismiss={() => (c.groupErr[g.id] = "")}>{c.groupErr[g.id]}</Alert>
   {/if}
 {/snippet}
 
@@ -2414,7 +718,7 @@
 {#snippet historyVersionCell(h: ConfigVersionOut)}
   <span class="inline-flex items-center gap-1 tabular-nums">
     v{h.version}
-    {#if h.version === dialog?.currentVersion}<Badge tone="ok">current</Badge>{/if}
+    {#if h.version === c.dialog?.currentVersion}<Badge tone="ok">current</Badge>{/if}
   </span>
 {/snippet}
 
@@ -2439,18 +743,18 @@
     <Button
       size="sm"
       variant="ghost"
-      aria-expanded={historyOpenSeq === h.seq}
-      aria-controls={historyOpenSeq === h.seq ? historyJsonId(h.seq) : undefined}
+      aria-expanded={c.historyOpenSeq === h.seq}
+      aria-controls={c.historyOpenSeq === h.seq ? c.historyJsonId(h.seq) : undefined}
       data-json-for={h.seq}
-      onclick={() => toggleHistoryJson(h)}>
-      {historyOpenSeq === h.seq ? "hide" : "view JSON"}
+      onclick={() => c.toggleHistoryJson(h)}>
+      {c.historyOpenSeq === h.seq ? "hide" : "view JSON"}
     </Button>
-    {#if h.version !== dialog?.currentVersion}
+    {#if h.version !== c.dialog?.currentVersion}
       <Button
         size="sm"
-        disabled={dialogBusy}
+        disabled={c.dialogBusy}
         title="Copy this snapshot forward as a new version and publish it immediately."
-        onclick={() => restoreVersion(h)}>restore this version</Button>
+        onclick={() => c.restoreVersion(h)}>restore this version</Button>
     {/if}
   </div>
 {/snippet}
@@ -2460,16 +764,16 @@
     <h2 class="text-lg font-semibold">Agents</h2>
     <span class="text-xs text-muted">distributed fleet</span>
     <div class="grow"></div>
-    <Button size="sm" onclick={refresh}>Refresh</Button>
+    <Button size="sm" onclick={c.refresh}>Refresh</Button>
   </div>
 
-  {#if !loaded && loadError}
+  {#if !c.loaded && c.loadError}
     <!-- The first load failed: nothing on this page is trustworthy yet. -->
-    <StateBlock state="error" message={loadError} onRetry={refresh} />
+    <StateBlock state="error" message={c.loadError} onRetry={c.refresh} />
   {:else}
-  {#if loadError}
+  {#if c.loadError}
     <!-- A later refresh failed: the data below is the last good copy. -->
-    <Alert tone="danger" class="mt-3" onDismiss={() => (loadError = "")}>{loadError}</Alert>
+    <Alert tone="danger" class="mt-3" onDismiss={() => (c.loadError = "")}>{c.loadError}</Alert>
   {/if}
 
   <!-- Status header: fleet count tiles (auto-refresh ~15s) -->
@@ -2478,29 +782,29 @@
       <div class="flex items-center gap-2 text-xs text-muted">
         <span class="h-2 w-2 rounded-full bg-ok"></span>Connected
       </div>
-      <div class="mt-1 text-3xl font-bold tabular-nums text-ok">{summary?.connected ?? "—"}</div>
+      <div class="mt-1 text-3xl font-bold tabular-nums text-ok">{c.summary?.connected ?? "—"}</div>
     </div>
     <div class="rounded-panel border border-border p-3">
       <div class="flex items-center gap-2 text-xs text-muted">
         <span class="h-2 w-2 rounded-full bg-muted"></span>Disconnected
       </div>
-      <div class="mt-1 text-3xl font-bold tabular-nums text-muted">{summary?.disconnected ?? "—"}</div>
+      <div class="mt-1 text-3xl font-bold tabular-nums text-muted">{c.summary?.disconnected ?? "—"}</div>
     </div>
     <div class="rounded-panel border border-border p-3">
       <div class="flex items-center gap-2 text-xs text-muted">
         <span class="h-2 w-2 rounded-full bg-warn"></span>Pending
       </div>
-      <div class="mt-1 text-3xl font-bold tabular-nums text-warn">{summary?.pending ?? "—"}</div>
+      <div class="mt-1 text-3xl font-bold tabular-nums text-warn">{c.summary?.pending ?? "—"}</div>
     </div>
     <div class="rounded-panel border border-border p-3">
       <div class="flex items-center gap-2 text-xs text-muted">
         <span class="h-2 w-2 rounded-full bg-danger"></span>Revoked
       </div>
-      <div class="mt-1 text-3xl font-bold tabular-nums text-danger">{summary?.revoked ?? "—"}</div>
+      <div class="mt-1 text-3xl font-bold tabular-nums text-danger">{c.summary?.revoked ?? "—"}</div>
     </div>
   </div>
-  {#if summary}
-    <p class="mt-1 text-xs text-muted">{summary.total} agent(s) total.</p>
+  {#if c.summary}
+    <p class="mt-1 text-xs text-muted">{c.summary.total} agent(s) total.</p>
   {/if}
 
   <!-- Per-agent detail panel: what this agent can DO (its advertised capability
@@ -2529,7 +833,7 @@
       <!-- The chip comes from ./hostTools, the SAME helper the capability row
            uses: one verdict vocabulary, one set of tooltips, no third opinion
            invented here. -->
-      {@const chip = toolChip(t.name, caps, a.tool_verdicts, toolMinimums)}
+      {@const chip = toolChip(t.name, caps, a.tool_verdicts, c.toolMinimums)}
       <span title={chip.title}><Badge tone={TOOL_CHIP_TONE[chip.tone]}>{t.verdict}{t.verdict === "outdated" ? " ⚠" : ""}</Badge></span>
     {/snippet}
     {#snippet modulePathCell(m: AgentAboutModule)}
@@ -2555,11 +859,11 @@
         <Button
           size="sm"
           variant="ghost"
-          disabled={!!cmdCancelling[r.id]}
-          onclick={() => cancelCommand(a, r)}>{cmdCancelling[r.id] ? "Cancelling…" : "Cancel"}</Button>
+          disabled={!!c.cmdCancelling[r.id]}
+          onclick={() => c.cancelCommand(a, r)}>{c.cmdCancelling[r.id] ? "Cancelling…" : "Cancel"}</Button>
       {/if}
-      {#if cmdCancelErr[r.id]}
-        <Alert tone="danger" class="mt-1 text-left" onDismiss={() => (cmdCancelErr[r.id] = "")}>{cmdCancelErr[r.id]}</Alert>
+      {#if c.cmdCancelErr[r.id]}
+        <Alert tone="danger" class="mt-1 text-left" onDismiss={() => (c.cmdCancelErr[r.id] = "")}>{c.cmdCancelErr[r.id]}</Alert>
       {/if}
     {/snippet}
     {#snippet moduleVersionCell(m: AgentAboutModule)}
@@ -2594,7 +898,7 @@
                  (`tool_verdicts`), ./hostTools turns that into a tone + tooltip,
                  and `unknown` is styled like neither good nor bad news because
                  an ffmpeg git build is usually the newest one in the fleet. -->
-            {@const chip = toolChip(tool, caps, a.tool_verdicts, toolMinimums)}
+            {@const chip = toolChip(tool, caps, a.tool_verdicts, c.toolMinimums)}
             <!-- The version stays INLINE rather than tooltip-only: it is the
                  fact an operator compares across rows. -->
             <span title={chip.title}>
@@ -2633,7 +937,7 @@
           </span>
         </div>
         <div class="mt-1.5 flex flex-wrap gap-2">
-          {#each groups as g (g.id)}
+          {#each c.groups as g (g.id)}
             <Checkbox
               size="sm"
               class="rounded-control border border-border px-2 py-1"
@@ -2642,37 +946,37 @@
               title={g.is_system
                 ? "The permanent Global group. Every agent is a member and it always applies first, so it is the fleet-wide baseline every other group overrides. It cannot be left."
                 : `Priority ${g.priority} — a higher priority applies later and wins any key it sets. ${g.member_count} member agent(s).`}
-              checked={g.is_system || memberIds(a).includes(g.id)}
-              disabled={g.is_system || savingMembers[a.id] || a.status === "revoked"}
-              onchange={(e) => toggleMembership(a, g.id, e.currentTarget.checked)} />
+              checked={g.is_system || c.memberIds(a).includes(g.id)}
+              disabled={g.is_system || c.savingMembers[a.id] || a.status === "revoked"}
+              onchange={(e) => c.toggleMembership(a, g.id, e.currentTarget.checked)} />
           {/each}
         </div>
-        {#if membersDirty(a)}
+        {#if c.membersDirty(a)}
           <div class="mt-1.5 flex items-center gap-2">
-            <Button size="sm" variant="primary" disabled={savingMembers[a.id]} onclick={() => saveMembership(a)}>
-              {savingMembers[a.id] ? "Saving…" : "Save membership"}
+            <Button size="sm" variant="primary" disabled={c.savingMembers[a.id]} onclick={() => c.saveMembership(a)}>
+              {c.savingMembers[a.id] ? "Saving…" : "Save membership"}
             </Button>
-            <Button size="sm" variant="ghost" onclick={() => delete memberDraft[a.id]}>discard</Button>
+            <Button size="sm" variant="ghost" onclick={() => delete c.memberDraft[a.id]}>discard</Button>
           </div>
         {/if}
-        {#if memberErr[a.id]}
-          <Alert tone="danger" class="mt-1.5" onDismiss={() => (memberErr[a.id] = "")}>{memberErr[a.id]}</Alert>
+        {#if c.memberErr[a.id]}
+          <Alert tone="danger" class="mt-1.5" onDismiss={() => (c.memberErr[a.id] = "")}>{c.memberErr[a.id]}</Alert>
         {/if}
       </div>
 
       <!-- Effective extraction policy + the ignored-settings verdict -->
       <div class="border-t border-border pt-2">
         <span class="font-medium text-muted">Effective content-extraction settings</span>
-        {#if effLoading[a.id]}
+        {#if c.effLoading[a.id]}
           <StateBlock state="loading" compact message="Loading the effective configuration…" />
-        {:else if effError[a.id]}
+        {:else if c.effError[a.id]}
           <StateBlock
             state="error"
             compact
-            message="Could not load the effective configuration: {effError[a.id]}"
-            onRetry={() => loadEffective(a.id)} />
-        {:else if effective[a.id]}
-          {@const eff = effective[a.id]}
+            message="Could not load the effective configuration: {c.effError[a.id]}"
+            onRetry={() => c.loadEffective(a.id)} />
+        {:else if c.effective[a.id]}
+          {@const eff = c.effective[a.id]}
           {@const merged = policyOf(eff)}
           {@const ignored = ignoredPolicySettings(merged, caps)}
           <div class="mt-1 flex flex-wrap gap-x-5 gap-y-1">
@@ -2705,17 +1009,17 @@
            version that supplied it. Opt-in inside an already-expanded panel —
            ~40 keys with badges is a wall, and the extraction summary above
            answers the common question on its own. -->
-      {#if effective[a.id]}
-        {@const eff = effective[a.id]}
+      {#if c.effective[a.id]}
+        {@const eff = c.effective[a.id]}
         <div class="border-t border-border pt-2">
           <div class="flex flex-wrap items-center gap-2">
             <Button
               size="sm"
               variant="ghost"
-              aria-expanded={!!effFull[a.id]}
+              aria-expanded={!!c.effFull[a.id]}
               title="Every key of the document this agent receives on its next poll, after all of its groups have been merged — with the group and version each value came from."
-              onclick={() => (effFull[a.id] = !effFull[a.id])}>
-              <span aria-hidden="true">{effFull[a.id] ? "▾" : "▸"}</span> Effective configuration
+              onclick={() => (c.effFull[a.id] = !c.effFull[a.id])}>
+              <span aria-hidden="true">{c.effFull[a.id] ? "▾" : "▸"}</span> Effective configuration
             </Button>
             <span class="text-muted" title="The delivered generation: max(version seq) across the group snapshots that composed this document. The agent echoes it back on its next poll.">
               generation <b class="tabular-nums text-fg">{eff.generation}</b>
@@ -2732,7 +1036,7 @@
             <span class="font-mono text-muted" title="First 12 hex of the sha256 over the canonical document — the same hash that rides the delivery ETag.">{eff.hash}</span>
           </div>
 
-          {#if effFull[a.id]}
+          {#if c.effFull[a.id]}
             <!-- Computed ONCE for the whole report: the verdict walks the tool
                  matrix, and re-deriving it per field would run it ~30 times. -->
             {@const merged = policyOf(eff)}
@@ -2830,8 +1134,8 @@
               max="131072"
               placeholder="65537"
               bind:value={
-                () => bandOf(a.id).min,
-                (v) => (rehashBand[a.id] = { ...bandOf(a.id), min: String(v ?? "") })
+                () => c.bandOf(a.id).min,
+                (v) => (c.rehashBand[a.id] = { ...c.bandOf(a.id), min: String(v ?? "") })
               } />
           </Field>
           <Field label="max" class="w-28">
@@ -2842,8 +1146,8 @@
               max="131072"
               placeholder="131072"
               bind:value={
-                () => bandOf(a.id).max,
-                (v) => (rehashBand[a.id] = { ...bandOf(a.id), max: String(v ?? "") })
+                () => c.bandOf(a.id).max,
+                (v) => (c.rehashBand[a.id] = { ...c.bandOf(a.id), max: String(v ?? "") })
               } />
           </Field>
           <Field label="max files" class="w-28">
@@ -2854,8 +1158,8 @@
               placeholder="all"
               title="Stop after this many candidate files and leave the cursor there; the next run resumes from it. Leave blank to sweep the whole band in one command."
               bind:value={
-                () => bandOf(a.id).items,
-                (v) => (rehashBand[a.id] = { ...bandOf(a.id), items: String(v ?? "") })
+                () => c.bandOf(a.id).items,
+                (v) => (c.rehashBand[a.id] = { ...c.bandOf(a.id), items: String(v ?? "") })
               } />
           </Field>
         </div>
@@ -2886,19 +1190,19 @@
             { key: "reason", label: "Failure reason", cell: cmdReasonCell },
             { key: "actions", label: "Actions", align: "right", cell: cmdActionsCell },
           ]}
-          rows={(cmdHistory[a.id] ?? []).map(commandRow)}
+          rows={(c.cmdHistory[a.id] ?? []).map(commandRow)}
           rowKey={(r) => r.id}
-          loading={!!cmdLoading[a.id]}
-          error={cmdError[a.id] || null}
-          onRetry={() => refreshCommands(a.id)}
+          loading={!!c.cmdLoading[a.id]}
+          error={c.cmdError[a.id] || null}
+          onRetry={() => c.refreshCommands(a.id)}
           emptyMessage="No commands have been queued for this agent." />
-        {#if cmdMore[a.id]}
+        {#if c.cmdMore[a.id]}
           <Button
             size="sm"
             variant="ghost"
             class="mt-1"
-            disabled={!!cmdOlderBusy[a.id]}
-            onclick={() => olderCommands(a.id)}>{cmdOlderBusy[a.id] ? "Loading…" : "Show older commands"}</Button>
+            disabled={!!c.cmdOlderBusy[a.id]}
+            onclick={() => c.olderCommands(a.id)}>{c.cmdOlderBusy[a.id] ? "Loading…" : "Show older commands"}</Button>
         {/if}
       </div>
 
@@ -2912,34 +1216,34 @@
           <Button
             size="sm"
             variant="ghost"
-            aria-expanded={!!aboutOpen[a.id]}
+            aria-expanded={!!c.aboutOpen[a.id]}
             title="This agent's build stack, its Go module dependencies, and its host tools with version, resolved path and how each measures up to the recommended minimum. All self-reported on its command poll — central never queries an agent."
-            onclick={() => toggleAbout(a)}>
-            <span aria-hidden="true">{aboutOpen[a.id] ? "▾" : "▸"}</span> About / versions
+            onclick={() => c.toggleAbout(a)}>
+            <span aria-hidden="true">{c.aboutOpen[a.id] ? "▾" : "▸"}</span> About / versions
           </Button>
-          {#if about[a.id]}
+          {#if c.about[a.id]}
             <Button
               size="sm"
               variant="ghost"
               title="Copy the whole report as a Markdown table — paste it straight into a bug report."
-              onclick={() => copyAbout(a)}>Copy as Markdown</Button>
-            {#if aboutCopied === a.id}
+              onclick={() => c.copyAbout(a)}>Copy as Markdown</Button>
+            {#if c.aboutCopied === a.id}
               <span class="text-2xs text-accent-text" role="status">copied</span>
             {/if}
           {/if}
         </div>
 
-        {#if aboutOpen[a.id]}
-          {#if aboutLoading[a.id]}
+        {#if c.aboutOpen[a.id]}
+          {#if c.aboutLoading[a.id]}
             <StateBlock state="loading" compact message="Loading this agent's About report…" />
-          {:else if aboutError[a.id]}
+          {:else if c.aboutError[a.id]}
             <StateBlock
               state="error"
               compact
-              message="Could not load this agent's About report: {aboutError[a.id]}"
-              onRetry={() => loadAbout(a)} />
-          {:else if about[a.id]}
-            {@const rep = about[a.id]}
+              message="Could not load this agent's About report: {c.aboutError[a.id]}"
+              onRetry={() => c.loadAbout(a)} />
+          {:else if c.about[a.id]}
+            {@const rep = c.about[a.id]}
             {@const mods = modulesSummary(rep)}
             {#if !rep.reported}
               <!-- Not an error and not zeros: an enrolled agent that has not
@@ -3014,15 +1318,15 @@
                 <Button
                   size="sm"
                   variant="ghost"
-                  aria-expanded={!!modulesOpen[a.id]}
+                  aria-expanded={!!c.modulesOpen[a.id]}
                   disabled={!rep.modules?.length}
                   title="Every Go module linked into this agent binary. A Go binary is statically linked, so this list IS what is running — not a manifest of what was requested."
-                  onclick={() => (modulesOpen[a.id] = !modulesOpen[a.id])}>
-                  <span aria-hidden="true">{modulesOpen[a.id] ? "▾" : "▸"}</span> Go modules
+                  onclick={() => (c.modulesOpen[a.id] = !c.modulesOpen[a.id])}>
+                  <span aria-hidden="true">{c.modulesOpen[a.id] ? "▾" : "▸"}</span> Go modules
                 </Button>
                 <span class={ABOUT_TONE_CLASS[mods.tone]} title={mods.hint}>{mods.text}</span>
               </div>
-              {#if modulesOpen[a.id] && rep.modules?.length}
+              {#if c.modulesOpen[a.id] && rep.modules?.length}
                 <ScrollRegion label="Go modules of {a.name}" class="mt-1 max-h-80">
                   <DataTable
                     caption="Go modules of {a.name}"
@@ -3070,11 +1374,11 @@
         { key: "agent_version", label: "Version", cell: agentVersionCell },
         { key: "actions", label: "Actions", align: "right", cell: agentActionsCell },
       ]}
-      rows={agents}
+      rows={c.agents}
       rowKey={(a) => a.id}
-      loading={!loaded}
+      loading={!c.loaded}
       emptyMessage="No agents registered. Enrol an agent to see it here." />
-    {#if agentsTotal > 0}
+    {#if c.agentsTotal > 0}
       <!-- The Config groups column's legend (it used to be a header tooltip). -->
       <p class="mt-2 text-xs text-muted">
         <b>Config groups</b> lists the configuration groups each agent belongs to,
@@ -3084,19 +1388,19 @@
       </p>
       <div class="mt-2 flex flex-wrap items-center gap-3 text-xs text-muted">
         <span>
-          {agentsOffset + 1}–{Math.min(agentsOffset + AGENTS_PAGE, agentsTotal)} of {agentsTotal}
+          {c.agentsOffset + 1}–{Math.min(c.agentsOffset + AGENTS_PAGE, c.agentsTotal)} of {c.agentsTotal}
         </span>
-        <Button size="sm" onclick={() => agentsPage(-1)} disabled={agentsOffset === 0}>Prev</Button>
-        <Button size="sm" onclick={() => agentsPage(1)} disabled={agentsOffset + AGENTS_PAGE >= agentsTotal}>Next</Button>
+        <Button size="sm" onclick={() => c.agentsPage(-1)} disabled={c.agentsOffset === 0}>Prev</Button>
+        <Button size="sm" onclick={() => c.agentsPage(1)} disabled={c.agentsOffset + AGENTS_PAGE >= c.agentsTotal}>Next</Button>
       </div>
     {/if}
-    {#each agents as a (a.id)}
-      {#if expanded === a.id}
-        <section id={detailsId(a.id)} aria-labelledby="{detailsId(a.id)}-heading" class="mt-3">
+    {#each c.agents as a (a.id)}
+      {#if c.expanded === a.id}
+        <section id={c.detailsId(a.id)} aria-labelledby="{c.detailsId(a.id)}-heading" class="mt-3">
           <div class="mb-2 flex items-center gap-2">
-            <h4 id="{detailsId(a.id)}-heading" tabindex="-1" class="text-sm font-semibold">Details — {a.name}</h4>
+            <h4 id="{c.detailsId(a.id)}-heading" tabindex="-1" class="text-sm font-semibold">Details — {a.name}</h4>
             <span class="grow"></span>
-            <Button size="sm" variant="ghost" onclick={() => hideDetail(a)}>Hide</Button>
+            <Button size="sm" variant="ghost" onclick={() => c.hideDetail(a)}>Hide</Button>
           </div>
           {@render agentDetail(a)}
         </section>
@@ -3133,14 +1437,14 @@
         title="The configuration groups the enrolling agent joins, by NAME (a token is minted before the agent exists, so there is nothing to assign ids to yet). Global is joined automatically — selecting nothing is a complete answer, not an unconfigured one. A name that no longer exists at enrollment time is skipped rather than failing the enrollment.">
         <legend class="text-xs font-medium text-fg">configuration groups (joined at enrollment)</legend>
         <div class="mt-1 flex flex-wrap gap-2 text-xs">
-          {#each groups.filter((g) => !g.is_system) as g (g.id)}
+          {#each c.groups.filter((g) => !g.is_system) as g (g.id)}
             <Checkbox
               size="sm"
               class="rounded-control border border-border px-2 py-1"
               label={g.name}
               title={`Priority ${g.priority}. ${g.member_count} member agent(s) today.`}
-              checked={newGroupNames.includes(g.name)}
-              onchange={(e) => toggleMintGroup(g.name, e.currentTarget.checked)} />
+              checked={c.newGroupNames.includes(g.name)}
+              onchange={(e) => c.toggleMintGroup(g.name, e.currentTarget.checked)} />
           {:else}
             <span class="text-muted">No groups beyond Global — the agent enrolls into the fleet-wide baseline.</span>
           {/each}
@@ -3152,21 +1456,21 @@
           min="1"
           placeholder="60"
           title="How long the minted token stays usable, in minutes. The token is single-use as well as short-lived: central consumes it on a successful enrollment. Range 1–1440. Blank uses the server default (60 minutes)."
-          bind:value={newTtl} />
+          bind:value={c.newTtl} />
       </Field>
-      <Button variant="primary" disabled={minting} onclick={mint}>Mint token</Button>
+      <Button variant="primary" disabled={c.minting} onclick={c.mint}>Mint token</Button>
     </div>
-    {#if mintErr}
-      <Alert tone="danger" class="mt-2" onDismiss={() => (mintErr = "")}>{mintErr}</Alert>
+    {#if c.mintErr}
+      <Alert tone="danger" class="mt-2" onDismiss={() => (c.mintErr = "")}>{c.mintErr}</Alert>
     {/if}
 
-    {#if minted}
+    {#if c.minted}
       <Alert tone="warn" class="mt-2" title="Copy this token now — it will not be shown again.">
         <div class="mt-1 flex items-center gap-2">
-          <code class="grow break-all font-mono text-xs">{minted.token}</code>
-          <Button size="sm" onclick={copyMinted}>{mintedCopied ? "Copied" : "Copy"}</Button>
+          <code class="grow break-all font-mono text-xs">{c.minted.token}</code>
+          <Button size="sm" onclick={c.copyMinted}>{c.mintedCopied ? "Copied" : "Copy"}</Button>
         </div>
-        <p class="mt-1 text-xs">Expires {fmt(minted.expires_at)}</p>
+        <p class="mt-1 text-xs">Expires {fmt(c.minted.expires_at)}</p>
       </Alert>
     {/if}
 
@@ -3178,20 +1482,20 @@
           <Input
             title="Writes agent_name into the sidecar — the friendly name this agent shows under in the fleet table. Left blank, the agent uses the device's own hostname."
             placeholder="(auto from hostname)"
-            bind:value={insName} />
+            bind:value={c.insName} />
         </Field>
         <fieldset
           title="Records these configuration groups on the enrollment token (and as config_group_names in the sidecar), so the agent joins them at enrollment instead of needing an assignment afterwards. Global is implicit.">
           <legend class="text-xs font-medium text-fg">configuration groups</legend>
           <div class="mt-1 flex flex-wrap gap-2 text-xs">
-            {#each groups.filter((g) => !g.is_system) as g (g.id)}
+            {#each c.groups.filter((g) => !g.is_system) as g (g.id)}
               <Checkbox
                 size="sm"
                 class="rounded-control border border-border px-2 py-1"
                 label={g.name}
                 title={`Priority ${g.priority}. ${g.member_count} member agent(s) today.`}
-                checked={insGroupIds.includes(g.id)}
-                onchange={(e) => toggleInsGroup(g.id, e.currentTarget.checked)} />
+                checked={c.insGroupIds.includes(g.id)}
+                onchange={(e) => c.toggleInsGroup(g.id, e.currentTarget.checked)} />
             {:else}
               <span class="text-muted">Global only</span>
             {/each}
@@ -3200,30 +1504,30 @@
         <Field label="log level" class="w-40">
           <Select
             title="Writes log_level into the sidecar. This is the ONE log-level setting a shipped agent actually reads (the per-group Log level below is stored but not yet enforced). The host can still override it with FILEARR_AGENT_LOG_LEVEL or -log-level; the sidecar is the lowest-precedence source. Takes effect at agent start. (default) leaves the key out, so the agent uses info."
-            bind:value={insLogLevel}>
+            bind:value={c.insLogLevel}>
             <option value="">(default)</option>
             {#each AGENT_LOG_LEVELS as lvl}
               <option value={lvl}>{lvl}</option>
             {/each}
           </Select>
         </Field>
-        <Button variant="primary" disabled={issuing} onclick={issueInstaller}>Generate</Button>
+        <Button variant="primary" disabled={c.issuing} onclick={c.issueInstaller}>Generate</Button>
       </div>
-      {#if installerErr}
-        <Alert tone="danger" class="mt-2" onDismiss={() => (installerErr = "")}>{installerErr}</Alert>
+      {#if c.installerErr}
+        <Alert tone="danger" class="mt-2" onDismiss={() => (c.installerErr = "")}>{c.installerErr}</Alert>
       {/if}
 
-      {#if installer}
+      {#if c.installer}
         <Alert tone="warn" class="mt-3">
           <div class="flex flex-wrap items-center gap-2">
             <p class="font-medium">Sidecar (<code class="font-mono">filearr-agent.json</code>) — contains a show-once token.</p>
             <span class="grow"></span>
-            <span class="text-xs">Token expires {fmt(installer.expires_at)}</span>
+            <span class="text-xs">Token expires {fmt(c.installer.expires_at)}</span>
           </div>
-          <pre class="mt-2 max-h-64 overflow-auto rounded-control bg-surface p-2 font-mono text-xs text-fg">{sidecarJson}</pre>
+          <pre class="mt-2 max-h-64 overflow-auto rounded-control bg-surface p-2 font-mono text-xs text-fg">{c.sidecarJson}</pre>
           <div class="mt-2 flex flex-wrap gap-2">
-            <Button size="sm" onclick={copySidecar}>{sidecarCopied ? "Copied" : "Copy JSON"}</Button>
-            <Button size="sm" variant="primary" onclick={downloadSidecar}>Download filearr-agent.json</Button>
+            <Button size="sm" onclick={c.copySidecar}>{c.sidecarCopied ? "Copied" : "Copy JSON"}</Button>
+            <Button size="sm" variant="primary" onclick={c.downloadSidecar}>Download filearr-agent.json</Button>
           </div>
 
           <div class="mt-3">
@@ -3232,11 +1536,11 @@
               <div class="mt-1.5">
                 <div class="flex items-center gap-2">
                   <span class="w-16 text-xs">{label}</span>
-                  <Button size="sm" aria-label="Copy the {label} one-liner" onclick={() => copyHint(os as "windows" | "linux" | "macos")}>
-                    {hintCopied === os ? "Copied" : "Copy"}
+                  <Button size="sm" aria-label="Copy the {label} one-liner" onclick={() => c.copyHint(os as "windows" | "linux" | "macos")}>
+                    {c.hintCopied === os ? "Copied" : "Copy"}
                   </Button>
                 </div>
-                <pre class="mt-1 overflow-auto rounded-control bg-surface p-2 font-mono text-2xs text-fg">{installer.install_hint[os as "windows" | "linux" | "macos"]}</pre>
+                <pre class="mt-1 overflow-auto rounded-control bg-surface p-2 font-mono text-2xs text-fg">{c.installer.install_hint[os as "windows" | "linux" | "macos"]}</pre>
               </div>
             {/each}
             <p class="mt-1 text-2xs">
@@ -3261,9 +1565,9 @@
         { key: "expires_at", label: "expires", cell: tokenExpiresCell },
         { key: "actions", label: "Actions", align: "right", cell: tokenActionsCell },
       ]}
-      rows={tokens}
+      rows={c.tokens}
       rowKey={(t) => t.token_hash}
-      loading={!loaded}
+      loading={!c.loaded}
       emptyMessage="No enrollment tokens. Mint one above to enrol an agent." />
   </div>
 
@@ -3273,14 +1577,14 @@
   <div class="mt-8 flex flex-wrap items-center gap-3">
     <Button
       title="Phase a NEW agent binary through the fleet in tiers (e.g. 10% now, 50% in an hour, everyone an hour later) instead of every agent taking it on its next poll. Uses the same stable agent-id buckets as configuration rollouts. auto_update, the update window and update_not_before still gate first; the per-agent update action still bypasses everything."
-      onclick={openRelForm}>Phased release rollout…</Button>
-    {#if offerableVersions.length}
-      <span class="text-xs text-muted">central is currently offering: {offerableVersions.join(", ")}</span>
+      onclick={c.openRelForm}>Phased release rollout…</Button>
+    {#if c.offerableVersions.length}
+      <span class="text-xs text-muted">central is currently offering: {c.offerableVersions.join(", ")}</span>
     {:else}
       <span class="text-xs text-muted">no agent is behind central's version right now</span>
     {/if}
   </div>
-  {#if relFormOpen}
+  {#if c.relFormOpen}
     <div class="mt-3 rounded-panel border border-border p-4">
       <div class="flex flex-wrap items-end gap-3">
         <Field label="version" class="w-56">
@@ -3288,19 +1592,19 @@
             class="font-mono"
             list="offerable-versions"
             title="A version central can offer: its baked agent version (shown above) or an uploaded signed release. Anything else is refused."
-            bind:value={relVersion} />
+            bind:value={c.relVersion} />
         </Field>
         <datalist id="offerable-versions">
-          {#each offerableVersions as v (v)}<option value={v}></option>{/each}
+          {#each c.offerableVersions as v (v)}<option value={v}></option>{/each}
         </datalist>
         <Field label="start at (optional)" class="w-56">
           <Input
             type="datetime-local"
             title="When the first tier activates. Blank starts at central's next minute tick. Interpreted in this browser's timezone and sent as UTC."
-            bind:value={relStartsAt} />
+            bind:value={c.relStartsAt} />
         </Field>
       </div>
-      {#each relTiers as t, i (i)}
+      {#each c.relTiers as t, i (i)}
         <div class="mt-2 flex flex-wrap items-end gap-2">
           <span class="pb-1.5 text-xs text-muted">Tier {i + 1}</span>
           <Field label="percent" class="w-24">
@@ -3309,33 +1613,33 @@
           <Field label="delay (minutes)" class="w-28">
             <Input type="number" min="0" bind:value={t.delay_minutes} />
           </Field>
-          <Button size="sm" variant="ghost" aria-label="Remove tier {i + 1}" onclick={() => (relTiers = relTiers.filter((_, j) => j !== i))}>remove</Button>
-          <span class="pb-1.5 text-2xs text-muted">≈ {tierEtaMinutes(relTiers, i)} min after start</span>
+          <Button size="sm" variant="ghost" aria-label="Remove tier {i + 1}" onclick={() => (c.relTiers = c.relTiers.filter((_, j) => j !== i))}>remove</Button>
+          <span class="pb-1.5 text-2xs text-muted">≈ {tierEtaMinutes(c.relTiers, i)} min after start</span>
         </div>
       {/each}
       <div class="mt-3 flex flex-wrap items-center gap-3">
         <Button
           size="sm"
-          disabled={relTiers.length >= MAX_ROLLOUT_TIERS}
-          onclick={() => { const last = relTiers[relTiers.length - 1]; relTiers = [...relTiers, { percent: Math.min(100, (last?.percent ?? 0) + 25), delay_minutes: 60 }]; }}>+ add tier</Button>
+          disabled={c.relTiers.length >= MAX_ROLLOUT_TIERS}
+          onclick={() => { const last = c.relTiers[c.relTiers.length - 1]; c.relTiers = [...c.relTiers, { percent: Math.min(100, (last?.percent ?? 0) + 25), delay_minutes: 60 }]; }}>+ add tier</Button>
         <div class="grow"></div>
-        <Button variant="ghost" onclick={() => (relFormOpen = false)}>Cancel</Button>
+        <Button variant="ghost" onclick={() => (c.relFormOpen = false)}>Cancel</Button>
         <Button
           variant="primary"
-          disabled={relBusy || !!relTierError || !relVersion.trim()}
-          onclick={submitRelRollout}>Start rollout</Button>
+          disabled={c.relBusy || !!c.relTierError || !c.relVersion.trim()}
+          onclick={c.submitRelRollout}>Start rollout</Button>
       </div>
-      {#if relTierError}
+      {#if c.relTierError}
         <!-- Live validation of the tier list; it clears as the tiers are fixed. -->
-        <Alert tone="danger" class="mt-2">{relTierError}</Alert>
+        <Alert tone="danger" class="mt-2">{c.relTierError}</Alert>
       {/if}
-      {#if relErr}
-        <Alert tone="danger" class="mt-2" onDismiss={() => (relErr = "")}>{relErr}</Alert>
+      {#if c.relErr}
+        <Alert tone="danger" class="mt-2" onDismiss={() => (c.relErr = "")}>{c.relErr}</Alert>
       {/if}
     </div>
   {/if}
 
-  {#if rolloutRows.length}
+  {#if c.rolloutRows.length}
     <div class="mt-4 rounded-panel border border-border p-4">
       <div class="flex flex-wrap items-center gap-3">
         <h3 class="font-medium">Rollouts in flight</h3>
@@ -3355,7 +1659,7 @@
           { key: "next", label: "Next promotion", cell: rolloutNextCell },
           { key: "actions", label: "Actions", align: "right", cell: rolloutActionsCell },
         ]}
-        rows={rolloutRows}
+        rows={c.rolloutRows}
         rowKey={(row) => row.key} />
     </div>
   {/if}
@@ -3366,7 +1670,7 @@
       <h3 class="font-medium">Configuration groups</h3>
       <span class="text-xs text-muted">layered per key, lowest priority first</span>
       <div class="grow"></div>
-      <Button variant="primary" onclick={openCreate}>New group</Button>
+      <Button variant="primary" onclick={c.openCreate}>New group</Button>
     </div>
     <p class="mt-1 text-xs text-muted">
       Rows are listed in <b>merge order</b>: each group applies over the ones
@@ -3390,9 +1694,9 @@
         { key: "description", label: "Description", cell: groupDescriptionCell },
         { key: "actions", label: "Actions", align: "right", cell: groupActionsCell },
       ]}
-      rows={groups}
+      rows={c.groups}
       rowKey={(g) => g.id}
-      loading={!loaded}
+      loading={!c.loaded}
       emptyMessage="No configuration groups yet. Create one with New group." />
     <!-- Legends for the Priority and Version columns (formerly header tooltips). -->
     <dl class="mt-2 grid gap-1 text-xs text-muted sm:grid-cols-[auto_1fr] sm:gap-x-3">
@@ -3415,9 +1719,9 @@
   <button
     type="button"
     class="flex w-full items-baseline gap-2 rounded-control border border-border px-3 py-2 text-left hover:bg-surface-3"
-    aria-expanded={!!openSections[id]}
-    onclick={() => toggleSection(id)}>
-    <span class="text-muted" aria-hidden="true">{openSections[id] ? "▾" : "▸"}</span>
+    aria-expanded={!!c.openSections[id]}
+    onclick={() => c.toggleSection(id)}>
+    <span class="text-muted" aria-hidden="true">{c.openSections[id] ? "▾" : "▸"}</span>
     <span class="text-sm font-medium">{label}</span>
     <span class="text-xs text-muted">{blurb}</span>
   </button>
@@ -3427,33 +1731,33 @@
      A successful save sets it to null, which closes without asking; every user
      dismissal (Escape, backdrop, ×, Cancel → close()) asks "Discard changes?"
      first while the form differs from what was opened. -->
-<Modal open={!!dialog} onClose={() => (dialog = null)} dirty={dialogDirty} size="xl" title={dialogTitle}>
+<Modal open={!!c.dialog} onClose={() => (c.dialog = null)} dirty={c.dialogDirty} size="xl" title={c.dialogTitle}>
   {#snippet children()}
-    {#if dialog}{@render groupDialogBody(dialog)}{/if}
+    {#if c.dialog}{@render groupDialogBody(c.dialog)}{/if}
   {/snippet}
   {#snippet footer({ close })}
-    {#if dialog}
-      {#if dialogError}
+    {#if c.dialog}
+      {#if c.dialogError}
         <!-- Save, publish and restore errors: in the footer beside the buttons
              that raised them, which stay in view while the body scrolls. -->
-        <Alert tone="danger" class="w-full" onDismiss={() => (dialogError = "")}>{dialogError}</Alert>
+        <Alert tone="danger" class="w-full" onDismiss={() => (c.dialogError = "")}>{c.dialogError}</Alert>
       {/if}
-      {#if dialogConflict?.kind === "version"}
-        <Alert tone="warn" class="w-full" onDismiss={() => (dialogConflict = null)}>
+      {#if c.dialogConflict?.kind === "version"}
+        <Alert tone="warn" class="w-full" onDismiss={() => (c.dialogConflict = null)}>
           <span class="inline-flex flex-wrap items-center gap-2">
-            Changed by someone else{dialogConflict.latest !== null ? ` (now v${dialogConflict.latest})` : ""} — reload to see it; nothing was saved.
-            <Button size="sm" disabled={dialogBusy} onclick={reloadDialogGroup}>Reload</Button>
+            Changed by someone else{c.dialogConflict.latest !== null ? ` (now v${c.dialogConflict.latest})` : ""} — reload to see it; nothing was saved.
+            <Button size="sm" disabled={c.dialogBusy} onclick={c.reloadDialogGroup}>Reload</Button>
           </span>
         </Alert>
-      {:else if dialogConflict?.kind === "rollout"}
-        <Alert tone="warn" class="w-full" onDismiss={() => (dialogConflict = null)}>
+      {:else if c.dialogConflict?.kind === "rollout"}
+        <Alert tone="warn" class="w-full" onDismiss={() => (c.dialogConflict = null)}>
           <span class="inline-flex flex-wrap items-center gap-2">
-            A rollout of version {dialogConflict.targetVersion ?? "?"} is {dialogConflict.status} for this group, so nothing was published.
-            <Button size="sm" variant="danger" disabled={dialogBusy} onclick={() => supersedeAndPublish(conflictMode)}>Cancel rollout and publish</Button>
+            A rollout of version {c.dialogConflict.targetVersion ?? "?"} is {c.dialogConflict.status} for this group, so nothing was published.
+            <Button size="sm" variant="danger" disabled={c.dialogBusy} onclick={() => c.supersedeAndPublish(c.conflictMode)}>Cancel rollout and publish</Button>
           </span>
         </Alert>
       {/if}
-      {#if !historyView}{@render groupDialogFooter(dialog, close)}{/if}
+      {#if !c.historyView}{@render groupDialogFooter(c.dialog, close)}{/if}
     {/if}
   {/snippet}
 </Modal>
@@ -3466,20 +1770,20 @@
         title="The version uncovered members receive today. Every publish writes a NEW version — nothing is ever rewritten in place.">
         v{d.currentVersion}{d.latestVersion > d.currentVersion ? ` (v${d.latestVersion} published)` : ""} · {d.memberCount} member{d.memberCount === 1 ? "" : "s"}
       </span>
-      {#if !historyView}
+      {#if !c.historyView}
         <Button
           size="sm"
           variant="ghost"
           title="Past versions of this group's document, newest first — with a one-click restore that republishes an old snapshot as a new version."
-          onclick={openHistory}>history</Button>
+          onclick={c.openHistory}>history</Button>
       {/if}
     </div>
   {/if}
 
-  {#if dialogRollout}
+  {#if c.dialogRollout}
     <Alert tone="warn" live={false} class="mb-3 text-xs">
-      <b>A rollout of version {dialogRollout.target_version} is live</b>
-      ({describeRollout(dialogRollout)}). A new version cannot be published
+      <b>A rollout of version {c.dialogRollout.target_version} is live</b>
+      ({describeRollout(c.dialogRollout)}). A new version cannot be published
       beside it: Save is refused, then offers to cancel the rollout and publish
       (the agents it already covered fall back with everyone else). Name,
       description and priority edits are not blocked. To let it finish, manage
@@ -3487,12 +1791,12 @@
     </Alert>
   {/if}
 
-  {#if historyView}
+  {#if c.historyView}
     <!-- In-dialog history view. Deliberately a VIEW rather than a second
          modal: restoring re-seeds the form behind it, so stacking two
          dialogs would hide the thing that just changed. -->
     <div>
-      <Button size="sm" variant="ghost" onclick={() => (historyView = false)}>← back to editing</Button>
+      <Button size="sm" variant="ghost" onclick={() => (c.historyView = false)}>← back to editing</Button>
       <DataTable
           class="mt-2"
           caption="Version history of {d.name}"
@@ -3505,25 +1809,25 @@
             { key: "created_at", label: "Written", cell: historyWrittenCell },
             { key: "actions", label: "Actions", align: "right", cell: historyActionsCell },
           ]}
-          rows={historyRows}
+          rows={c.historyRows}
           rowKey={(h) => h.seq}
-          loading={historyLoading}
-          error={historyError ? `Could not load the history: ${historyError}` : null}
-          onRetry={openHistory}
+          loading={c.historyLoading}
+          error={c.historyError ? `Could not load the history: ${c.historyError}` : null}
+          onRetry={c.openHistory}
           emptyMessage="No versions recorded for this group. Save a change to start its history." />
-      {#if historyRows.length}
+      {#if c.historyRows.length}
         <p class="mt-2 text-xs text-muted">
           <b>Generation</b> is the fleet-wide generation counter a snapshot advanced —
           the number an agent echoes back as its applied generation.
         </p>
       {/if}
-      {#each historyRows as h (h.seq)}
-        {#if historyOpenSeq === h.seq}
-          <section id={historyJsonId(h.seq)} aria-labelledby="{historyJsonId(h.seq)}-heading" class="mt-2">
+      {#each c.historyRows as h (h.seq)}
+        {#if c.historyOpenSeq === h.seq}
+          <section id={c.historyJsonId(h.seq)} aria-labelledby="{c.historyJsonId(h.seq)}-heading" class="mt-2">
             <div class="flex items-center gap-2">
-              <h4 id="{historyJsonId(h.seq)}-heading" tabindex="-1" class="text-xs font-semibold">Version {h.version} — settings and policy</h4>
+              <h4 id="{c.historyJsonId(h.seq)}-heading" tabindex="-1" class="text-xs font-semibold">Version {h.version} — settings and policy</h4>
               <span class="grow"></span>
-              <Button size="sm" variant="ghost" onclick={() => hideHistoryJson(h)}>Hide</Button>
+              <Button size="sm" variant="ghost" onclick={() => c.hideHistoryJson(h)}>Hide</Button>
             </div>
             <pre class="mt-1 max-h-72 overflow-auto rounded-control bg-surface-3 p-2 font-mono text-2xs text-fg">{JSON.stringify(
                 { settings: h.settings, policy: h.policy },
@@ -3538,7 +1842,7 @@
     <div class="flex flex-col gap-3">
       <!-- General: the only section open on entry. -->
       {@render sectionHead("general", "General", "Name, description and merge priority.")}
-      {#if openSections.general}
+      {#if c.openSections.general}
         <div class="flex flex-col gap-3 rounded-control border border-border p-3">
           {#if d.isSystem}
             <Alert tone="info" live={false} class="text-xs">
@@ -3587,7 +1891,7 @@
       </Alert>
 
       {@render sectionHead("delivery", SETTINGS_SECTIONS[0].label, SETTINGS_SECTIONS[0].blurb)}
-      {#if openSections.delivery}
+      {#if c.openSections.delivery}
         <div class="flex flex-wrap gap-4 rounded-control border border-border p-3">
           <Field
             label="Log level"
@@ -3606,7 +1910,7 @@
       {/if}
 
       {@render sectionHead("surface", SETTINGS_SECTIONS[1].label, SETTINGS_SECTIONS[1].blurb)}
-      {#if openSections.surface}
+      {#if c.openSections.surface}
         <div class="rounded-control border border-border p-3">
           <p class="text-xs text-muted">
             Inherit = this group says nothing, so a lower-priority group or the
@@ -3648,7 +1952,7 @@
       {/if}
 
       {@render sectionHead("inventory", SETTINGS_SECTIONS[2].label, SETTINGS_SECTIONS[2].blurb)}
-      {#if openSections.inventory}
+      {#if c.openSections.inventory}
         <div class="rounded-control border border-border p-3">
           <div class="flex flex-wrap items-center gap-2">
             <Checkbox
@@ -3663,14 +1967,14 @@
             class="mt-2"
             size="sm"
             label="Write the inventory block in this group"
-            description={invForced
+            description={c.invForced
               ? "written: a field below is set"
               : d.invWrite
                 ? "written even with everything off — switches inventory OFF for members a lower-priority group turns it on for"
                 : "not written: this group says nothing about inventory, so a lower-priority group decides"}
             title="An inventory block overrides the inventory block of every lower-priority group for shared members, even one with inventory off. That is how a group switches inventory off. Set any field below and the block is written anyway; tick this to write it with everything at its default."
-            disabled={invForced}
-            checked={d.invWrite || invForced}
+            disabled={c.invForced}
+            checked={d.invWrite || c.invForced}
             onchange={(e) => (d.invWrite = e.currentTarget.checked)} />
           <!-- Collectors. The master switch above gates whether ANY of this runs,
                so the block dims (the page-family idiom — cf. AlertsPage's
@@ -3689,25 +1993,25 @@
               {/if}
             </div>
 
-            {#if collectorEditor.mode === "loading"}
+            {#if c.collectorEditor.mode === "loading"}
               <div title="Fetching GET /agents/inventory-collectors — the shipped catalogue plus every collector your enrolled agents advertise. Only requested when this dialog opens, because it is admin-only and costs a query over the agents table.">
                 <StateBlock state="loading" compact message="Loading the collector catalogue…" />
               </div>
-            {:else if collectorEditor.mode === "list"}
+            {:else if c.collectorEditor.mode === "list"}
               <div class="mt-1 flex flex-col gap-1.5">
-                {#each collectorEditor.choices as c (c.name)}
-                  {@const st = collectorStanding(c)}
+                {#each c.collectorEditor.choices as col (col.name)}
+                  {@const st = collectorStanding(col)}
                   <!-- Raw <label> + checkbox, not Checkbox: the label carries
                        markup (the collector's id, a standing chip, platforms). -->
                   <label class="flex items-start gap-2 rounded-control border border-border p-2" title={st.note}>
-                    <input type="checkbox" class="mt-1 size-4 shrink-0 accent-accent" checked={c.checked}
-                      onchange={(e) => setCollector(c.name, e.currentTarget.checked)} />
+                    <input type="checkbox" class="mt-1 size-4 shrink-0 accent-accent" checked={col.checked}
+                      onchange={(e) => c.setCollector(col.name, e.currentTarget.checked)} />
                     <span class="min-w-0">
                       <span class="flex flex-wrap items-center gap-1.5">
-                        <span class="text-sm text-fg">{c.label}</span>
-                        <code class="font-mono text-2xs text-muted">{c.name}</code>
+                        <span class="text-sm text-fg">{col.label}</span>
+                        <code class="font-mono text-2xs text-muted">{col.name}</code>
                         {#if st.kind === "active"}
-                          <Badge>{c.advertisedBy} agent{c.advertisedBy === 1 ? "" : "s"}</Badge>
+                          <Badge>{col.advertisedBy} agent{col.advertisedBy === 1 ? "" : "s"}</Badge>
                         {:else if st.kind === "unmatched"}
                           <!-- Amber, not disabled: "nothing in your fleet reports
                                this" is a warning, never a prohibition — the host
@@ -3717,20 +2021,20 @@
                           <Badge tone="info">{st.chip}</Badge>
                         {/if}
                       </span>
-                      <span class="mt-0.5 block text-xs text-muted">{c.description}</span>
-                      {#if c.described}
-                        <span class="mt-0.5 block text-2xs text-muted">{c.platforms.length ? c.platforms.join(" · ") : "platform not recorded"} — cost: {c.cost}</span>
+                      <span class="mt-0.5 block text-xs text-muted">{col.description}</span>
+                      {#if col.described}
+                        <span class="mt-0.5 block text-2xs text-muted">{col.platforms.length ? col.platforms.join(" · ") : "platform not recorded"} — cost: {col.cost}</span>
                       {/if}
                     </span>
                   </label>
                 {/each}
               </div>
 
-              {#if preservedUnknownCollectors(collectorEditor).length}
+              {#if preservedUnknownCollectors(c.collectorEditor).length}
                 <p class="mt-1.5 text-2xs text-info"
                   title="These names are stored on this group but are neither described by this Filearr release nor advertised by any enrolled agent. They are kept exactly as stored and re-sent on save — dropping them would silently discard configuration. Untick one to actually remove it.">
                   Kept from this group's saved settings, unrecognised here:
-                  <code class="font-mono">{preservedUnknownCollectors(collectorEditor).join(", ")}</code>
+                  <code class="font-mono">{preservedUnknownCollectors(c.collectorEditor).join(", ")}</code>
                 </p>
               {/if}
 
@@ -3738,26 +2042,26 @@
                    collector for an agent build that has not rolled out yet is a
                    legitimate thing to want, and central stores free strings. -->
               <div class="mt-2 flex flex-wrap items-end gap-2">
-                <Field label="Add another collector" error={collectorAddError || undefined} class="w-56">
+                <Field label="Add another collector" error={c.collectorAddError || undefined} class="w-56">
                   <Input
                     size="sm"
                     class="font-mono"
                     title="Add a collector name that is neither in this release's catalogue nor advertised by any enrolled agent — for example when pre-configuring a group for an agent build you have not rolled out yet. Stored verbatim; an agent that does not implement it simply ignores it. Max 128 characters."
                     placeholder="other-collector"
-                    bind:value={collectorAdd}
-                    onkeydown={(e) => { if (e.key === "Enter") { e.preventDefault(); addCollector(); } }} />
+                    bind:value={c.collectorAdd}
+                    onkeydown={(e) => { if (e.key === "Enter") { e.preventDefault(); c.addCollector(); } }} />
                 </Field>
                 <Button
                   size="sm"
                   title="Add the typed name to the list as a ticked, unrecognised collector. Central never validates the vocabulary, so this always works; the name only does something on an agent build that implements it."
-                  onclick={addCollector}>+ add another</Button>
+                  onclick={c.addCollector}>+ add another</Button>
               </div>
             {:else}
               <!-- Catalogue fetch failed. Falling back to the free-text field is
                    the honest degradation: an empty checkbox list would read as
                    "no collectors exist" and invite saving an emptied group. -->
               <Alert tone="warn" class="mt-1 text-xs">
-                Could not load the collector list ({collectorEditor.reason}) — editing
+                Could not load the collector list ({c.collectorEditor.reason}) — editing
                 as text instead. Known names: <code class="font-mono">stat</code>,
                 <code class="font-mono">owner</code>, <code class="font-mono">perms</code>,
                 <code class="font-mono">placeholder</code>, plus anything a newer agent
@@ -3788,7 +2092,7 @@
               <div class="mt-2">
                 <ScheduleField value={d.invScheduleCron || null} offsetMinutes={0}
                   tzLabel={invTzLabel(d.invScheduleTz)} dstNote={false}
-                  onChange={(c) => { if (dialog) dialog.invScheduleCron = c ?? ""; }} />
+                  onChange={(cron) => { if (c.dialog) c.dialog.invScheduleCron = cron ?? ""; }} />
               </div>
               <div class="mt-2 grid gap-2 sm:grid-cols-2">
                 <Field label="Time zone">
@@ -3854,12 +2158,12 @@
             size="sm"
             variant="ghost"
             class="mt-3"
-            aria-expanded={advancedOpen}
-            onclick={() => (advancedOpen = !advancedOpen)}>
-            <span aria-hidden="true">{advancedOpen ? "▾" : "▸"}</span> Advanced: permissions collector
+            aria-expanded={c.advancedOpen}
+            onclick={() => (c.advancedOpen = !c.advancedOpen)}>
+            <span aria-hidden="true">{c.advancedOpen ? "▾" : "▸"}</span> Advanced: permissions collector
             {d.permsConfigured ? "(configured)" : "(not configured)"}
           </Button>
-          {#if advancedOpen}
+          {#if c.advancedOpen}
             <div class="mt-2 rounded-control border border-border p-3">
               <p class="text-xs text-muted">
                 Detailed knobs for the <code class="font-mono">permissions</code>
@@ -3956,7 +2260,7 @@
       {/if}
 
       {@render sectionHead("selections", SETTINGS_SECTIONS[3].label, SETTINGS_SECTIONS[3].blurb)}
-      {#if openSections.selections}
+      {#if c.openSections.selections}
         <div class="rounded-control border border-border p-3">
           <div class="flex items-center gap-2">
             <span class="text-sm font-medium">Scan selections</span>
@@ -3964,7 +2268,7 @@
               <Badge tone="ok">drives scan roots</Badge>
             </span>
             <div class="grow"></div>
-            <Button size="sm" onclick={() => dialog && (dialog.selections = [...dialog.selections, emptySel()])}>+ add selection</Button>
+            <Button size="sm" onclick={() => c.dialog && (c.dialog.selections = [...c.dialog.selections, emptySel()])}>+ add selection</Button>
           </div>
           {#if d.selections.length === 0}
             <StateBlock state="empty" compact message="No selections — the agent falls back to its defaults. Add one to choose its scan roots." />
@@ -3992,7 +2296,7 @@
                   size="sm"
                   variant="ghost"
                   aria-label="Remove selection {i + 1}"
-                  onclick={() => dialog && (dialog.selections = dialog.selections.filter((_, j) => j !== i))}>remove</Button>
+                  onclick={() => c.dialog && (c.dialog.selections = c.dialog.selections.filter((_, j) => j !== i))}>remove</Button>
               </div>
               <Field label="Path specs (one per line — env tokens / globs allowed)" class="mt-2">
                 <Textarea
@@ -4035,11 +2339,11 @@
            aria-label and point at their validation message. -->
       {#each POLICY_SECTIONS as section (section.id)}
         {@render sectionHead(`policy:${section.id}`, section.label, section.blurb)}
-        {#if openSections[`policy:${section.id}`]}
+        {#if c.openSections[`policy:${section.id}`]}
           <div class="rounded-control border border-border p-3">
             {#each sectionFields(section.id) as f (f.key)}
               {@const errId = `${uid}-policy-${f.key}-error`}
-              {@const fieldErr = policyErrors[f.key]}
+              {@const fieldErr = c.policyErrors[f.key]}
               {@const described = fieldErr ? errId : undefined}
               <div class="mt-3 grid gap-2 border-t border-border pt-3 first:mt-0 first:border-t-0 first:pt-0 md:grid-cols-[18rem_1fr]">
                 <div>
@@ -4064,8 +2368,8 @@
                         aria-describedby={described}
                         invalid={!!fieldErr}
                         title={fieldTitle(f)}
-                        value={boolMode(f.key)}
-                        onchange={(e) => setBoolMode(f.key, e.currentTarget.value)}>
+                        value={c.boolMode(f.key)}
+                        onchange={(e) => c.setBoolMode(f.key, e.currentTarget.value)}>
                         <option value="">Inherit (not set)</option>
                         <option value="true">On</option>
                         <option value="false">Off</option>
@@ -4078,7 +2382,7 @@
                       description={f.label}
                       title="Write this key into THIS group's policy section. Unticked leaves it absent, which is not the same as off — the key is then supplied by a lower-priority group, or falls back to {f.fallback}."
                       checked={d.policyForm[f.key]?.set ?? false}
-                      onchange={(e) => setExplicit(f.key, e.currentTarget.checked)} />
+                      onchange={(e) => c.setExplicit(f.key, e.currentTarget.checked)} />
                     {#if d.policyForm[f.key]?.set}
                       {#if f.kind === "int" && f.key === "scan_interval_seconds"}
                         <div class="mt-1 flex flex-wrap items-center gap-2">
@@ -4088,7 +2392,7 @@
                               aria-label="{f.label} — common intervals"
                               title="Common intervals; pick custom to type the seconds."
                               value={intervalPresetValue(d.policyForm[f.key].value)}
-                              onchange={(e) => { if (e.currentTarget.value !== "custom") setPolicyValue(f.key, e.currentTarget.value); }}>
+                              onchange={(e) => { if (e.currentTarget.value !== "custom") c.setPolicyValue(f.key, e.currentTarget.value); }}>
                               {#each INTERVAL_PRESETS as p (p.s)}
                                 <option value={String(p.s)}>{p.label}</option>
                               {/each}
@@ -4106,7 +2410,7 @@
                               invalid={!!fieldErr}
                               title={fieldTitle(f)}
                               value={d.policyForm[f.key].value}
-                              oninput={(e) => setPolicyValue(f.key, e.currentTarget.value)} />
+                              oninput={(e) => c.setPolicyValue(f.key, e.currentTarget.value)} />
                           </div>
                           <span class="text-xs text-muted">seconds</span>
                         </div>
@@ -4122,13 +2426,13 @@
                             invalid={!!fieldErr}
                             title={fieldTitle(f)}
                             value={d.policyForm[f.key].value}
-                            oninput={(e) => setPolicyValue(f.key, e.currentTarget.value)} />
+                            oninput={(e) => c.setPolicyValue(f.key, e.currentTarget.value)} />
                         </div>
                       {:else if f.kind === "cron"}
                         <div class="mt-1 max-w-xl">
                           <ScheduleField value={d.policyForm[f.key].value || null} offsetMinutes={0}
                             tzLabel="the agent's local time" dstNote={false}
-                            onChange={(c) => setPolicyValue(f.key, c ?? "")} />
+                            onChange={(cron) => c.setPolicyValue(f.key, cron ?? "")} />
                           <p class="mt-1 text-2xs text-muted">Times are the agent's own local clock. Off leaves the key set-but-empty (a save error) — untick “set in this group” to inherit instead.</p>
                         </div>
                       {:else if f.kind === "text"}
@@ -4142,22 +2446,22 @@
                             title={fieldTitle(f)}
                             placeholder={f.placeholder ?? ""}
                             value={d.policyForm[f.key].value}
-                            oninput={(e) => setPolicyValue(f.key, e.currentTarget.value)} />
+                            oninput={(e) => c.setPolicyValue(f.key, e.currentTarget.value)} />
                         </div>
-                        {#if f.key === "update_not_before" && !fieldErr && !policyWarns[f.key] && !hasZoneSuffix(d.policyForm[f.key].value)}
+                        {#if f.key === "update_not_before" && !fieldErr && !c.policyWarns[f.key] && !hasZoneSuffix(d.policyForm[f.key].value)}
                           {@const zoned = withZoneSuffix(d.policyForm[f.key].value, browserOffsetAt(d.policyForm[f.key].value))}
                           <p class="mt-1 flex flex-wrap items-center gap-2 text-2xs text-muted">
                             No zone: central reads this in ITS local time zone, not yours.
                             <Button size="sm" variant="ghost"
                               title="Append this browser's UTC offset on that date, so the hold ends at the moment you meant wherever central runs."
-                              onclick={() => setPolicyValue(f.key, zoned)}>use {zoned.slice(d.policyForm[f.key].value.trim().length)} (this browser)</Button>
+                              onclick={() => c.setPolicyValue(f.key, zoned)}>use {zoned.slice(d.policyForm[f.key].value.trim().length)} (this browser)</Button>
                           </p>
                         {/if}
                       {:else if f.kind === "presets"}
                         <!-- Toggle chips (aria-pressed): a bespoke segment-style
                              control, kept raw with token classes. -->
                         <div class="mt-1 flex flex-wrap gap-1">
-                          {#each presetNames as p (p)}
+                          {#each c.presetNames as p (p)}
                             {@const chosen = d.policyForm[f.key].value
                               .split(/[\n,]/)
                               .map((x) => x.trim())
@@ -4172,7 +2476,7 @@
                                   .split(/[\n,]/)
                                   .map((x) => x.trim())
                                   .filter(Boolean);
-                                setPolicyValue(
+                                c.setPolicyValue(
                                   f.key,
                                   (chosen ? cur.filter((x) => x !== p) : [...cur, p]).join(", "),
                                 );
@@ -4188,7 +2492,7 @@
                           title={fieldTitle(f)}
                           placeholder="comma-separated preset names"
                           value={d.policyForm[f.key].value}
-                          oninput={(e) => setPolicyValue(f.key, e.currentTarget.value)} />
+                          oninput={(e) => c.setPolicyValue(f.key, e.currentTarget.value)} />
                       {:else}
                         <Textarea
                           size="sm"
@@ -4200,16 +2504,16 @@
                           title={fieldTitle(f)}
                           placeholder="one per line"
                           value={d.policyForm[f.key].value}
-                          oninput={(e) => setPolicyValue(f.key, e.currentTarget.value)} />
+                          oninput={(e) => c.setPolicyValue(f.key, e.currentTarget.value)} />
                       {/if}
                     {/if}
                   {/if}
                   {#if fieldErr}
                     <p id={errId} class="mt-1 text-2xs text-danger">{fieldErr}</p>
-                  {:else if policyWarns[f.key]}
+                  {:else if c.policyWarns[f.key]}
                     <p class="mt-1 text-2xs text-warn"
                       title="The stored value fails this console's check, but the server accepted it once, so saving other changes is not blocked. Edit it to clear the warning.">
-                      Stored value: {policyWarns[f.key]}
+                      Stored value: {c.policyWarns[f.key]}
                     </p>
                   {/if}
                   {#if !d.policyForm[f.key]?.set}
@@ -4233,7 +2537,7 @@
         "Advanced: fixed and forward-compat policy keys",
         "Raw JSON for keys this console does not model.",
       )}
-      {#if openSections.advanced}
+      {#if c.openSections.advanced}
         <div class="rounded-control border border-border p-3 text-xs">
           <span class="text-sm font-medium">Fixed keys</span>
           <ul class="mt-1 space-y-1 text-muted">
@@ -4247,20 +2551,20 @@
             {/each}
           </ul>
 
-          {#if unknownKeys.length || unparsedKeys.length}
+          {#if c.unknownKeys.length || c.unparsedKeys.length}
             <Alert tone="warn" live={false} class="mt-3 text-xs">
-              {#if unknownKeys.length}
+              {#if c.unknownKeys.length}
                 <p>
-                  <b>{unknownKeys.length} key(s) this console does not model</b>
+                  <b>{c.unknownKeys.length} key(s) this console does not model</b>
                   are in this group and are preserved untouched on save (the
                   policy schema allows forward-compat keys so a newer agent can
-                  read them): <code class="font-mono">{unknownKeys.join(", ")}</code>.
+                  read them): <code class="font-mono">{c.unknownKeys.join(", ")}</code>.
                 </p>
               {/if}
-              {#if unparsedKeys.length}
+              {#if c.unparsedKeys.length}
                 <p class="mt-1">
                   <b>Unexpected value shape</b> for
-                  <code class="font-mono">{unparsedKeys.join(", ")}</code> — the
+                  <code class="font-mono">{c.unparsedKeys.join(", ")}</code> — the
                   fields above show these as “Inherit” but the stored value is
                   kept as-is. Fix them in the raw JSON below.
                 </p>
@@ -4268,10 +2572,10 @@
             </Alert>
           {/if}
 
-          <Button size="sm" class="mt-3" aria-expanded={rawOpen} onclick={openRaw}>{rawOpen ? "Hide" : "Show"} raw policy JSON{rawPending ? " (unapplied edits)" : ""}</Button>
-          {#if rawOpen}
+          <Button size="sm" class="mt-3" aria-expanded={c.rawOpen} onclick={c.openRaw}>{c.rawOpen ? "Hide" : "Show"} raw policy JSON{c.rawPending ? " (unapplied edits)" : ""}</Button>
+          {#if c.rawOpen}
             <p class="mt-2 text-muted">
-              {#if rawPending}
+              {#if c.rawPending}
                 Your raw edit — <b>not applied yet</b>. Apply loads it into the
                 fields (and from then on this pane follows them again); Discard
                 drops it. Save waits until you do one or the other.
@@ -4283,18 +2587,18 @@
                 unknown keys.
               {/if}
             </p>
-            <Field label="Raw policy JSON" error={rawError || undefined} class="mt-1">
+            <Field label="Raw policy JSON" error={c.rawError || undefined} class="mt-1">
               <Textarea
                 size="sm"
                 class="font-mono"
                 rows={10}
                 title="This group's whole policy section, including keys this console does not render (those round-trip untouched). Editing here is how you set a key the form has no field for."
-                value={rawText}
-                oninput={(e) => (rawEdit = e.currentTarget.value === rawLive ? null : e.currentTarget.value)} />
+                value={c.rawText}
+                oninput={(e) => (c.rawEdit = e.currentTarget.value === c.rawLive ? null : e.currentTarget.value)} />
             </Field>
             <div class="mt-1 flex flex-wrap gap-2">
-              <Button size="sm" disabled={!rawPending} onclick={applyRaw}>Apply JSON to the fields</Button>
-              <Button size="sm" variant="ghost" disabled={rawEdit === null} onclick={discardRaw}>Discard raw edits</Button>
+              <Button size="sm" disabled={!c.rawPending} onclick={c.applyRaw}>Apply JSON to the fields</Button>
+              <Button size="sm" variant="ghost" disabled={c.rawEdit === null} onclick={c.discardRaw}>Discard raw edits</Button>
             </div>
           {/if}
         </div>
@@ -4306,14 +2610,14 @@
            and widens coverage by tier, so cancelling it ROLLS BACK the agents
            already covered. The buttons sit in the dialog footer. -->
       <div class="border-t border-border pt-3">
-        {#if shadowedKeys.length}
+        {#if c.shadowedKeys.length}
           <!-- Layering preview, computed client-side because the draft is not
                saved yet. Amber rather than red: being overridden is a normal,
                intended state — it is only a surprise when nobody said so. -->
           <Alert tone="warn" live={false} class="mb-3 text-xs">
             <span title="These keys are set by a group with a HIGHER priority, which applies after this one. For any agent that is in both groups, that group's value wins. Agents in this group but not that one still get the value you set here.">
               <b>Overridden for agents that are also in a higher-priority group:</b>
-              {#each shadowedKeys as s, i (s.key)}{i > 0 ? ", " : " "}<code class="font-mono">{s.key}</code> (by {s.by}){/each}
+              {#each c.shadowedKeys as s, i (s.key)}{i > 0 ? ", " : " "}<code class="font-mono">{s.key}</code> (by {s.by}){/each}
             </span>
           </Alert>
         {/if}
@@ -4326,7 +2630,7 @@
           </Field>
         {/if}
 
-        {#if rolloutOpen}
+        {#if c.rolloutOpen}
           <div class="mt-3 rounded-control border border-border p-3">
             <div class="flex flex-wrap items-center gap-2">
               <span class="text-sm font-medium">Phased rollout</span>
@@ -4335,7 +2639,7 @@
                 to wait after the previous tier
               </span>
               <div class="grow"></div>
-              <Button size="sm" variant="ghost" onclick={() => (rolloutOpen = false)}>cancel rollout</Button>
+              <Button size="sm" variant="ghost" onclick={() => (c.rolloutOpen = false)}>cancel rollout</Button>
             </div>
             <p class="mt-1 text-xs text-muted">
               Coverage is picked by a stable hash of each agent's id, so an agent
@@ -4343,7 +2647,7 @@
               tier keep receiving version {d.currentVersion} until the last
               tier completes.
             </p>
-            {#each tiers as t, i (i)}
+            {#each c.tiers as t, i (i)}
               <div class="mt-2 flex flex-wrap items-end gap-2">
                 <span class="pb-1.5 text-xs text-muted">Tier {i + 1}</span>
                 <Field label="percent" class="w-24">
@@ -4361,28 +2665,28 @@
                     title="How long to wait after the PREVIOUS tier activated before this one does. For tier 1 the wait counts from the rollout's start."
                     bind:value={t.delay_minutes} />
                 </Field>
-                <Button size="sm" variant="ghost" aria-label="Remove tier {i + 1}" onclick={() => (tiers = tiers.filter((_, j) => j !== i))}>remove</Button>
+                <Button size="sm" variant="ghost" aria-label="Remove tier {i + 1}" onclick={() => (c.tiers = c.tiers.filter((_, j) => j !== i))}>remove</Button>
                 <!-- The running sum, because each row's number is a delay after
                      the PREVIOUS tier and operators reliably read it as "minutes
                      from the start". -->
                 <span class="pb-1.5 text-2xs text-muted"
                   title="Cumulative wait from the rollout's start until this tier activates — the sum of every delay up to and including this row.">
-                  ≈ {tierEtaMinutes(tiers, i)} min after start
+                  ≈ {tierEtaMinutes(c.tiers, i)} min after start
                 </span>
               </div>
             {/each}
             <div class="mt-2 flex flex-wrap items-end gap-3">
-              <Button size="sm" disabled={tiers.length >= MAX_ROLLOUT_TIERS} onclick={addTier}>+ add tier</Button>
+              <Button size="sm" disabled={c.tiers.length >= MAX_ROLLOUT_TIERS} onclick={c.addTier}>+ add tier</Button>
               <Field label="start at (optional)" class="w-56">
                 <Input
                   type="datetime-local"
                   title="When the first tier activates. Blank starts at central's next minute tick. Interpreted in this browser's timezone and sent as UTC."
-                  bind:value={rolloutStartsAt} />
+                  bind:value={c.rolloutStartsAt} />
               </Field>
             </div>
-            {#if tierError}
+            {#if c.tierError}
               <!-- Live validation of the tier list; it clears as the tiers are fixed. -->
-              <Alert tone="danger" class="mt-2">{tierError}</Alert>
+              <Alert tone="danger" class="mt-2">{c.tierError}</Alert>
             {/if}
           </div>
         {/if}
@@ -4394,25 +2698,25 @@
 <!-- The dialog's footer row: the key count, Cancel and the publish buttons. -->
 {#snippet groupDialogFooter(d: GroupForm, close: () => void)}
   <span class="mr-auto text-xs text-muted">
-    {policyKeyCount} policy key(s) will be written for this group.
+    {c.policyKeyCount} policy key(s) will be written for this group.
   </span>
   <Button onclick={close}>Cancel</Button>
-  {#if d.id !== null && !rolloutOpen}
+  {#if d.id !== null && !c.rolloutOpen}
     <Button
       title="Publish the new version behind a tiered schedule instead of delivering it to every member at once."
-      onclick={openRollout}>Save &amp; phased rollout…</Button>
+      onclick={c.openRollout}>Save &amp; phased rollout…</Button>
   {/if}
-  {#if rolloutOpen}
-    <Button variant="primary" disabled={dialogBusy || tierError !== null} onclick={() => saveGroup("rollout")}>
-      {dialogBusy ? "Publishing…" : "Publish with rollout"}
+  {#if c.rolloutOpen}
+    <Button variant="primary" disabled={c.dialogBusy || c.tierError !== null} onclick={() => c.saveGroup("rollout")}>
+      {c.dialogBusy ? "Publishing…" : "Publish with rollout"}
     </Button>
   {:else}
     <Button
       variant="primary"
-      disabled={dialogBusy}
+      disabled={c.dialogBusy}
       title="Publish a new version immediately — every member receives it on its next poll (~1 min). Asks first, naming how many agents that is. A name/description/priority-only edit publishes nothing."
-      onclick={() => saveGroup("now")}>
-      {dialogBusy ? "Saving…" : d.id === null ? "Create" : "Save & apply now"}
+      onclick={() => c.saveGroup("now")}>
+      {c.dialogBusy ? "Saving…" : d.id === null ? "Create" : "Save & apply now"}
     </Button>
   {/if}
 {/snippet}

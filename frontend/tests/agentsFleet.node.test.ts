@@ -17,11 +17,15 @@ import {
   createEpochs,
   createRefreshKinds,
   invalidated,
+  lastPageStart,
   lastSeenText,
   mergeCommandHead,
   onlineState,
+  pagedOffset,
   purgeCascadeOffer,
   refreshParts,
+  sameIds,
+  toggledIds,
 } from "../src/lib/agentsFleet.ts";
 
 const NOW = Date.parse("2026-12-09T12:00:00Z");
@@ -213,4 +217,34 @@ test("refreshKinds: a requested full refresh is taken by the next run, then it i
   k.request(); // several mutations before the trailing run: still one full run
   assert.equal(k.take(), "full");
   assert.equal(k.take(), "poll");
+});
+
+test("lastPageStart: the offset of the final page, 0 for an empty list", () => {
+  assert.equal(lastPageStart(0, 50), 0);
+  assert.equal(lastPageStart(1, 50), 0);
+  assert.equal(lastPageStart(50, 50), 0);
+  assert.equal(lastPageStart(51, 50), 50);
+  assert.equal(lastPageStart(120, 50), 100);
+});
+
+test("pagedOffset: one page per step, clamped to the first and last page", () => {
+  assert.equal(pagedOffset(0, 1, 120, 50), 50);
+  assert.equal(pagedOffset(50, 1, 120, 50), 100);
+  assert.equal(pagedOffset(100, 1, 120, 50), 100); // already on the last page
+  assert.equal(pagedOffset(50, -1, 120, 50), 0);
+  assert.equal(pagedOffset(0, -1, 120, 50), 0);
+  assert.equal(pagedOffset(0, 1, 0, 50), 0); // empty fleet
+});
+
+test("toggledIds: appends when on, removes every copy when off", () => {
+  assert.deepEqual(toggledIds(["a"], "b", true), ["a", "b"]);
+  assert.deepEqual(toggledIds(["a", "b"], "a", false), ["b"]);
+  assert.deepEqual(toggledIds([], "a", false), []);
+});
+
+test("sameIds: order-insensitive set comparison of id lists", () => {
+  assert.equal(sameIds(["a", "b"], ["b", "a"]), true);
+  assert.equal(sameIds([], []), true);
+  assert.equal(sameIds(["a"], ["a", "b"]), false);
+  assert.equal(sameIds(["a", "c"], ["a", "b"]), false);
 });

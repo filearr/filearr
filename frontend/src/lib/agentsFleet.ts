@@ -7,7 +7,8 @@
 //  - the effective-config cache is invalidated per agent or wholesale, and a
 //    load that started before an invalidation must not land (I18);
 //  - the purge cascade is offered on the `agent_owns_data` code (M22);
-//  - per-agent command history rows and the keyset head merge (I21).
+//  - per-agent command history rows and the keyset head merge (I21);
+//  - the agents-table paging offsets and the id-list checkbox edits (P9 4a).
 
 import type { AgentCommandOut, AgentStatus } from "./api";
 import { ApiError, errorCode, errorMessage } from "./apiErrors.ts";
@@ -218,4 +219,26 @@ export function createRefreshKinds() {
       return k;
     },
   };
+}
+
+// --- paging and id-list editing (P9 Task 4a: moved verbatim from the page) ----
+
+/** The offset of the last page of `total` rows (0 for an empty list). */
+export function lastPageStart(total: number, size: number): number {
+  return Math.max(0, (Math.ceil(total / size) - 1) * size);
+}
+
+/** The offset `delta` pages from `offset`, clamped to the first and last page. */
+export function pagedOffset(offset: number, delta: number, total: number, size: number): number {
+  return Math.max(0, Math.min(offset + delta * size, lastPageStart(total, size)));
+}
+
+/** A checkbox list's ids with `id` ticked (appended) or unticked (removed). */
+export function toggledIds(ids: string[], id: string, on: boolean): string[] {
+  return on ? [...ids, id] : ids.filter((x) => x !== id);
+}
+
+/** The same ids, in any order (a membership draft vs. what is stored). */
+export function sameIds(a: string[], b: string[]): boolean {
+  return [...a].sort().join("|") === [...b].sort().join("|");
 }
