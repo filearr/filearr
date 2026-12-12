@@ -507,7 +507,7 @@
   {:else if page === "reports"}
     {#await loadPage("reports")}{@render pageLoading()}{:then m}<m.default {me} authDisabled={authMode === "disabled"} />{:catch}{@render pageLoadFailed()}{/await}
   {:else if page === "agents"}
-    {#await loadPage("agents")}{@render pageLoading()}{:then m}<m.default sub={shownSub} />{:catch}{@render pageLoadFailed()}{/await}
+    {#await loadPage("agents")}{@render pageLoading()}{:then m}<m.default {me} authDisabled={authMode === "disabled"} sub={shownSub} />{:catch}{@render pageLoadFailed()}{/await}
   {:else if page === "taxonomy"}
     {#await loadPage("taxonomy")}{@render pageLoading()}{:then m}<m.default {me} authDisabled={authMode === "disabled"} />{:catch}{@render pageLoadFailed()}{/await}
   {:else if page === "filter-builder"}

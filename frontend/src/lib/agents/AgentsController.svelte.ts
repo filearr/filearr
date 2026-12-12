@@ -11,9 +11,16 @@
 // and their dialog, and config-group and release rollouts. It also owns the
 // one refresh gate (forced full vs poll parts, agentsFleet.ts), the 15 s
 // poller and the 15 s clock: `show()` starts them when the page mounts and
-// `destroy()` stops them.
+// `destroy()` stops them. The poll loads only the parts the visible sub renders
+// plus the fleet summary (`partsForSub`, P9 4b); a sub switch loads the newly
+// visible sub's parts at once, through the same gate.
+//
+// Single use: one instance per page mount. `destroy()` stops the timers but
+// does not reset any state, and a destroyed controller is never shown again —
+// a remounted page creates a new one.
 
 import { getContext, setContext } from "svelte";
+import type { AgentsSub } from "../routes";
 import { usePolling, type Poller } from "../polling";
 import { refreshGate } from "../refreshGate";
 import {
@@ -23,6 +30,7 @@ import {
   createEpochs,
   createRefreshKinds,
   invalidated,
+  partsForSub,
   lastPageStart,
   mergeCommandHead,
   pagedOffset,
@@ -136,13 +144,17 @@ export type RolloutRow =
 export type AgentsControllerInit = {
   /** `$props.id()` of the page: prefixes the ids it wires by hand. */
   uid: string;
+  /** The sub the page currently shows (read when a refresh starts). */
+  sub: () => AgentsSub | null;
 };
 
 export class AgentsController {
   readonly #uid: string;
+  readonly #sub: () => AgentsSub | null;
 
   constructor(init: AgentsControllerInit) {
     this.#uid = init.uid;
+    this.#sub = init.sub;
   }
 
   // Errors by origin. The page load: a StateBlock in place of the page on the
@@ -201,9 +213,9 @@ export class AgentsController {
   // `refresh()` — never a direct reload of one list — which requests a FULL
   // run and forces the gate: one trailing run after the current one, so what
   // it shows was fetched after the action and an older poll can never land
-  // over it. The poll loads the current agents page, summary, rollouts, sweep
-  // badges and the expanded row; only full runs load groups and tokens
-  // (`refreshParts`, Node-tested).
+  // over it. A full run loads every part; the poll loads the fleet summary and
+  // the parts the visible sub renders, and a sub switch only the latter
+  // (`refreshParts` / `partsForSub`, Node-tested).
   #refreshKinds = createRefreshKinds();
   #gatedRefresh = refreshGate(() => this.#loadAll());
   refresh = () => {
@@ -212,34 +224,39 @@ export class AgentsController {
   };
 
   async #loadAll() {
-    const parts = refreshParts(this.#refreshKinds.take());
+    const parts = refreshParts(this.#refreshKinds.take(), this.#sub());
     this.loadError = "";
     try {
       const [page, toks, grps] = await Promise.all([
-        listAgents(AGENTS_PAGE, this.agentsOffset),
+        parts.has("agents") ? listAgents(AGENTS_PAGE, this.agentsOffset) : null,
         parts.has("tokens") ? listEnrollmentTokens() : null,
         parts.has("groups") ? listConfigGroups() : null,
         // Live rollouts feed the rollouts card and the per-group status chip.
         // Swallowed on failure: a rollout read must not blank the fleet table.
-        this.#reloadRollouts(),
+        parts.has("rollouts") ? this.#reloadRollouts() : null,
       ]);
-      this.agents = page.items;
-      this.agentsTotal = page.total;
-      // A shrink (revoke-purge on the last page) can strand the offset past
-      // the end — snap back and refetch the final page (inside the gate, so
-      // no other refresh interleaves with it).
-      if (this.agentsOffset > 0 && this.agentsOffset >= page.total) {
-        this.agentsOffset = lastPageStart(page.total, AGENTS_PAGE);
-        const last = await listAgents(AGENTS_PAGE, this.agentsOffset);
-        this.agents = last.items;
-        this.agentsTotal = last.total;
+      if (page) {
+        this.agents = page.items;
+        this.agentsTotal = page.total;
+        // A shrink (revoke-purge on the last page) can strand the offset past
+        // the end — snap back and refetch the final page (inside the gate, so
+        // no other refresh interleaves with it).
+        if (this.agentsOffset > 0 && this.agentsOffset >= page.total) {
+          this.agentsOffset = lastPageStart(page.total, AGENTS_PAGE);
+          const last = await listAgents(AGENTS_PAGE, this.agentsOffset);
+          this.agents = last.items;
+          this.agentsTotal = last.total;
+        }
       }
       if (toks) this.tokens = toks;
       if (grps) this.groups = grps;
-      const open = this.expanded && this.agents.some((a) => a.id === this.expanded) ? this.expanded : null;
+      const open =
+        parts.has("expanded") && this.expanded && this.agents.some((a) => a.id === this.expanded)
+          ? this.expanded
+          : null;
       await Promise.all([
-        this.#refreshSummary(),
-        this.#refreshSweeps(),
+        parts.has("summary") ? this.#refreshSummary() : null,
+        parts.has("sweeps") ? this.#refreshSweeps() : null,
         // Own error slots: a failed detail read must not blank the table.
         ...(open ? [this.loadEffective(open, true), this.refreshCommands(open)] : []),
       ]);
@@ -251,25 +268,40 @@ export class AgentsController {
 
   #poller: Poller | undefined;
   #clock: ReturnType<typeof setInterval> | undefined;
-  #started = false;
+  #shownSub: AgentsSub | null | undefined = undefined;
+  #destroyed = false;
 
-  /** The page mounted: the first load, the static lookups, the poller and the
-   *  clock. Later calls do nothing. */
-  show() {
-    if (this.#started) return;
-    this.#started = true;
+  /** The shell calls this with every `sub` it renders. The first call does the
+   *  first (full) load, the static lookups, and starts the poller and the
+   *  clock; a later switch loads the newly visible sub's parts at once. */
+  show(sub: AgentsSub | null) {
+    if (this.#destroyed) return;
+    if (this.#shownSub !== undefined) {
+      if (sub === this.#shownSub) return;
+      this.#shownSub = sub;
+      // Through the gate (forced, so it runs even when a poll is in flight —
+      // that one started for the previous sub): never beside a mutation's
+      // reload. Nothing to load for a sub without parts.
+      if (!partsForSub(sub).length) return;
+      this.#refreshKinds.requestSwitch();
+      void this.#gatedRefresh({ force: true });
+      return;
+    }
+    this.#shownSub = sub;
     void this.refresh();
     this.#loadToolMinimums();
     this.#loadPresets();
-    // The whole page rides one 15 s tick through the gate: the agents table
-    // (status, last seen, online, update/suspend badges), the header tallies,
-    // the sweep badges, rollouts (the engine promotes on central's own minute
-    // tick) and the expanded row. A tick that lands mid-refresh joins it.
+    // The page rides one 15 s tick through the gate: the fleet summary and
+    // whatever the visible sub renders — on Fleet the agents table (status,
+    // last seen, online, update/suspend badges), the sweep badges and the
+    // expanded row; rollouts (the engine promotes on central's own minute
+    // tick) on Groups and Rollouts. A tick that lands mid-refresh joins it.
     this.#poller = usePolling(() => this.#gatedRefresh(), 15000);
     this.#clock = setInterval(() => (this.now = Date.now()), 15000);
   }
 
   destroy() {
+    this.#destroyed = true;
     this.#poller?.stop();
     if (this.#clock) clearInterval(this.#clock);
   }
@@ -692,6 +724,10 @@ export class AgentsController {
    *  wall, and the common question ("what will this agent ignore") is answered
    *  by the extraction summary above it. */
   effFull = $state<Record<string, boolean>>({});
+
+  toggleEffFull(id: string) {
+    this.effFull[id] = !this.effFull[id];
+  }
 
 
   // Host-tool MINIMUM versions (2026-08-11). The per-agent judgement already

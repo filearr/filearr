@@ -8,9 +8,11 @@
 //    load that started before an invalidation must not land (I18);
 //  - the purge cascade is offered on the `agent_owns_data` code (M22);
 //  - per-agent command history rows and the keyset head merge (I21);
-//  - the agents-table paging offsets and the id-list checkbox edits (P9 4a).
+//  - the agents-table paging offsets and the id-list checkbox edits (P9 4a);
+//  - what a refresh loads per sub: partsForSub / refreshParts (P9 4b).
 
 import type { AgentCommandOut, AgentStatus } from "./api";
+import type { AgentsSub } from "./routes";
 import { ApiError, errorCode, errorMessage } from "./apiErrors.ts";
 import { fmtDateTime, relTime } from "./format.ts";
 import type { Tone } from "./ui/tone.ts";
@@ -188,34 +190,62 @@ export function mergeCommandHead(
   return [...head, ...rest];
 }
 
-// --- what a refresh loads -------------------------------------------------------
+// --- what a refresh loads (P9 ruling 5) -----------------------------------------
 
 /** "poll" = the plain 15 s tick; "full" = a forced refresh after a mutation (or
- *  the first load / the Refresh button). */
-export type RefreshKind = "poll" | "full";
+ *  the first load / the Refresh button); "switch" = the sub just changed, so
+ *  its parts load at once instead of waiting for the next tick. */
+export type RefreshKind = "poll" | "full" | "switch";
 export type RefreshPart = "agents" | "summary" | "rollouts" | "sweeps" | "expanded" | "tokens" | "groups";
 
-const POLL_PARTS: readonly RefreshPart[] = ["agents", "summary", "rollouts", "sweeps", "expanded"];
-const FULL_PARTS: readonly RefreshPart[] = [...POLL_PARTS, "tokens", "groups"];
+/** Every part, in load order (a full refresh loads them all). */
+export const ALL_PARTS: readonly RefreshPart[] = ["agents", "summary", "rollouts", "sweeps", "expanded", "tokens", "groups"];
 
-/** The poll never loads groups or tokens: only gated FULL refreshes write
- *  them, so an older poll can never land over a mutation's reload of them. */
-export function refreshParts(kind: RefreshKind): ReadonlySet<RefreshPart> {
-  return new Set(kind === "full" ? FULL_PARTS : POLL_PARTS);
+// What each sub's markup reads, so its poll keeps it current. Groups feed the
+// fleet table's Config groups column and the membership checkboxes, the
+// enrollment group pickers and the dialog's merge preview; live rollouts feed
+// the dialog's "a rollout is live" warning (opened from Groups); the agents
+// page feeds the release rollout's offerable versions.
+const SUB_PARTS: Record<AgentsSub, readonly RefreshPart[]> = {
+  fleet: ["agents", "summary", "sweeps", "expanded", "groups"],
+  enroll: ["tokens", "groups"],
+  groups: ["rollouts", "groups"],
+  rollouts: ["agents", "rollouts"],
+};
+
+/** The parts the sub `sub` renders, in load order. */
+export function partsForSub(sub: AgentsSub | null): readonly RefreshPart[] {
+  return sub ? SUB_PARTS[sub] : [];
 }
 
-/** One gate, two kinds of run: a mutation `request()`s a full refresh before
- *  the forced gate call, and the run that starts next `take()`s it (several
- *  requests before it starts collapse into one full run). */
+/** The parts one refresh loads, in ALL_PARTS order. The poll always adds the
+ *  fleet summary; every run, a poll included, goes through the one gate, so a
+ *  poll never lands over a mutation's forced reload. */
+export function refreshParts(kind: RefreshKind, sub: AgentsSub | null): ReadonlySet<RefreshPart> {
+  if (kind === "full") return new Set(ALL_PARTS);
+  const want = new Set<RefreshPart>(partsForSub(sub));
+  if (kind === "poll") want.add("summary");
+  return new Set(ALL_PARTS.filter((p) => want.has(p)));
+}
+
+/** One gate, three kinds of run: a mutation `request()`s a full refresh before
+ *  the forced gate call, a sub switch `requestSwitch()`es its parts, and the
+ *  run that starts next `take()`s the kind (several requests before it starts
+ *  collapse into one run; a full one wins over a switch). */
 export function createRefreshKinds() {
   let wantFull = false;
+  let wantSwitch = false;
   return {
     request() {
       wantFull = true;
     },
+    requestSwitch() {
+      wantSwitch = true;
+    },
     take(): RefreshKind {
-      const k: RefreshKind = wantFull ? "full" : "poll";
+      const k: RefreshKind = wantFull ? "full" : wantSwitch ? "switch" : "poll";
       wantFull = false;
+      wantSwitch = false;
       return k;
     },
   };

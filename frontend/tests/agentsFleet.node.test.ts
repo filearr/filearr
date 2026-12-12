@@ -15,6 +15,7 @@ import {
   actionErrorText,
   commandRow,
   createEpochs,
+  ALL_PARTS,
   createRefreshKinds,
   invalidated,
   lastPageStart,
@@ -22,11 +23,13 @@ import {
   mergeCommandHead,
   onlineState,
   pagedOffset,
+  partsForSub,
   purgeCascadeOffer,
   refreshParts,
   sameIds,
   toggledIds,
 } from "../src/lib/agentsFleet.ts";
+import { SUBROUTES } from "../src/lib/routes.ts";
 
 const NOW = Date.parse("2026-12-09T12:00:00Z");
 
@@ -199,15 +202,48 @@ test("mergeCommandHead: a full head with no overlap drops the older pages (gap)"
   assert.deepEqual(mergeCommandHead(older, head, 3).map((c) => c.id), ["09", "08", "02", "01"]);
 });
 
-test("refreshParts: the poll never writes groups or tokens; a full refresh loads everything", () => {
-  const poll = refreshParts("poll");
-  for (const p of ["agents", "summary", "rollouts", "sweeps", "expanded"] as const) assert.ok(poll.has(p), p);
-  assert.equal(poll.has("groups"), false);
-  assert.equal(poll.has("tokens"), false);
-  const full = refreshParts("full");
-  for (const p of ["agents", "summary", "rollouts", "sweeps", "expanded", "groups", "tokens"] as const) {
-    assert.ok(full.has(p), p);
+test("partsForSub: what each Agents sub renders (P9 4b), derived from its markup", () => {
+  // Fleet: tiles (summary), the table (agents), its re-extract / re-hash badges
+  // (sweeps), the open row (expanded) and the Config groups column and
+  // membership checkboxes (groups).
+  assert.deepEqual([...partsForSub("fleet")], ["agents", "summary", "sweeps", "expanded", "groups"]);
+  // Enrollment: the token table and the group pickers of the mint and the
+  // installer.
+  assert.deepEqual([...partsForSub("enroll")], ["tokens", "groups"]);
+  // Groups: the table, and the dialog's live-rollout warning (rollouts).
+  assert.deepEqual([...partsForSub("groups")], ["rollouts", "groups"]);
+  // Rollouts: both rollout lists, and the offerable versions (agents).
+  assert.deepEqual([...partsForSub("rollouts")], ["agents", "rollouts"]);
+  assert.deepEqual([...partsForSub(null)], []);
+});
+
+test("partsForSub covers every Agents sub with known parts only", () => {
+  for (const sub of SUBROUTES.agents ?? []) {
+    const parts = partsForSub(sub as Parameters<typeof partsForSub>[0]);
+    assert.ok(parts.length > 0, sub);
+    for (const p of parts) assert.ok(ALL_PARTS.includes(p), `${sub}: ${p}`);
   }
+});
+
+test("refreshParts poll: the summary plus the visible sub's parts, in load order", () => {
+  assert.deepEqual([...refreshParts("poll", "fleet")], ["agents", "summary", "sweeps", "expanded", "groups"]);
+  assert.deepEqual([...refreshParts("poll", "enroll")], ["summary", "tokens", "groups"]);
+  assert.deepEqual([...refreshParts("poll", "groups")], ["summary", "rollouts", "groups"]);
+  assert.deepEqual([...refreshParts("poll", "rollouts")], ["agents", "summary", "rollouts"]);
+  assert.deepEqual([...refreshParts("poll", null)], ["summary"]);
+});
+
+test("refreshParts switch: only the newly visible sub's parts", () => {
+  assert.deepEqual([...refreshParts("switch", "enroll")], ["tokens", "groups"]);
+  assert.deepEqual([...refreshParts("switch", "rollouts")], ["agents", "rollouts"]);
+  assert.deepEqual([...refreshParts("switch", null)], []);
+});
+
+test("refreshParts full: every part whatever the sub", () => {
+  for (const sub of ["fleet", "enroll", "groups", "rollouts", null] as const) {
+    assert.deepEqual([...refreshParts("full", sub)], [...ALL_PARTS]);
+  }
+  assert.deepEqual([...ALL_PARTS], ["agents", "summary", "rollouts", "sweeps", "expanded", "tokens", "groups"]);
 });
 
 test("refreshKinds: a requested full refresh is taken by the next run, then it is a poll again", () => {
@@ -215,6 +251,21 @@ test("refreshKinds: a requested full refresh is taken by the next run, then it i
   assert.equal(k.take(), "poll");
   k.request();
   k.request(); // several mutations before the trailing run: still one full run
+  assert.equal(k.take(), "full");
+  assert.equal(k.take(), "poll");
+});
+
+test("refreshKinds: a sub switch is taken once; a pending full refresh wins over it", () => {
+  const k = createRefreshKinds();
+  k.requestSwitch();
+  assert.equal(k.take(), "switch");
+  assert.equal(k.take(), "poll");
+  k.requestSwitch();
+  k.request();
+  assert.equal(k.take(), "full");
+  assert.equal(k.take(), "poll");
+  k.request();
+  k.requestSwitch();
   assert.equal(k.take(), "full");
   assert.equal(k.take(), "poll");
 });
