@@ -22,9 +22,11 @@ http.createServer((req, res) => {
     });
     return;
   }
-  let f = path.join(dist, u.split("?")[0]);
-  if (!fs.existsSync(f) || fs.statSync(f).isDirectory()) f = path.join(dist, "index.html");
+  // Serve only files inside dist: anything resolving outside it (../ etc.) gets the SPA shell.
+  const root = path.resolve(dist);
+  let f = path.resolve(root, "." + path.posix.normalize("/" + decodeURIComponent(u.split("?")[0])));
+  if (!f.startsWith(root + path.sep) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) f = path.join(root, "index.html");
   const ct = { ".js": "text/javascript", ".css": "text/css", ".html": "text/html", ".svg": "image/svg+xml", ".webmanifest": "application/manifest+json", ".json": "application/json" }[path.extname(f)] ?? "application/octet-stream";
   res.writeHead(200, { "content-type": ct });
   fs.createReadStream(f).pipe(res);
-}).listen(Number(port));
+}).listen(Number(port), "127.0.0.1");
