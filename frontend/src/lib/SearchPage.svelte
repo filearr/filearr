@@ -15,9 +15,9 @@
 <script lang="ts">
   import { fmtBytes, fmtDate, fmtUtc } from "./format";
   import { COPY_FAILED, copyText } from "./clipboard";
-  import { listKeyAction } from "./searchKeys";
+  import { columnCount, gridMove, listKeyAction } from "./searchKeys";
   import * as safeStorage from "./safeStorage";
-  import { onMount, onDestroy } from "svelte";
+  import { onMount, onDestroy, tick } from "svelte";
   import { VList, type VListHandle } from "virtua/svelte";
   import Thumb from "./Thumb.svelte";
   import DslHelp from "./DslHelp.svelte";
@@ -56,9 +56,10 @@
     type FieldTarget,
   } from "./bulkEdit";
   import { createSettleGate, runBulk } from "./bulkOrchestrate";
-  import { buildDisplayPath } from "./pathlinks";
-  import { formatShare, shareLocation } from "./osFormat";
+  import { resolveItemPath } from "./pathlinks";
+  import { effectiveFormat } from "./osFormat";
   import { shareFormat, detectedPlatform } from "./osFormat.svelte";
+  import { SLIDER_STEPS, fromSlider, toSlider } from "./logScale";
   import { encodeSearchHash, isSearchHash, parseSearchHash } from "./searchparams";
   import { takeSearchNotice } from "./handoff";
   import { createHashSync, type HashMode } from "./searchHash";
@@ -67,6 +68,7 @@
     SORTS,
     UI_ONLY_PARAMS,
     applyParamsPure,
+    clampMtimeBounds,
     clearRangePair,
     currentParamsPure,
     pairPending,
@@ -248,6 +250,13 @@
   // whole catalog is "a result". Flips true on the first query (typed, chip,
   // deep link, or saved search) and stays true for the session.
   let searched = $state(false);
+  // First paint (see the {#if pageReady} in the markup): latched true once the
+  // vocabularies have settled and no first search is still in flight.
+  let vocabSettled = false;
+  let pageReady = $state(false);
+  function maybeReady() {
+    if (!pageReady && vocabSettled && !(searched && loading)) pageReady = true;
+  }
   // Saved-search action errors, keyed by origin: "save" for the Save button,
   // else the saved search's id (its Rename/Delete row).
   let savedErrors = $state<Record<string, string>>({});
@@ -318,6 +327,21 @@
   let searchInput = $state<HTMLInputElement | null>(null);
   let debounce: ReturnType<typeof setTimeout>;
   let controller: AbortController | null = null;
+
+  // A37: the size sliders move on a log scale (logScale.ts); sizeLo/sizeHi stay
+  // the exact byte bounds the search sends.
+  function setSizeLo(pos: number) {
+    if (!sizeBounds) return;
+    sizeLo = fromSlider(pos, sizeBounds.min, sizeBounds.max);
+    if (sizeLo > sizeHi) sizeHi = sizeLo;
+    onSliderInput("size");
+  }
+  function setSizeHi(pos: number) {
+    if (!sizeBounds) return;
+    sizeHi = fromSlider(pos, sizeBounds.min, sizeBounds.max);
+    if (sizeHi < sizeLo) sizeLo = sizeHi;
+    onSliderInput("size");
+  }
 
   // ---- accessors (hits are untyped Meili docs) ----------------------------
   const str = (h: Hit, k: string): string =>
@@ -748,6 +772,7 @@
     copyCountsGen++;
     copyCountsError = "";
     searched = false;
+    maybeReady();
     clearSelection();
     error = "";
     bulkSummary = null;
@@ -888,9 +913,11 @@
     }
     const ms = pairs.includes("date") ? r.facet_stats?.mtime : undefined;
     if (ms && !mtimeActive && !(mtimeBounds && pairPending(narrowing, "date"))) {
-      mtimeBounds = { min: ms.min, max: ms.max };
-      mtimeLo = ms.min;
-      mtimeHi = ms.max;
+      // A37: bogus mtimes (epoch zero, future) must not stretch the track.
+      const mb = clampMtimeBounds(ms, Math.floor(Date.now() / 1000));
+      mtimeBounds = mb;
+      mtimeLo = mb.min;
+      mtimeHi = mb.max;
     }
   }
 
@@ -955,7 +982,10 @@
       if ((e as Error)?.name === "AbortError") return; // superseded — ignore
       error = errorMessage(e);
     } finally {
-      if (controller === ctrl) loading = false;
+      if (controller === ctrl) {
+        loading = false;
+        maybeReady();
+      }
     }
   }
 
@@ -1396,11 +1426,31 @@
     return tag === "INPUT" || tag === "TEXTAREA" || (el as HTMLElement).isContentEditable;
   }
 
-  function moveSel(delta: number) {
+  // A35: the thumbnail grid's measured column count (a ResizeObserver reads
+  // the computed grid-template-columns), so Up/Down move one row.
+  let gridEl = $state<HTMLElement | null>(null);
+  let gridCols = $state(1);
+  $effect(() => {
+    const el = gridEl;
+    if (!el) return;
+    const measure = () => (gridCols = columnCount(getComputedStyle(el).gridTemplateColumns));
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
+
+  function moveSel(key: "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight") {
     const n = hits.length;
     if (!n) return;
-    selectedIndex = Math.max(0, Math.min(n - 1, selectedIndex + delta));
-    vlist?.scrollToIndex(selectedIndex, { align: "nearest" });
+    if (view === "grid") {
+      selectedIndex = gridMove(selectedIndex, key, gridCols, n);
+      document.getElementById(`row-${hitId(hits[selectedIndex])}`)?.scrollIntoView({ block: "nearest" });
+    } else {
+      const delta = key === "ArrowUp" || key === "ArrowLeft" ? -1 : 1;
+      selectedIndex = Math.max(0, Math.min(n - 1, selectedIndex + delta));
+      vlist?.scrollToIndex(selectedIndex, { align: "nearest" });
+    }
     // Keyboard nav can outrun the scroll-driven loader; prefetch near the end.
     if (selectedIndex >= n - 8 && !loadMoreBlocked) loadMore();
   }
@@ -1409,23 +1459,26 @@
     if (h) selected = hitId(h);
   }
 
-  function resolvePath(h: Hit): string {
-    const lib = libs.get(str(h, "library_id"));
+  // Review-2 presentation: the list frame is as tall as its rows up to 65dvh
+  // (65dvh while the first page loads, so the page does not jump); rows carry
+  // 44 px thumbnails.
+  const ROW_H = 52;
+  const listHeight = $derived(
+    loading && hits.length === 0 ? "65dvh" : `min(65dvh, ${hits.length * ROW_H + 2}px)`,
+  );
+  // The row's location column: library name + relative path (as the detail
+  // breadcrumb reads), not the container-absolute path.
+  function hitLocation(h: Hit): string {
+    const lib = libs.get(str(h, "library_id"))?.name;
     const rel = str(h, "rel_path");
-    // UI-T15: honor the Paths (auto|url|unc) preference exactly like ItemDetail/
-    // Breadcrumbs — the share location formatted per the viewer's choice wins
-    // when the library maps one. (Previously this only used native_prefix, so
-    // the Paths selector had no effect on search-results copy — live report.)
-    const share = formatShare(
-      shareLocation(lib?.share_prefix_effective, lib?.share_unc_effective),
-      shareFormat.pref,
-      detectedPlatform,
-    );
-    if (share) return buildDisplayPath(share, rel);
-    // Invariant 3: else the NATIVE path (native_prefix + rel_path) when the
-    // library maps one; else fall back to the container-absolute `path`.
-    if (lib?.native_prefix) return buildDisplayPath(lib.native_prefix, rel);
-    return str(h, "path") || rel;
+    return lib ? `${lib} / ${rel}` : rel || str(h, "path");
+  }
+
+  // A25: one resolver for Search rows, the detail pane and the Copies list
+  // (pathlinks.resolveItemPath), in the viewer's OS path format.
+  function resolvePath(h: Hit): string {
+    const fmt = effectiveFormat(shareFormat.pref, detectedPlatform);
+    return resolveItemPath(h, null, libs.get(str(h, "library_id")), fmt);
   }
 
   async function copyPath(h: Hit | undefined) {
@@ -1458,10 +1511,16 @@
         searchInput?.select();
         break;
       case "move:1":
-        moveSel(1);
+        moveSel("ArrowDown");
         break;
       case "move:-1":
-        moveSel(-1);
+        moveSel("ArrowUp");
+        break;
+      case "move:left":
+        moveSel("ArrowLeft");
+        break;
+      case "move:right":
+        moveSel("ArrowRight");
         break;
       case "open":
         openItem(hits[selectedIndex]);
@@ -1486,6 +1545,15 @@
   }
 
   function onScroll() {
+    // Scrolling mounts and unmounts rows: the cursor row may have just come or
+    // gone (ruling 12). virtua re-renders after this event, so check after it.
+    if (cursorRowId && !adScrollCheck) {
+      adScrollCheck = true;
+      requestAnimationFrame(() => {
+        adScrollCheck = false;
+        void tick().then(checkActiveDescendant);
+      });
+    }
     if (!vlist || !nextCursor || loading || loadMoreBlocked) return;
     const end = vlist.getScrollOffset() + vlist.getViewportSize();
     if (end >= vlist.getScrollSize() - 400) loadMore();
@@ -1499,9 +1567,36 @@
     if (el.scrollTop + el.clientHeight >= el.scrollHeight - 400) loadMore();
   }
 
-  const activeDescendant = $derived(
+  // Ruling 12: aria-activedescendant (on the results grid and the query
+  // combobox) only ever names a row that is in the DOM. The virtualised list
+  // unmounts off-screen rows, so a selection change sets it once the row is
+  // mounted (moveSel has already called scrollToIndex): after tick(), and again
+  // on the next frame and on scroll for rows virtua mounts later. Until then it
+  // is unset.
+  let activeDescendant = $state<string | undefined>(undefined);
+  let adToken = 0;
+  let adScrollCheck = false;
+  const cursorRowId = $derived(
     hits.length && hits[selectedIndex] ? `row-${hitId(hits[selectedIndex])}` : undefined,
   );
+  function checkActiveDescendant(): boolean {
+    const id = cursorRowId;
+    const mounted = !!id && !!document.getElementById(id);
+    activeDescendant = mounted ? id : undefined;
+    return mounted;
+  }
+  $effect(() => {
+    void cursorRowId;
+    void view;
+    const mine = ++adToken;
+    if (checkActiveDescendant()) return;
+    void tick().then(() => {
+      if (mine !== adToken || checkActiveDescendant()) return;
+      requestAnimationFrame(() => {
+        if (mine === adToken) checkActiveDescendant();
+      });
+    });
+  });
   // The results grid is on screen (the query box's combobox popup).
   const resultsShown = $derived(searched && !error && view !== "map" && hits.length > 0);
   // Meilisearch totals are estimates (estimated_total_hits); say so when large (A45).
@@ -1578,7 +1673,9 @@
     // onMount tick, before the query box can receive input.)
     if (Object.keys(initial).length) applyParams(initial, "canonical");
     loadSaved();
-    await Promise.all([loadLibraries(), loadTaxonomy(), loadSemantic()]);
+    await Promise.allSettled([loadLibraries(), loadTaxonomy(), loadSemantic()]);
+    vocabSettled = true;
+    maybeReady();
   });
 
   let destroyed = false;
@@ -1628,6 +1725,15 @@
     </Alert>
   {/if}
 
+  <!-- First paint (CLS, P9 fix wave): everything from the category chips to
+       the results mounts in one go, once the vocabularies (taxonomy,
+       libraries, the semantic probe) and a deep link's first search have
+       settled. The chip rows take their final shape only then — the taxonomy
+       adds the chips and the facet counts widen them, which re-wraps the row
+       on a phone — so anything rendered under them earlier would be pushed
+       down twice. Latched: a later search never hides this again. (Not
+       re-indented, to keep the diff readable.) -->
+  {#if pageReady}
   <!-- W8 file_category chips (coarse, MULTI-select) with live facet counts. The
        primary type filter row; the granular file_group row sits below it. -->
   <div class="mt-3 flex flex-wrap items-center gap-2">
@@ -1842,7 +1948,7 @@
             {ext}<span class="ml-1 opacity-70">{count}</span>
           </button>
         {/each}
-        {#if !topExtensions.length}<span class="opacity-60">no extension facets</span>{/if}
+        {#if !topExtensions.length}<span class="text-muted">no extension facets</span>{/if}
       </div>
 
       <!-- Sidecar toggle (T3 sidecars hidden by default). -->
@@ -1881,7 +1987,7 @@
             onfocus={() => { if (!principalSuggestions.length) fetchPrincipalSuggestions(); else principalOpen = true; }} />
           {#if principalOpen && principalSuggestions.length}
             <ul id="principal-suggestions" role="listbox"
-              class="absolute z-20 mt-1 max-h-56 w-72 overflow-auto rounded-control border border-border-strong bg-surface-2 shadow-lg">
+              class="absolute z-20 mt-1 max-h-56 w-full max-w-[calc(100vw-2rem)] overflow-auto sm:w-72 rounded-control border border-border-strong bg-surface-2 shadow-lg">
               {#each principalSuggestions as sug, i (sug.value)}
                 <li role="option" aria-selected={i === principalActiveIndex}>
                   <button type="button"
@@ -1890,7 +1996,7 @@
                       : 'hover:bg-surface-3'}"
                     onmousedown={(e) => { e.preventDefault(); addPrincipal(sug.value); }}>
                     <span class="truncate">{sug.value}</span>
-                    <span class="shrink-0 opacity-60">{sug.count}</span>
+                    <span class="shrink-0 text-muted">{sug.count}</span>
                   </button>
                 </li>
               {/each}
@@ -1943,7 +2049,7 @@
             <ul
               id="tag-suggestions"
               role="listbox"
-              class="absolute z-20 mt-1 max-h-56 w-48 overflow-auto rounded-control border border-border-strong bg-surface-2 shadow-lg">
+              class="absolute z-20 mt-1 max-h-56 w-48 max-w-[calc(100vw-2rem)] overflow-auto rounded-control border border-border-strong bg-surface-2 shadow-lg">
               {#each tagSuggestions as sug, i (sug.value)}
                 <li role="option" aria-selected={i === tagActiveIndex}>
                   <button
@@ -1953,7 +2059,7 @@
                       : 'hover:bg-surface-3'}"
                     onmousedown={(e) => { e.preventDefault(); addTag(sug.value); }}>
                     <span class="truncate">{sug.value}</span>
-                    <span class="shrink-0 opacity-60">{sug.count}</span>
+                    <span class="shrink-0 text-muted">{sug.count}</span>
                   </button>
                 </li>
               {/each}
@@ -1975,17 +2081,17 @@
           <span class="w-10 font-medium">Size</span>
           <span class="w-40">
             <input
-              type="range" class="w-full accent-accent" min={sizeBounds.min} max={sizeBounds.max} step="1"
-              bind:value={sizeLo}
-              oninput={() => { if (sizeLo > sizeHi) sizeHi = sizeLo; onSliderInput("size"); }}
-              onchange={() => onRangeChange("size")} aria-label="Minimum file size" />
+              type="range" class="w-full accent-accent" min="0" max={SLIDER_STEPS} step="1"
+              value={toSlider(sizeLo, sizeBounds.min, sizeBounds.max)}
+              oninput={(e) => setSizeLo(e.currentTarget.valueAsNumber)}
+              onchange={() => onRangeChange("size")} aria-label="Minimum file size" aria-valuetext={fmtBytes(sizeLo)} />
           </span>
           <span class="w-40">
             <input
-              type="range" class="w-full accent-accent" min={sizeBounds.min} max={sizeBounds.max} step="1"
-              bind:value={sizeHi}
-              oninput={() => { if (sizeHi < sizeLo) sizeLo = sizeHi; onSliderInput("size"); }}
-              onchange={() => onRangeChange("size")} aria-label="Maximum file size" />
+              type="range" class="w-full accent-accent" min="0" max={SLIDER_STEPS} step="1"
+              value={toSlider(sizeHi, sizeBounds.min, sizeBounds.max)}
+              oninput={(e) => setSizeHi(e.currentTarget.valueAsNumber)}
+              onchange={() => onRangeChange("size")} aria-label="Maximum file size" aria-valuetext={fmtBytes(sizeHi)} />
           </span>
           <span class="tabular-nums">{fmtBytes(sizeLo)} – {fmtBytes(sizeHi)}</span>
         </div>
@@ -2082,7 +2188,7 @@
     {#if hashMode}
       <p class="mt-4 text-sm text-accent-text">Exact hash match ({total} found)</p>
     {:else}
-      <p class="mt-4 text-sm text-muted">{totalLabel}</p>
+      <p class="mt-4 text-sm font-medium">{totalLabel}</p>
     {/if}
 
     <!-- IN-T4 selection controls. Deliberately "all LOADED", never "all
@@ -2195,7 +2301,7 @@
            so only on-screen thumbs fetch; infinite-scroll reuses loadMore via the
            container's scroll handler, so a huge result set still streams in. -->
       <div
-        class="mt-2 grid max-h-[65vh] gap-3 overflow-auto rounded-panel border border-border p-3
+        class="mt-2 grid max-h-[65dvh] gap-3 overflow-auto rounded-panel border border-border p-3
                grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"
         role="grid"
         aria-multiselectable="true"
@@ -2204,6 +2310,7 @@
         id="search-results"
         aria-label="Search results (grid)"
         aria-activedescendant={activeDescendant}
+        bind:this={gridEl}
         onscroll={onGridScroll}
       >
         {#each hits as hit, index (hitId(hit))}
@@ -2226,7 +2333,7 @@
             <div
               role="gridcell"
               class="absolute left-1.5 top-1.5 z-10 rounded-control bg-surface/85 p-0.5 shadow-sm transition-opacity
-                {selectedIds.size ? '' : 'opacity-0 focus-within:opacity-100 group-hover:opacity-100'}">
+                {selectedIds.size ? '' : 'opacity-0 focus-within:opacity-100 group-hover:opacity-100 touch:opacity-100'}">
               <Checkbox
                 size="sm"
                 class="[&>span]:sr-only"
@@ -2263,7 +2370,7 @@
       bind:this={vlist}
       data={hits}
       getKey={(h) => hitId(h)}
-      itemSize={44}
+      itemSize={ROW_H}
       onscroll={onScroll}
       role="grid"
       aria-multiselectable="true"
@@ -2273,7 +2380,7 @@
       aria-label="Search results"
       aria-activedescendant={activeDescendant}
       class="mt-2 rounded-panel border border-border"
-      style="height: 65vh;"
+      style="height: {listHeight};"
     >
       {#snippet children(hit: Hit, index: number)}
         <!-- Rows are click-only by design: keyboard nav (arrows/Enter/Space/
@@ -2287,7 +2394,7 @@
           role="row"
           tabindex={-1}
           aria-selected={selectedIds.has(hitId(hit))}
-          class="group flex min-h-11 w-full items-center gap-3 px-3 py-1 text-left {index === selectedIndex
+          class="group flex min-h-13 w-full items-center gap-3 px-3 py-1 text-left {index === selectedIndex
             ? 'bg-accent/10 ring-1 ring-inset ring-accent'
             : 'hover:bg-surface-3'}"
           onclick={() => { selectedIndex = index; openItem(hit); }}
@@ -2300,7 +2407,7 @@
           <div
             role="gridcell"
             class="flex shrink-0 items-center transition-opacity
-              {selectedIds.size ? '' : 'opacity-0 focus-within:opacity-100 group-hover:opacity-100'}">
+              {selectedIds.size ? '' : 'opacity-0 focus-within:opacity-100 group-hover:opacity-100 touch:opacity-100'}">
             <Checkbox
               size="sm"
               class="[&>span]:sr-only"
@@ -2311,11 +2418,11 @@
               onclick={(e) => { e.stopPropagation(); toggleSelect(index, e.shiftKey); }} />
           </div>
           <div role="gridcell" class="flex min-w-0 flex-1 items-center gap-3">
-            <Thumb id={hitId(hit)} category={str(hit, "file_category")} filename={str(hit, "filename")} size="h-9 w-9" />
+            <Thumb id={hitId(hit)} category={str(hit, "file_category")} filename={str(hit, "filename")} size="h-11 w-11" />
             <span class="shrink-0 rounded-control bg-surface-3 px-2 py-0.5 text-xs"
               >{str(hit, "file_category")}</span>
             <span class="flex min-w-0 flex-1 flex-col">
-              <!-- leading-5: label line + snippet line fit the 44 px row, so a
+              <!-- leading-5: label line + snippet line fit the 52 px row, so a
                    row with a snippet is no taller than one without. -->
               <span class="flex items-center gap-2 leading-5">
                 <span class="truncate font-medium" title={hitLabel(hit)}
@@ -2347,9 +2454,9 @@
             title={num(hit, "mtime") != null ? fmtUtc(num(hit, "mtime")) : undefined}
             >{num(hit, "mtime") != null ? fmtDate(num(hit, "mtime")) : ""}</div>
           <div role="gridcell" class="hidden min-w-0 shrink basis-1/3 text-right sm:block">
-            <span class="block truncate text-xs text-muted" title={str(hit, "path")}>{str(hit, "path")}</span>
+            <span class="block truncate text-xs text-muted" title={hitLocation(hit)}>{hitLocation(hit)}</span>
           </div>
-          <div role="gridcell" class="shrink-0 opacity-0 group-hover:opacity-100">
+          <div role="gridcell" class="shrink-0 opacity-0 group-hover:opacity-100 touch:opacity-100">
             <Button
               size="sm"
               tabindex={-1}
@@ -2373,6 +2480,9 @@
         Narrow the search or add a filter to reach the rest.
       </p>
     {/if}
+  {/if}
+  {:else}
+    <StateBlock state="loading" class="mt-3" reserve="min-h-svh" />
   {/if}
 
   {#if selected}

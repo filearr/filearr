@@ -108,7 +108,7 @@
     {/if}
   </div>
 
-  <h4 class="mt-3 text-xs font-semibold uppercase text-slate-600 dark:text-slate-400">API scopes</h4>
+  <h4 class="mt-3 text-xs font-semibold uppercase text-muted">API scopes</h4>
   <div class="mt-1 grid grid-cols-1 gap-2 sm:grid-cols-3">
     {#each KEY_SCOPES as s (s)}
       {@const by = impliedBy(s, draft.scopes)}
@@ -123,13 +123,13 @@
       </div>
     {/each}
   </div>
-  <p class="mt-1 text-xs text-slate-500">
+  <p class="mt-1 text-xs text-muted">
     write implies read; admin implies everything. A role with the admin scope
     <strong>bypasses path grants entirely</strong>.
   </p>
 
-  <h4 class="mt-3 text-xs font-semibold uppercase text-slate-600 dark:text-slate-400">Ceiling actions</h4>
-  <p class="text-xs text-slate-500">
+  <h4 class="mt-3 text-xs font-semibold uppercase text-muted">Ceiling actions</h4>
+  <p class="text-xs text-muted">
     The ceiling is the maximum a path grant can hand this role — grants narrow it,
     never widen it (admin bypasses the ceiling).
   </p>

@@ -462,15 +462,15 @@
             <div class="flex items-center gap-1">
               <button
                 type="button"
-                class="flex w-full items-center gap-3 py-3 text-left hover:bg-surface-3"
+                class="flex w-full min-w-0 items-center gap-3 py-3 text-left hover:bg-surface-3"
                 onclick={() => (selected = it.id)}>
                 <Thumb id={it.id} category={it.file_category} filename={it.filename} size="h-9 w-9" />
-                <span class="rounded-control bg-surface-3 px-2 py-0.5 text-xs">{it.file_category}</span>
-                <span class="truncate font-medium" title={it.filename}>{it.title || it.filename}</span>
-                {#if it.year}<span class="text-sm text-muted">({it.year})</span>{/if}
-                {#if it.status && it.status !== "active"}<Badge tone={toneForStatus(it.status)}>{it.status}</Badge>{/if}
+                <span class="shrink-0 rounded-control bg-surface-3 px-2 py-0.5 text-xs">{it.file_category}</span>
+                <span class="min-w-0 truncate font-medium" title={it.filename}>{it.title || it.filename}</span>
+                {#if it.year}<span class="shrink-0 text-sm text-muted">({it.year})</span>{/if}
+                {#if it.status && it.status !== "active"}<Badge class="shrink-0" tone={toneForStatus(it.status)}>{it.status}</Badge>{/if}
                 <span class="grow"></span>
-                {#if it.mtime != null}<span class="shrink-0 text-xs text-muted">{fmtDate(it.mtime)}</span>{/if}
+                {#if it.mtime != null}<span class="hidden shrink-0 text-xs text-muted sm:inline">{fmtDate(it.mtime)}</span>{/if}
                 <span class="shrink-0 text-xs text-muted">{fmtBytes(it.size)}</span>
               </button>
               {#if canScan}

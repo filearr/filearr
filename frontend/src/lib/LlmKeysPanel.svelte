@@ -262,13 +262,13 @@
 
 <section class="mt-8">
   <div class="flex items-center gap-3">
-    <h2 class="text-lg font-semibold">LLM access keys</h2>
+    <h3 class="text-lg font-semibold">LLM access keys</h3>
     <Button
       variant={showMint ? "secondary" : "primary"}
       onclick={() => { showMint = !showMint; mintError = ""; fieldErrors = {}; }}
     >{showMint ? "Cancel" : "Mint key"}</Button>
   </div>
-  <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">
+  <p class="mt-1 text-sm text-muted">
     Role-scoped keys for LLM tool clients (OpenWebUI external tools, Ollama
     loops, MCP). Point the client at <code>/api/llm/v1</code> with the key as a
     Bearer token; fetch <code>/api/llm/v1/system-prompt</code> with the same key
@@ -389,8 +389,12 @@
     {/if}
   {/if}
 
+  <!-- Height held for the rows (CLS): `reserve` keeps the panels below out
+       of view on phones until the cards arrive; from md a floor on the table
+       while it loads. -->
   <DataTable
-    class="mt-3"
+    class="mt-3 {loaded ? '' : 'md:min-h-48 lg:min-h-24'}"
+    reserve="min-h-96 md:min-h-0"
     caption="LLM access keys"
     captionHidden
     columns={[

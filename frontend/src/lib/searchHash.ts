@@ -9,7 +9,9 @@
 // A replace (history.replaceState) fires no hashchange, so its token simply
 // waits for the next reflect() or incoming() to clear it. That is safe: a
 // hashchange needs the URL to differ from the replaced hash, so the lingering
-// token can only meet a DIFFERENT hash first, which clears it.
+// token can only meet a DIFFERENT hash first, which clears it. A no-op
+// reflect() of the hash the token already names keeps it (same argument: no
+// hashchange can carry that hash until the URL has left it).
 //
 // Editing sessions: typing and slider drags ask for "replace", but replacing
 // the entry a chip / saved search / Enter just committed (or the entry Back just
@@ -39,7 +41,12 @@ export function createHashSync(): HashSync {
     reflect(current, encoded, mode) {
       if (mode === "push") editing = false;
       if (encoded === current) {
-        token = null;
+        // Nothing to write. A token naming this very hash is our own write
+        // whose hashchange may still be queued (input + change in one task,
+        // as a keyboard End/Home on a slider fires): keep it, or that
+        // hashchange would be applied as an external navigation. Any other
+        // token is stale and goes.
+        if (token !== encoded) token = null;
         return { write: "none" };
       }
       token = encoded;

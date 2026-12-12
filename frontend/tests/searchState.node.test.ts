@@ -316,3 +316,24 @@ test("uiParamsPure: display prefs, semantic only when enabled and dialled up", (
   assert.deepEqual(uiParamsPure(s), { q: "x", sort: "newest", view: "grid" });
   assert.deepEqual(uiParamsPure({ ...s, semanticEnabled: true }), { q: "x", sort: "newest", view: "grid", semantic: "0.4" });
 });
+
+// ---- A37: the date slider's bounds ignore bogus mtimes ---------------------
+
+import { MTIME_FLOOR, clampMtimeBounds } from "../src/lib/searchState.ts";
+
+test("clampMtimeBounds keeps the date slider inside [1970-01-02, now]", () => {
+  const now = 1_800_000_000;
+  assert.equal(MTIME_FLOOR, 86_400);
+  assert.deepEqual(clampMtimeBounds({ min: 0, max: 4_000_000_000 }, now), { min: 86_400, max: now });
+  assert.deepEqual(clampMtimeBounds({ min: -5, max: 100 }, now), { min: 86_400, max: 86_400 });
+  assert.deepEqual(clampMtimeBounds({ min: 1_000_000, max: 1_500_000 }, now), { min: 1_000_000, max: 1_500_000 });
+  // all in the future: a zero-width range (the page hides the slider)
+  assert.deepEqual(clampMtimeBounds({ min: 1_900_000_000, max: 2_000_000_000 }, now), { min: now, max: now });
+});
+
+test("a full-range date slider on clamped bounds sends no date filter (future items stay in)", () => {
+  const b = clampMtimeBounds({ min: 0, max: 4_000_000_000 }, 1_800_000_000);
+  const p = uiParamsPure({ ...BLANK, mtimeBounds: b, mtimeLo: b.min, mtimeHi: b.max });
+  assert.equal(p.mtime_gte, undefined);
+  assert.equal(p.mtime_lte, undefined);
+});

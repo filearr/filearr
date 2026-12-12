@@ -231,13 +231,13 @@
 
 <section class="mt-8">
   <div class="flex items-center gap-3">
-    <h2 class="text-lg font-semibold">API keys</h2>
+    <h3 class="text-lg font-semibold">API keys</h3>
     <Button
       variant={showMint ? "secondary" : "primary"}
       onclick={() => { showMint = !showMint; mintError = ""; expiresError = ""; }}
     >{showMint ? "Cancel" : "Create key"}</Button>
   </div>
-  <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">
+  <p class="mt-1 text-sm text-muted">
     Bearer tokens for scripts, dashboards and <em>*arr</em>-style integrations:
     <code>Authorization: Bearer &lt;key&gt;</code> against <code>/api/v1</code>.
     Scopes are coarse (read / write / admin — admin implies the others). For LLM
@@ -306,8 +306,9 @@
     </form>
   {/if}
 
+  <!-- A floor on the table from md while it loads (CLS): about one row. -->
   <DataTable
-    class="mt-3"
+    class="mt-3 {loaded ? '' : 'md:min-h-32 lg:min-h-20'}"
     caption="API keys"
     captionHidden
     columns={[

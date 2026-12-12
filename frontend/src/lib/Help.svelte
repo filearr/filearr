@@ -23,9 +23,8 @@
 <span class="relative inline-block align-middle" bind:this={root}>
   <button
     type="button"
-    class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-slate-300 text-[10px]
-           leading-none text-slate-500 hover:border-accent hover:text-accent-text
-           dark:border-slate-600 dark:text-slate-400"
+    class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-border-strong text-2xs
+           leading-none text-muted hover:border-accent hover:text-accent-text"
     aria-label={`Help: ${label}`}
     aria-expanded={open}
     title={text}
@@ -37,8 +36,7 @@
   {#if open}
     <span
       role="tooltip"
-      class="absolute left-0 top-5 z-50 block w-64 rounded-lg border border-slate-200 bg-white p-2 text-xs
-             font-normal leading-snug text-slate-600 shadow-lg dark:border-slate-700 dark:bg-slate-800
-             dark:text-slate-300">{text}</span>
+      class="absolute left-0 top-5 z-50 block w-64 rounded-lg border border-border bg-surface-2 p-2 text-xs
+             font-normal leading-snug text-muted shadow-lg">{text}</span>
   {/if}
 </span>

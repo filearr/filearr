@@ -114,3 +114,66 @@ test("listKeyAction: modified arrows in the results combobox stay with the text 
     assert.equal(listKeyAction(k, combo, live), null, JSON.stringify(k));
   }
 });
+
+// ---- A35: the thumbnail grid moves by row --------------------------------
+
+import { columnCount, gridMove } from "../src/lib/searchKeys.ts";
+
+test("listKeyAction: Left/Right move the cursor in the grid only, from the listbox or the bare page", () => {
+  const grid = { ...live, view: "grid" };
+  const L = key("ArrowLeft");
+  const R = key("ArrowRight");
+  for (const t of ["listbox DIV", "BUTTON in listbox", "BODY", "MAIN"]) {
+    assert.equal(listKeyAction(L, TARGETS[t], grid), "move:left", t);
+    assert.equal(listKeyAction(R, TARGETS[t], grid), "move:right", t);
+    // the list view has one column: Left/Right do nothing there
+    assert.equal(listKeyAction(L, TARGETS[t], live), null, `list: ${t}`);
+    assert.equal(listKeyAction(R, TARGETS[t], live), null, `list: ${t}`);
+  }
+  // the text box keeps its caret keys; other controls keep theirs
+  for (const t of ["INPUT (results combobox)", "INPUT (facet text box)", "SELECT", "BUTTON", "checkbox in listbox"]) {
+    assert.equal(listKeyAction(L, TARGETS[t], grid), null, t);
+    assert.equal(listKeyAction(R, TARGETS[t], grid), null, t);
+  }
+  assert.equal(listKeyAction(key("ArrowLeft", { shiftKey: true }), TARGETS["listbox DIV"], grid), null);
+});
+
+test("columnCount reads the computed grid-template-columns track list", () => {
+  assert.equal(columnCount("200px 200px 200px 200px"), 4);
+  assert.equal(columnCount("163.5px 163.5px"), 2);
+  assert.equal(columnCount("  120px   120px  120px "), 3);
+  assert.equal(columnCount("[a] 100px [b] 100px [c]"), 2);
+  assert.equal(columnCount("none"), 1);
+  assert.equal(columnCount(""), 1);
+});
+
+test("gridMove: Up/Down move one row on a 4-column grid", () => {
+  // 10 tiles, 4 columns: rows [0-3] [4-7] [8-9]
+  assert.equal(gridMove(1, "ArrowDown", 4, 10), 5);
+  assert.equal(gridMove(5, "ArrowUp", 4, 10), 1);
+  assert.equal(gridMove(5, "ArrowDown", 4, 10), 9);
+  assert.equal(gridMove(4, "ArrowDown", 4, 10), 8);
+});
+
+test("gridMove: Down into a short last row lands on its last tile; the last row stays put", () => {
+  assert.equal(gridMove(6, "ArrowDown", 4, 10), 9);
+  assert.equal(gridMove(7, "ArrowDown", 4, 10), 9);
+  assert.equal(gridMove(8, "ArrowDown", 4, 10), 8);
+  assert.equal(gridMove(9, "ArrowDown", 4, 10), 9);
+});
+
+test("gridMove: Up on the first row stays put; Left/Right step and clamp at the ends", () => {
+  assert.equal(gridMove(2, "ArrowUp", 4, 10), 2);
+  assert.equal(gridMove(0, "ArrowLeft", 4, 10), 0);
+  assert.equal(gridMove(4, "ArrowLeft", 4, 10), 3);
+  assert.equal(gridMove(3, "ArrowRight", 4, 10), 4);
+  assert.equal(gridMove(9, "ArrowRight", 4, 10), 9);
+});
+
+test("gridMove: one column behaves like the list; bad input clamps", () => {
+  assert.equal(gridMove(3, "ArrowDown", 1, 10), 4);
+  assert.equal(gridMove(3, "ArrowUp", 1, 10), 2);
+  assert.equal(gridMove(3, "ArrowDown", 0, 10), 4); // cols < 1 reads as 1
+  assert.equal(gridMove(42, "ArrowUp", 4, 10), 5); // a stale index past the end is clamped first
+  assert.equal(gridMove(0, "ArrowDown", 4, 0), 0); // no tiles
+});

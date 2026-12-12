@@ -94,7 +94,7 @@
 <AlertDialog.Root bind:open onOpenChange={(v) => { if (!v) onCancel?.(); }}>
   <AlertDialog.Portal>
     <!-- Same z-index and backdrop as Modal. -->
-    <AlertDialog.Overlay class="fixed inset-0 z-50 bg-black/50" />
+    <AlertDialog.Overlay class="fixed inset-0 z-50 bg-backdrop" />
     <!-- Cancel is the safe default, so it takes the initial focus rather than
          the content box; a prompt focuses its field instead. Deferred a frame
          because the refs are attached after the focus scope mounts. The panel

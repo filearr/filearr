@@ -548,7 +548,7 @@
       <!-- Only shown once tiles are on: an operator running their own tile
            server should not have to leave the page, and seeing the template
            makes it obvious where the requests go. -->
-      <span class="w-72">
+      <span class="w-72 max-w-full">
         <Input
           size="sm"
           aria-label="Tile URL template"
@@ -562,7 +562,7 @@
 
   <div
     class="relative w-full"
-    style="height: 65vh; min-height: 320px;"
+    style="height: 65dvh; min-height: 320px;"
     bind:clientWidth={width}
     bind:clientHeight={height}
   >
@@ -577,7 +577,7 @@
       width={width || 1}
       height={height || 1}
       viewBox={`0 0 ${width || 1} ${height || 1}`}
-      class="block h-full w-full touch-none bg-slate-50 dark:bg-slate-950
+      class="block h-full w-full touch-none bg-surface-2
              {dragMode === 'select' ? 'cursor-crosshair' : 'cursor-grab'}"
       role="application"
       tabindex="0"
@@ -597,7 +597,7 @@
       {/if}
 
       <!-- Graticule under the land so the grid reads as a background. -->
-      <g class="stroke-slate-300/60 dark:stroke-slate-700/60" fill="none" stroke-width="1">
+      <g class="stroke-border" fill="none" stroke-width="1">
         {#each graticule.lines as l (l.d)}<path d={l.d} />{/each}
       </g>
 
@@ -605,21 +605,21 @@
         <path
           d={landPath}
           fill-rule="evenodd"
-          class="fill-slate-200/90 stroke-slate-400 dark:fill-slate-800/80 dark:stroke-slate-600"
+          class="fill-border stroke-border-strong"
           stroke-width="0.75"
           opacity={mapSettings.tiles && tiles.length ? 0.25 : 1}
         />
         <path
           d={borderPath}
           fill="none"
-          class="stroke-slate-400/80 dark:stroke-slate-600/80"
+          class="stroke-border-strong/80"
           stroke-width="0.5"
           opacity={mapSettings.tiles && tiles.length ? 0.25 : 1}
         />
       {/if}
 
       <!-- Degree labels above the outline so they stay legible over land. -->
-      <g class="fill-slate-500 dark:fill-slate-400" font-size="9">
+      <g class="fill-muted" font-size="9">
         {#each graticule.lines as l (l.label + l.d)}
           <text x={l.x} y={l.y}>{l.label}</text>
         {/each}
@@ -662,7 +662,7 @@
               y={c.y + 3}
               text-anchor="middle"
               font-size="10"
-              class="pointer-events-none fill-white font-medium"
+              class="pointer-events-none fill-accent-fg font-medium"
             >{c.count > 999 ? "999+" : c.count}</text>
           {/if}
         </g>
@@ -684,7 +684,7 @@
          page's existing ItemDetail, the same as clicking a result row. -->
     {#if openCluster}
       <div
-        class="absolute max-h-64 w-64 overflow-auto rounded-panel border border-border-strong bg-surface-2 p-2 text-xs shadow-lg"
+        class="absolute max-h-64 w-64 max-w-[calc(100vw-2rem)] overflow-auto rounded-panel border border-border-strong bg-surface-2 p-2 text-xs shadow-lg"
         style={`left: ${Math.min(Math.max(8, openCluster.x + 12), Math.max(8, width - 272))}px; top: ${Math.min(Math.max(8, openCluster.y + 12), Math.max(8, height - 200))}px;`}
       >
         <div class="mb-1 flex items-center gap-2">
@@ -715,8 +715,8 @@
     <!-- Explanations, not errors. Each one names the reason the map is empty and
          what would change it. -->
     {#if gpsGated}
-      <div class="pointer-events-auto absolute inset-0 flex items-center justify-center bg-slate-50/85 p-6 text-center dark:bg-slate-950/85">
-        <div class="max-w-md text-sm text-slate-600 dark:text-slate-300">
+      <div class="pointer-events-auto absolute inset-0 flex items-center justify-center bg-surface-2/85 p-6 text-center">
+        <div class="max-w-md text-sm text-muted">
           <p class="text-base font-medium">No library is publishing coordinates</p>
           <p class="mt-2">
             GPS is read from your photos and stored, but the search index leaves it
@@ -735,7 +735,7 @@
       </div>
     {:else if !loading && !points.length}
       <div class="pointer-events-none absolute inset-0 flex items-center justify-center p-6 text-center">
-        <div class="max-w-md text-sm text-slate-500">
+        <div class="max-w-md text-sm text-muted">
           {#if box}
             <p>No results with coordinates inside this area.</p>
             <p class="mt-1">Clear the area, or widen it, to see the rest of this search.</p>
@@ -753,7 +753,7 @@
     {/if}
 
     {#if mapSettings.tiles && offline}
-      <div class="absolute inset-x-2 top-2 rounded border border-amber-500/50 bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-300" role="status">
+      <div class="absolute inset-x-2 top-2 rounded border border-warn/50 bg-warn-bg p-2 text-xs text-warn" role="status">
         Background tiles are on, but this browser is offline — no tiles will load.
         The outline below is bundled with Filearr and draws either way.
       </div>
@@ -790,7 +790,7 @@
   </div>
 
   <!-- Caption: what is drawn, out of what. The cap is stated, never silent. -->
-  <p class="border-t border-slate-200 p-2 text-xs text-slate-500 dark:border-slate-800">
+  <p class="border-t border-border p-2 text-xs text-muted">
     {#if loading}
       Loading points…
     {:else if geoTotal > points.length}

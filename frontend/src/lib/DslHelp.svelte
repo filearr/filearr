@@ -20,7 +20,7 @@
 <div class="mt-2">
   <button
     type="button"
-    class="flex items-center gap-1 text-sm text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
+    class="flex items-center gap-1 text-sm text-muted hover:text-fg"
     aria-expanded={open}
     onclick={() => (open = !open)}
   >
@@ -29,8 +29,8 @@
   </button>
 
   {#if open}
-    <div class="mt-2 rounded-lg border border-slate-200 p-3 dark:border-slate-800">
-      <p class="text-xs text-slate-500">
+    <div class="mt-2 rounded-lg border border-border p-3">
+      <p class="text-xs text-muted">
         Combine free text with <code class="font-mono">key:value</code> filters —
         everything is ANDed. Click an example to add it to your query.
       </p>
@@ -42,16 +42,16 @@
               <span class="font-mono text-sm font-medium">{sec.title}</span>
               {#if sec.searchOnly}
                 <span
-                  class="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] text-slate-600 dark:bg-slate-700 dark:text-slate-300"
+                  class="rounded-full bg-surface-3 px-2 py-0.5 text-2xs text-muted"
                 >{context === "reports" ? "not supported in reports" : "search only"}</span>
               {/if}
             </div>
-            <p class="mt-0.5 text-xs text-slate-500">{sec.body}</p>
+            <p class="mt-0.5 text-xs text-muted">{sec.body}</p>
             <div class="mt-1 flex flex-wrap gap-1.5">
               {#each sec.examples as ex (ex.q)}
                 <button
                   type="button"
-                  class="rounded-full border border-slate-300 px-2 py-0.5 font-mono text-xs hover:border-accent hover:text-accent-text disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700"
+                  class="rounded-full border border-border-strong px-2 py-0.5 font-mono text-xs hover:border-accent hover:text-accent-text disabled:cursor-not-allowed disabled:opacity-40"
                   title={blocked
                     ? "Fuzzy terms are not supported in reports"
                     : (ex.note ?? `Insert ${ex.q}`)}

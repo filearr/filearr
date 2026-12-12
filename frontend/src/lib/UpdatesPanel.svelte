@@ -126,7 +126,7 @@
                   {c.subject}</button>
               </div>
               {#if expanded[c.sha] && c.body}
-                <pre class="mt-1 ml-6 max-h-48 overflow-auto rounded-control bg-surface-3 p-2 text-[11px] leading-snug whitespace-pre-wrap text-muted">{c.body}</pre>
+                <pre class="mt-1 ml-6 max-h-48 overflow-auto rounded-control bg-surface-3 p-2 text-2xs leading-snug whitespace-pre-wrap text-muted">{c.body}</pre>
               {/if}
             </li>
           {/each}

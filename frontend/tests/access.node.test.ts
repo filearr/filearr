@@ -2,7 +2,19 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { PAGE_ACCESS, PANEL_ACCESS, canOpenPage, canSeePanel, hasCapability, type PanelKey } from "../src/lib/access.ts";
+import {
+  PAGE_ACCESS,
+  PANEL_ACCESS,
+  SUB_PANEL,
+  allowedSubs,
+  canOpenPage,
+  canOpenSub,
+  canSeePanel,
+  firstAllowedSub,
+  hasCapability,
+  type PanelKey,
+} from "../src/lib/access.ts";
+import { SUBROUTES, type Page, type SubKey } from "../src/lib/routes.ts";
 import type { AuthPrincipal } from "../src/lib/api.ts";
 
 const who = (global_role: string, scopes?: string[]) => ({ global_role, scopes }) as AuthPrincipal;
@@ -87,4 +99,78 @@ test("report schedule writes need the write scope; the channel list stays admin-
   assert.equal(canSeePanel("reportSchedulesEdit", null, true), true);
   assert.equal(canSeePanel("reportSchedulesEdit", null, false), false);
   for (const me of [viewer, editor]) assert.equal(canSeePanel("alertConfig", me), false);
+});
+
+test("SUB_PANEL has an entry for every sub, and nothing else", () => {
+  const expected = (Object.entries(SUBROUTES) as [Page, readonly string[]][]).flatMap(([p, subs]) => subs.map((s) => `${p}/${s}`));
+  assert.deepEqual(Object.keys(SUB_PANEL).sort(), expected.sort());
+  for (const panels of Object.values(SUB_PANEL)) {
+    if (panels === null) continue;
+    assert.ok(panels.length > 0);
+    for (const k of panels) assert.ok(Object.hasOwn(PANEL_ACCESS, k), k);
+  }
+});
+
+test("SUB_PANEL reuses the panel keys AdminPage and JobsPage gate on", () => {
+  assert.deepEqual(SUB_PANEL["admin/users"], ["users"]);
+  assert.deepEqual(SUB_PANEL["admin/roles"], ["roles"]);
+  assert.deepEqual(SUB_PANEL["admin/access"], ["rbac"]);
+  assert.deepEqual(SUB_PANEL["admin/keys"], ["llmKeys", "apiKeys", "serviceAccounts"]);
+  assert.deepEqual(SUB_PANEL["admin/auth"], ["authProviders"]);
+  assert.deepEqual(SUB_PANEL["admin/sessions"], ["sessionsAdmin"]);
+  assert.deepEqual(SUB_PANEL["admin/audit"], ["audit"]);
+  assert.deepEqual(SUB_PANEL["admin/fields"], ["customFields"]);
+  assert.deepEqual(SUB_PANEL["admin/presets"], ["presets"]);
+  assert.equal(SUB_PANEL["jobs/queues"], null);
+  assert.equal(SUB_PANEL["jobs/maintenance"], null);
+  assert.deepEqual(SUB_PANEL["jobs/backups"], ["backups"]);
+  assert.equal(SUB_PANEL["jobs/system"], null);
+  for (const s of SUBROUTES.agents ?? []) assert.equal(SUB_PANEL[`agents/${s}` as SubKey], null, s);
+});
+
+test("viewer and editor: Jobs minus backups; no Admin or Agents subs", () => {
+  for (const me of [viewer, editor]) {
+    assert.deepEqual(allowedSubs("jobs", me), ["queues", "maintenance", "system"]);
+    assert.equal(canOpenSub("jobs", "backups", me), false);
+    assert.equal(canOpenSub("jobs", "queues", me), true);
+    assert.equal(firstAllowedSub("jobs", me), "queues");
+    assert.deepEqual(allowedSubs("admin", me), []);
+    assert.equal(firstAllowedSub("admin", me), null);
+    assert.equal(canOpenSub("admin", "users", me), false);
+    // Agents subs are open to anyone who may open the page, and nobody else.
+    assert.equal(canOpenSub("agents", "fleet", me), false);
+    assert.equal(firstAllowedSub("agents", me), null);
+  }
+});
+
+test("admin principals may open every sub; the first is the default", () => {
+  for (const me of [admin, customAdmin, legacyAdmin]) {
+    for (const [p, subs] of Object.entries(SUBROUTES) as [Page, readonly string[]][]) {
+      assert.deepEqual(allowedSubs(p, me), subs, p);
+      for (const s of subs) assert.equal(canOpenSub(p, s, me), true, `${p}/${s}`);
+    }
+    assert.equal(firstAllowedSub("admin", me), "users");
+    assert.equal(firstAllowedSub("jobs", me), "queues");
+    assert.equal(firstAllowedSub("agents", me), "fleet");
+  }
+});
+
+test("auth disabled hides the session-admin subs", () => {
+  assert.deepEqual(allowedSubs("admin", null, true), ["access", "keys", "fields", "presets"]);
+  assert.equal(firstAllowedSub("admin", null, true), "access");
+  for (const s of ["users", "roles", "auth", "sessions", "audit"]) assert.equal(canOpenSub("admin", s, null, true), false, s);
+  assert.deepEqual(allowedSubs("jobs", null, true), ["queues", "maintenance", "backups", "system"]);
+  assert.equal(firstAllowedSub("agents", null, true), "fleet");
+  // Signed out with auth on: nothing.
+  assert.equal(firstAllowedSub("admin", null, false), null);
+});
+
+test("unknown subs, other pages' subs and pages without subs are never open", () => {
+  assert.equal(canOpenSub("admin", "nope", admin), false);
+  assert.equal(canOpenSub("admin", "fleet", admin), false);
+  assert.equal(canOpenSub("admin", "", admin), false);
+  assert.equal(canOpenSub("admin", "constructor", admin), false);
+  assert.equal(canOpenSub("search", "users", admin), false);
+  assert.deepEqual(allowedSubs("search", admin), []);
+  assert.equal(firstAllowedSub("libraries", admin), null);
 });

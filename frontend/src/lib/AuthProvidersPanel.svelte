@@ -177,7 +177,7 @@
 
 <section class="mt-6 rounded-panel border border-border bg-surface-2 p-4">
   <h3 class="text-base font-semibold">Authentication</h3>
-  <p class="mt-1 text-sm text-slate-500">
+  <p class="mt-1 text-sm text-muted">
     Configure directory login and single sign-on from the console. A value set here
     overrides the matching <code>FILEARR_*</code> environment variable per field
     (the source is shown next to each). Secrets are stored encrypted and never shown.

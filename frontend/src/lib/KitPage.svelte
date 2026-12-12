@@ -17,7 +17,9 @@
     Modal,
     Popover,
     Select,
+    Skeleton,
     StateBlock,
+    SubNav,
     Switch,
     Tabs,
     Textarea,
@@ -29,7 +31,8 @@
     type Tone,
   } from "./ui";
   import { contrastRatio } from "./color";
-  import { theme } from "./theme.svelte";
+  import { SUBROUTES, SUB_LABELS, subHash } from "./routes";
+  import { theme, isDark } from "./theme.svelte";
 
   // Full literal class names (never assembled) so Tailwind's scanner sees them.
   const swatches: { token: string; cls: string }[] = [
@@ -54,7 +57,7 @@
   ];
 
   // accent-text contrast, read from the live computed tokens so the numbers
-  // follow the theme toggle and the account accent. Keyed on theme.mode/accent:
+  // follow the theme (including an OS change in System mode) and the account accent. Keyed on theme.mode/accent:
   // App sets those and calls applyTheme() synchronously, so by the time this
   // effect runs the new custom properties are in place.
   type Contrast = { token: string; cls: string; ratio: number | null };
@@ -63,6 +66,8 @@
   $effect(() => {
     void theme.mode;
     void theme.accent;
+    // System mode repaints on an OS change without touching theme.mode.
+    void isDark();
     const css = getComputedStyle(document.documentElement);
     const read = (name: string) => css.getPropertyValue(name).trim().toLowerCase();
     const hex = (v: string) => /^#[0-9a-f]{6}$/.test(v);
@@ -188,6 +193,9 @@
 
   // Tabs
   let activeTab = $state("files");
+
+  // SubNav: the real Jobs sections, so the links work (they leave the kit).
+  const subNavItems = (SUBROUTES.jobs ?? []).map((s) => ({ value: s, label: SUB_LABELS[s], href: subHash("jobs", s) }));
 
   // Popover
   let popoverOpen = $state(false);
@@ -325,6 +333,30 @@
         <StateBlock state="error" message="Could not reach the server." onRetry={() => toast("Retried", { tone: "ok" })} />
       </div>
     </div>
+    <p class="mt-4 text-xs text-muted">
+      <code>reserve</code> holds the content's height while loading (a px number or literal Tailwind
+      <code>min-h-*</code> classes), so its arrival does not shift the page:
+    </p>
+    <div class="mt-2 rounded-control border border-border">
+      <StateBlock state="loading" message="Loading libraries…" reserve="min-h-40" />
+    </div>
+  </section>
+
+  <section class="rounded-panel border border-border bg-surface-2 p-4" aria-labelledby="kit-skeleton">
+    <h2 id="kit-skeleton" class="mb-3 text-lg font-semibold">Skeleton</h2>
+    <p class="mb-3 max-w-prose text-xs text-muted">
+      Placeholder shapes in the final layout while data loads. Decorative (<code>aria-hidden</code>): pair it with a
+      <code>role="status"</code> that says what is loading. The pulse stops under reduced motion.
+    </p>
+    <div class="grid gap-3 md:grid-cols-2">
+      <div class="rounded-control border border-border p-3" role="status" aria-label="Loading example (block)">
+        <Skeleton class="h-6 w-40" />
+        <Skeleton class="mt-3 h-24" />
+      </div>
+      <div class="rounded-control border border-border p-3" role="status" aria-label="Loading example (lines)">
+        <Skeleton variant="lines" lines={4} />
+      </div>
+    </div>
   </section>
 
   <section class="rounded-panel border border-border bg-surface-2 p-4" aria-labelledby="kit-forms">
@@ -333,7 +365,7 @@
       Short form: the kit controls wire themselves to the Field (id, hint/error, required). "Size limit" uses the
       explicit snippet form, as a custom control would.
     </p>
-    <div class="grid gap-4 md:grid-cols-2">
+    <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
       <Field label="Library name" required><Input bind:value={libraryName} /></Field>
       <Field label="Scan schedule" hint="Nightly scans start at 02:00 server time.">
         <Select bind:value={schedule}>
@@ -362,7 +394,7 @@
     </div>
 
     <h3 class="mt-6 mb-2 text-sm font-medium">Checkbox</h3>
-    <div class="grid gap-3 md:grid-cols-2">
+    <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
       <div class="flex flex-col gap-2">
         <Checkbox label="Email me when a scan fails" bind:checked={notifyFailures} />
         <Checkbox label="Weekly digest" bind:checked={notifyDigest} />
@@ -528,6 +560,16 @@
     </Tabs>
   </section>
 
+  <section class="rounded-panel border border-border bg-surface-2 p-4" aria-labelledby="kit-subnav">
+    <h2 id="kit-subnav" class="mb-3 text-lg font-semibold">Sub-nav</h2>
+    <p class="mb-3 max-w-prose text-sm text-muted">
+      Routed section links (<code>#/&lt;page&gt;/&lt;sub&gt;</code>), not tabs: the current one carries
+      <code>aria-current="page"</code>. Below the <code>sm</code> breakpoint the strip scrolls sideways with a fade
+      edge instead of wrapping. These links open the Jobs sections.
+    </p>
+    <SubNav label="Jobs" current="queues" items={subNavItems} fade="surface-2" />
+  </section>
+
   <section class="rounded-panel border border-border bg-surface-2 p-4" aria-labelledby="kit-popover">
     <h2 id="kit-popover" class="mb-3 text-lg font-semibold">Popover</h2>
     <p class="mb-3 text-sm text-muted">
@@ -563,8 +605,8 @@
     <h2 id="kit-table" class="mb-3 text-lg font-semibold">Data table</h2>
     <p class="mb-3 text-sm text-muted">
       Narrow the window below the <code>md</code> breakpoint to see the card fallback; the "Sort by" row above the
-      cards appears there too. Error wins over loading, loading over empty; Loading keeps existing rows dimmed, so
-      add Empty to see the loading block.
+      cards appears there too. Error wins over loading, loading over empty; Loading keeps existing rows (aria-busy,
+      under a thin accent bar), so add Empty to see the loading block.
     </p>
     <div class="mb-3 flex flex-wrap gap-4">
       <Switch label="Loading" bind:checked={tableLoading} />

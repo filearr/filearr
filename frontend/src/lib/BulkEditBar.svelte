@@ -217,7 +217,7 @@
     <span class="mt-1.5 w-14 font-medium">Tags</span>
     <div class="flex flex-col gap-1">
       <div class="flex flex-wrap items-center gap-1">
-        <span class="w-44">
+        <span class="w-44 max-w-full">
           <Input
             size="sm"
             aria-label="Tags to add"
@@ -238,7 +238,7 @@
         {/each}
       </div>
       <div class="flex flex-wrap items-center gap-1">
-        <span class="w-44">
+        <span class="w-44 max-w-full">
           <Input
             size="sm"
             aria-label="Tags to remove"
@@ -308,7 +308,7 @@
         {defs.length ? " (narrow the selection to one category/library)" : ""}.
       </span>
     {:else}
-      <span class="w-48">
+      <span class="w-48 max-w-full">
         <Select
           size="sm"
           aria-label="Custom field"

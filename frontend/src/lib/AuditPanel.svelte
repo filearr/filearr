@@ -99,13 +99,15 @@
 {/snippet}
 
 <section class="mt-8">
-  <h2 class="text-lg font-semibold">Security audit</h2>
-  <p class="text-xs text-slate-500">
+  <h3 class="text-lg font-semibold">Security audit</h3>
+  <p class="text-xs text-muted">
     Login/logout, account lifecycle, permission changes and lockouts.
   </p>
 
   <div class="mt-3 flex flex-wrap items-end gap-2">
-    <Field label="Event type">
+    <!-- Fixed width (CLS): the Select would otherwise widen when the event
+         vocabulary lands and re-wrap the filter row over the table. -->
+    <Field label="Event type" class="w-56">
       {#if vocabFailed}
         <Input bind:value={fType} placeholder="e.g. login_failure (blank = all)" />
       {:else}
@@ -126,6 +128,7 @@
     class="mt-3"
     caption="Security events"
     captionHidden
+    stackBelow="lg"
     columns={[
       { key: "ts", label: "When", cell: whenCell },
       { key: "event_type", label: "Event", cell: eventCell },

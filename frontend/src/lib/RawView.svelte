@@ -52,19 +52,19 @@
       {@const text = pretty(value)}
       {@const long = text.length > CLAMP_CHARS}
       {@const open = !long || !!expanded[key]}
-      <tr class="border-b border-slate-200 align-top dark:border-slate-800">
-        <th scope="row" class="w-56 py-2 pr-4 text-left align-top font-mono text-xs font-medium text-slate-500">
+      <tr class="border-b border-border align-top">
+        <th scope="row" class="w-56 py-2 pr-4 text-left align-top font-mono text-xs font-medium text-muted">
           {key}
         </th>
         <td class="py-2">
           {#if value === null || value === undefined || value === ""}
-            <span class="text-slate-600 dark:text-slate-400">—</span>
+            <span class="text-muted">—</span>
           {:else if isComplex(value) || long}
             <pre class="overflow-x-auto whitespace-pre-wrap break-words font-mono text-xs">{open ? text : text.slice(0, clampAt(text))}{#if !open}…{/if}</pre>
             {#if long}
               <button
                 type="button"
-                class="mt-1 rounded border border-slate-300 px-2 py-0.5 text-xs text-slate-500 hover:border-accent hover:text-accent-text dark:border-slate-700"
+                class="mt-1 rounded border border-border-strong px-2 py-0.5 text-xs text-muted hover:border-accent hover:text-accent-text"
                 aria-expanded={open}
                 onclick={() => (expanded[key] = !expanded[key])}
               >{open ? "Show less" : `Show all (${lineCount(text)} lines, ${text.length >= 4096 ? fmtBytes(text.length) : `${text.length} chars`})`}</button>
@@ -76,7 +76,7 @@
         <td class="w-10 py-2 pl-2 text-right align-top">
           <button
             type="button"
-            class="text-xs text-slate-600 dark:text-slate-400 hover:text-accent-text"
+            class="text-xs text-muted hover:text-accent-text"
             title="Copy value (full value, even when collapsed)"
             onclick={() => copy(key, value)}>{copied === key ? "✓" : "⧉"}</button>
         </td>

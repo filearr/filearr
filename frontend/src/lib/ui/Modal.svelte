@@ -165,7 +165,7 @@
 >
   <Dialog.Portal>
     <!-- Every modal shares this one z-index and this one backdrop. -->
-    <Dialog.Overlay class="fixed inset-0 z-50 bg-black/50" />
+    <Dialog.Overlay class="fixed inset-0 z-50 bg-backdrop" />
     <!-- The content props land on the panel (via `child`), not on the full-
          screen wrapper: bits-ui treats a click outside the content element as
          an outside click, so the area around the panel dismisses. The panel

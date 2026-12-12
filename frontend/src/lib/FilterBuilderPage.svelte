@@ -392,7 +392,7 @@
     class="mb-4"
     onsubmit={(e) => { e.preventDefault(); runAssist(); }}>
     <div class="flex flex-wrap items-center gap-2">
-      <div class="min-w-64 grow">
+      <div class="min-w-[min(16rem,100%)] grow">
         <Input
           aria-label="Describe the filter in plain English"
           bind:value={nlText}
@@ -415,7 +415,7 @@
     <Alert tone="warn" class="mb-3">{note}</Alert>
   {/each}
 
-  <div class="grid gap-4 lg:grid-cols-2">
+  <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
     <!-- LEFT: builder -->
     <div>
       {#if rawMode}
@@ -564,7 +564,7 @@
                 {/if}
               {:else}
                 <!-- text / path / hash -->
-                <span class="w-56">
+                <span class="w-56 max-w-full">
                   <Input
                     size="sm"
                     aria-label="Value"

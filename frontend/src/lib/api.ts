@@ -3163,8 +3163,18 @@ export interface AgentPage {
   offset: number;
 }
 
-export const listAgents = (limit = 50, offset = 0) =>
-  request<AgentPage>(`/agents?limit=${limit}&offset=${offset}`);
+/** `GET /agents` sort keys — the server's whitelist (P9 ruling 7); anything
+ *  else is a 422 `bad_sort`. */
+export type AgentSortKey = "name" | "hostname" | "platform" | "status" | "version" | "created_at" | "last_seen";
+
+/** GET /agents. Without `sort` the server keeps its default order (newest
+ *  first); `order` defaults to asc with a `sort`. */
+export const listAgents = (limit = 50, offset = 0, sort?: AgentSortKey, order?: "asc" | "desc") => {
+  const q = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+  if (sort) q.set("sort", sort);
+  if (order) q.set("order", order);
+  return request<AgentPage>(`/agents?${q}`);
+};
 
 /** PATCH /agents/{id} — the operator-mutable fields of an ENROLLED agent.
  *

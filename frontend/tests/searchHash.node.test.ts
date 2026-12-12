@@ -66,10 +66,27 @@ test("hash sync: replace writes record the token too; the next reflect or incomi
 
 test("hash sync: reflecting the hash already in the URL writes nothing and clears a stale token", () => {
   const sync = createHashSync();
-  sync.reflect(A, B, "replace");
-  assert.deepEqual(sync.reflect(B, B, "push"), { write: "none" });
-  assert.deepEqual(sync.reflect(B, B, "replace"), { write: "none" });
+  // Open an editing session so the next replace stays a replaceState (no
+  // hashchange will ever come for its token).
+  sync.reflect("#/search", A, "replace");
+  sync.incoming(A);
+  assert.deepEqual(sync.reflect(A, B, "replace"), { write: "replace" });
+  // Something else (App's normalising replaceState) moved the URL to C
+  // without a hashchange: the token B is stale, and a no-op reflect clears it.
+  assert.deepEqual(sync.reflect(C, C, "push"), { write: "none" });
   assert.equal(sync.incoming(B), "apply");
+});
+
+test("hash sync: a no-op reflect keeps the token of the write it repeats (keyboard End/Home on a slider)", () => {
+  // The keyboard fires input and change in one task: input reflects with
+  // "replace" (upgraded to a push, so a hashchange for B is queued), and
+  // change reflects the same hash again before that hashchange is delivered —
+  // location.hash already says B. The queued hashchange is still our own.
+  const sync = createHashSync();
+  assert.deepEqual(sync.reflect(A, B, "replace"), { write: "push" });
+  assert.deepEqual(sync.reflect(B, B, "replace"), { write: "none" });
+  assert.equal(sync.incoming(B), "ignore", "our own push, not an external navigation");
+  assert.equal(sync.incoming(B), "apply", "ignored once only");
 });
 
 // ---- editing sessions (final-review item 1) --------------------------------

@@ -96,15 +96,15 @@
 
 <section class="mx-auto max-w-3xl">
   <h2 class="mb-1 text-xl font-semibold">Help</h2>
-  <p class="mb-6 text-sm text-slate-500 dark:text-slate-400">
+  <p class="mb-6 text-sm text-muted">
     Documentation links, keyboard shortcuts, the search query syntax, and an
     explanation of every configurable setting.
   </p>
 
   <!-- Resources -->
   <div class="mb-8">
-    <h3 class="mb-3 border-b border-slate-200 pb-1 text-sm font-semibold uppercase
-               tracking-wide text-accent-text dark:border-slate-800">
+    <h3 class="mb-3 border-b border-border pb-1 text-sm font-semibold uppercase
+               tracking-wide text-accent-text">
       Resources
     </h3>
     <ul class="space-y-3">
@@ -120,7 +120,7 @@
           {:else}
             <span class="text-sm font-medium">{r.title}</span>
           {/if}
-          <p class="mt-0.5 text-sm leading-snug text-slate-600 dark:text-slate-400">
+          <p class="mt-0.5 text-sm leading-snug text-muted">
             {r.desc}
           </p>
         </li>
@@ -130,8 +130,8 @@
 
   <!-- Keyboard shortcuts -->
   <div class="mb-8">
-    <h3 class="mb-3 border-b border-slate-200 pb-1 text-sm font-semibold uppercase
-               tracking-wide text-accent-text dark:border-slate-800">
+    <h3 class="mb-3 border-b border-border pb-1 text-sm font-semibold uppercase
+               tracking-wide text-accent-text">
       Keyboard shortcuts
     </h3>
     <dl class="space-y-2">
@@ -140,48 +140,46 @@
           <dt class="flex shrink-0 gap-1">
             {#each s.keys as k (k)}
               <kbd
-                class="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 font-mono
-                       text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-800
-                       dark:text-slate-300">{k}</kbd>
+                class="rounded border border-border-strong bg-surface-3 px-1.5 py-0.5 font-mono
+                       text-2xs text-fg">{k}</kbd>
             {/each}
           </dt>
-          <dd class="text-sm text-slate-600 dark:text-slate-400">{s.action}</dd>
+          <dd class="text-sm text-muted">{s.action}</dd>
         </div>
       {/each}
     </dl>
-    <p class="mt-2 text-xs text-slate-600 dark:text-slate-500">
-      The bare <kbd class="rounded border border-slate-300 bg-slate-100 px-1 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-800">/</kbd>
+    <p class="mt-2 text-xs text-muted">
+      The bare <kbd class="rounded border border-border-strong bg-surface-3 px-1 font-mono text-2xs">/</kbd>
       shortcut only fires when you are not already typing in a field.
     </p>
   </div>
 
   <!-- Query syntax (shared data with the query-box popover) -->
   <div class="mb-8">
-    <h3 class="mb-3 border-b border-slate-200 pb-1 text-sm font-semibold uppercase
-               tracking-wide text-accent-text dark:border-slate-800">
+    <h3 class="mb-3 border-b border-border pb-1 text-sm font-semibold uppercase
+               tracking-wide text-accent-text">
       Search query syntax
     </h3>
-    <p class="mb-3 text-sm text-slate-500 dark:text-slate-400">
+    <p class="mb-3 text-sm text-muted">
       Combine free text with <code class="font-mono">key:value</code> filters —
       everything is ANDed. Hover an example for what it matches.
     </p>
     <dl class="space-y-4">
       {#each DSL_SECTIONS as sec (sec.title)}
         <div>
-          <dt class="text-sm font-medium text-slate-800 dark:text-slate-200">
+          <dt class="text-sm font-medium text-fg">
             {sec.title}{#if sec.searchOnly}
-              <span class="ml-1 rounded bg-slate-100 px-1 py-0.5 text-[10px] font-normal
-                           text-slate-500 dark:bg-slate-800 dark:text-slate-400">not supported yet</span>
+              <span class="ml-1 rounded bg-surface-3 px-1 py-0.5 text-2xs font-normal
+                           text-muted">not supported yet</span>
             {/if}
           </dt>
-          <dd class="mt-0.5 text-sm leading-snug text-slate-600 dark:text-slate-400">
+          <dd class="mt-0.5 text-sm leading-snug text-muted">
             {sec.body}
             <span class="mt-1 flex flex-wrap gap-1.5">
               {#each sec.examples as ex (ex.q)}
                 <code
-                  class="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono
-                         text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900
-                         dark:text-slate-300"
+                  class="rounded border border-border bg-surface-2 px-1.5 py-0.5 font-mono
+                         text-xs text-fg"
                   title={ex.note}>{ex.q}</code>
               {/each}
             </span>
@@ -192,11 +190,11 @@
   </div>
 
   <!-- Settings field reference -->
-  <h3 class="mb-1 border-b border-slate-200 pb-1 text-sm font-semibold uppercase
-             tracking-wide text-accent-text dark:border-slate-800">
+  <h3 class="mb-1 border-b border-border pb-1 text-sm font-semibold uppercase
+             tracking-wide text-accent-text">
     Settings field reference
   </h3>
-  <p class="mb-4 mt-2 text-sm text-slate-500 dark:text-slate-400">
+  <p class="mb-4 mt-2 text-sm text-muted">
     Explanations for every configurable setting, grouped by topic. The same text
     appears behind the small “?” buttons next to each field.
   </p>
@@ -215,15 +213,15 @@
 
   {#each visible as topic (topic.title)}
     <div class="mb-8">
-      <h4 class="mb-3 border-b border-slate-200 pb-1 text-sm font-semibold
-                 text-slate-700 dark:border-slate-800 dark:text-slate-300">
+      <h4 class="mb-3 border-b border-border pb-1 text-sm font-semibold
+                 text-fg">
         {topic.title}
       </h4>
       <dl class="space-y-4">
         {#each topic.items as [key, label] (key)}
           <div>
-            <dt class="text-sm font-medium text-slate-800 dark:text-slate-200">{label}</dt>
-            <dd class="mt-0.5 text-sm leading-snug text-slate-600 dark:text-slate-400">
+            <dt class="text-sm font-medium text-fg">{label}</dt>
+            <dd class="mt-0.5 text-sm leading-snug text-muted">
               {HELP[key]}
             </dd>
           </div>

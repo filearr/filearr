@@ -37,6 +37,20 @@ export const SORTS: readonly { value: string; label: string }[] = [
  *  /saved-searches 422s any key outside the /search vocabulary (A4). */
 export const UI_ONLY_PARAMS = ["view"] as const;
 
+/** A37: the earliest mtime the date slider offers (1970-01-02, epoch seconds).
+ *  Epoch-zero and pre-1970 mtimes are bogus (FIX-3); so are future ones. */
+export const MTIME_FLOOR = 86_400;
+
+/** The date slider's bounds clamped to [1970-01-02, now] (epoch seconds), so
+ *  bogus mtimes cannot stretch the track. A full-range slider sends no filter,
+ *  so items outside the clamp stay in the results and reachable through the
+ *  query DSL (`modified:`). Bounds wholly outside collapse to zero width. */
+export function clampMtimeBounds(b: Bounds, nowS: number): Bounds {
+  const max = Math.max(MTIME_FLOOR, Math.min(b.max, nowS));
+  const min = Math.min(max, Math.max(b.min, MTIME_FLOOR));
+  return { min, max };
+}
+
 /** The two range pairs and the flat params each one owns. */
 export const RANGE_PAIRS: Record<RangePair, readonly [string, string]> = {
   size: ["size_gte", "size_lte"],

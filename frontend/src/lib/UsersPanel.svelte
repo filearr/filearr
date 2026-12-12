@@ -288,15 +288,17 @@
 {/snippet}
 
 <section class="mt-8">
-  <h2 class="text-lg font-semibold">Users</h2>
-  <p class="text-xs text-slate-500">
+  <p class="text-xs text-muted">
     Local and federated accounts. Roles are defined in the Roles panel; changing a
     user's role signs them out everywhere. Federated accounts sign in through
     their identity provider.
   </p>
 
+  <!-- reserve: phone cards are tall; hold a screenful so the add-user form
+       below does not drop out of view when the rows arrive (CLS). -->
   <DataTable
     class="mt-3"
+    reserve="min-h-[32rem] md:min-h-0"
     caption="Users"
     captionHidden
     columns={[

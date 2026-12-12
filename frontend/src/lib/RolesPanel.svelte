@@ -180,14 +180,13 @@
 
 <section class="mt-8">
   <div class="flex flex-wrap items-center gap-2">
-    <h2 class="text-lg font-semibold">Roles</h2>
     <Button class="ml-auto" aria-expanded={showCompare} onclick={() => (showCompare = !showCompare)}>
       {showCompare ? "Hide comparison" : "Compare roles"}
     </Button>
     <Button variant="primary" aria-expanded={editing === "new"}
       onclick={() => (editing = editing === "new" ? null : "new")}>New role</Button>
   </div>
-  <p class="text-xs text-slate-500">
+  <p class="text-xs text-muted">
     A role bundles coarse API scopes (read / write / admin) with a ceiling of
     path-grant actions. Path grants narrow a user within the ceiling and never
     widen it; a role with the admin scope bypasses path grants entirely.

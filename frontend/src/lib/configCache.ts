@@ -6,15 +6,24 @@
 // One shared promise per key. A rejection is not cached, so a later caller
 // retries. Writers of a cached resource call its invalidate*() after a
 // successful change (CustomFieldsPanel does for custom fields), so the next
-// reader fetches fresh definitions. A caller's `signal` ends only that caller's wait (rejecting with an
+// reader fetches fresh definitions. The library list (Admin → Custom fields)
+// and the preset catalogue (LibrariesPage → LibraryEditModal) follow the same
+// rule: LibrariesPage invalidates libraries after an add / edit / delete, and
+// PresetsPanel invalidates presets after a save or delete.
+//
+// A caller's `signal` ends only that caller's wait (rejecting with an
 // AbortError); the shared fetch carries on for everyone else.
 
 import {
   errorStatus,
   getMetadataProfile,
   listCustomFields,
+  listLibraries,
+  listPresets,
   type CustomField,
+  type Library,
   type MetadataProfile,
+  type PresetsResponse,
 } from "./api.ts";
 
 function abortError(): DOMException {
@@ -105,4 +114,22 @@ export const cachedProfile: SharedByKey<MetadataProfile | null> = sharedByKey((c
 /** After a metadata profile changes (no in-app editor calls it yet). */
 export function invalidateProfiles(): void {
   cachedProfile.reset();
+}
+
+/** GET /libraries, once per page load (Admin → Custom fields' library chips).
+ *  LibrariesPage keeps its own polled list; this is for readers that only
+ *  need names. */
+export const cachedLibraries: Shared<Library[]> = sharedOnce(() => listLibraries());
+
+/** After a library is added, edited or deleted. */
+export function invalidateLibraries(): void {
+  cachedLibraries.reset();
+}
+
+/** GET /presets, once per page load (LibrariesPage's `presetsMeta`). */
+export const cachedPresets: Shared<PresetsResponse> = sharedOnce(() => listPresets());
+
+/** After an exclusion preset is created, forked, edited or deleted. */
+export function invalidatePresets(): void {
+  cachedPresets.reset();
 }

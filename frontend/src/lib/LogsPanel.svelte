@@ -132,7 +132,7 @@
       onclick={() => (expanded[r.id] = !expanded[r.id])}>
       {expanded[r.id] ? "hide traceback" : "traceback"}</button>
     {#if expanded[r.id]}
-      <pre class="mt-1 max-h-48 overflow-auto rounded-control bg-surface-3 p-2 text-[11px] leading-snug text-muted">{r.exc}</pre>
+      <pre class="mt-1 max-h-48 overflow-auto rounded-control bg-surface-3 p-2 text-2xs leading-snug text-muted">{r.exc}</pre>
     {/if}
   {/if}
 {/snippet}
