@@ -168,7 +168,10 @@
     <Alert tone="danger" class="mb-3" onDismiss={() => (error = "")}>{error}</Alert>
   {/if}
 
+  <!-- Height held for the rows (CLS), as the schedules table above. -->
   <DataTable
+    class={loaded ? "" : "md:min-h-20"}
+    reserve="min-h-80 md:min-h-0"
     caption="Background exports"
     captionHidden
     columns={[

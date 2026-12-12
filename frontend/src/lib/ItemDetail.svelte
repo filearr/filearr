@@ -3,7 +3,9 @@
   import { COPY_FAILED, copyText } from "./clipboard";
   import { toast } from "./ui/toast.svelte";
   import * as safeStorage from "./safeStorage";
-  import { safeHref } from "./pathlinks";
+  import { itemPathLibrary, resolveItemPath, safeHref, shareInFormat, showsItemShare } from "./pathlinks";
+  import { effectiveFormat } from "./osFormat";
+  import { shareFormat, detectedPlatform } from "./osFormat.svelte";
   import { semanticEnabled } from "./semanticProbe";
   import { cachedCustomFields } from "./configCache";
   import {
@@ -15,6 +17,7 @@
     getItem,
     getItemPermissions,
     itemCopies,
+    listLibraries,
     patchItem,
     touchItem,
     similarItems,
@@ -22,6 +25,8 @@
     type ItemPatchBody,
     type ItemRecord,
     type CopiesResponse,
+    type ItemCopy,
+    type Library,
     type SimilarResponse,
   } from "./api";
   import CustomFieldInput from "./CustomFieldInput.svelte";
@@ -75,17 +80,23 @@
   // OS-appropriate one.
   const shareUrl = $derived(str("library_share_prefix"));
   const shareUnc = $derived(str("library_share_unc"));
-  const nativePath = $derived(str("native_path"));
-  const containerPath = $derived(str("path"));
 
   // P10-T11/T12: the item's own RESOLVED network location + which tier produced
-  // it (agent hint > admin mapping > library share_prefix). This is the unified,
-  // authoritative file-open affordance: when present it supersedes the
-  // library-share_prefix "Open file" row in <Breadcrumbs> (suppressed below).
-  // Null => render nothing (no fabricated location, no empty state).
-  const itemShareUrl = $derived(str("share_url"));
+  // it (agent hint > admin mapping > library share_prefix). Null => render
+  // nothing (no fabricated location, no empty state). A24: shown in the
+  // viewer's OS path format (an smb:// URL becomes its UNC on Windows), and
+  // the breadcrumb's Open/Copy file actions stay alongside it.
+  const pathFormat = $derived(effectiveFormat(shareFormat.pref, detectedPlatform));
+  const itemShareRaw = $derived(str("share_url"));
+  const itemShareUrl = $derived(itemShareRaw ? shareInFormat(itemShareRaw, pathFormat) : null);
+  // Shown once: a library-sourced share_url is what the breadcrumb's file row
+  // already opens and copies, so only a hint / mapping location gets its row.
+  const itemShareShown = $derived(showsItemShare(item));
   // D9: only an allowed scheme / absolute path becomes a link; else plain text.
   const itemShareHref = $derived(safeHref(itemShareUrl));
+  // A25: the one copy path (pathlinks.resolveItemPath), the same string a
+  // Search row copies for this file.
+  const itemCopyPath = $derived(item ? resolveItemPath(item, null, itemPathLibrary(item), pathFormat) : "");
   // Roadmap §5 P3 provenance: extracted download-source URLs (never user-editable).
   const extractedMeta = $derived(
     (item?.metadata as Record<string, unknown> | undefined) ?? {},
@@ -445,6 +456,25 @@
     return typeof v === "string" ? v : "";
   };
 
+  // A25: a copy's path resolves through ITS library (share, native prefix),
+  // like a Search row. The libraries are fetched once, only when this item has
+  // copies; until they land (or if that fails) a copy in another library uses
+  // its native_path, then its container path.
+  let copyLibs = $state<Map<string, Library> | null>(null);
+  let copyLibsAsked = false;
+  $effect(() => {
+    if (copyLibsAsked || !copies || copies.copies.length === 0) return;
+    copyLibsAsked = true;
+    listLibraries()
+      .then((list) => (copyLibs = new Map(list.map((l) => [l.id, l]))))
+      // A failure lets the next item's copies ask again (once per item).
+      .catch(() => (copyLibsAsked = false));
+  });
+  function copyPathOf(c: ItemCopy): string {
+    const lib = copyLibs?.get(c.library_id) ?? (item && c.library_id === libId ? itemPathLibrary(item) : null);
+    return resolveItemPath(item ?? {}, { ...c }, lib, pathFormat);
+  }
+
   async function copyCopyPath(path: string) {
     if (!(await copyText(path))) return toast(COPY_FAILED, { tone: "warn" });
     copiedPath = path;
@@ -531,15 +561,16 @@
           {shareUnc}
           {relPath}
           isFile={true}
-          {nativePath}
-          {containerPath}
-          hideFileActions={!!itemShareUrl}
+          fileCopyPath={itemCopyPath}
+          itemShare={itemShareShown}
           onNavigate={navigate}
         />
         <!-- P10-T11/T12 unified network location: the item's own resolved
-             share_url (agent hint > admin mapping > library share). Rendered ONLY
-             when present; replaces the library-share "Open file" row above. -->
-        {#if itemShareUrl}
+             share_url (agent hint > admin mapping > library share), in the
+             viewer's OS path format. Rendered only for a hint / mapping
+             location (a library one is the breadcrumb's file row), below the
+             breadcrumb's file actions (A24: it no longer hides them). -->
+        {#if itemShareShown && itemShareUrl}
           <div class="mt-2 flex flex-wrap items-center gap-2 text-xs">
             {#if itemShareHref}
               <a
@@ -727,10 +758,15 @@
          Central-scanned items explain why there is none instead of hiding. -->
     {#if item && perms}
       <div class="mt-5 border-t border-border pt-4">
-        <h3 class="mb-2 text-sm font-semibold">Permissions</h3>
         {#if !perms.available}
-          <p class="text-xs text-muted">{perms.reason}</p>
+          <!-- Review-2: why there is no ACL is boilerplate for most items, so
+               it is collapsed under the section heading. -->
+          <details>
+            <summary class="cursor-pointer"><h3 class="inline text-sm font-semibold">Permissions</h3></summary>
+            <p class="mt-2 text-xs text-muted">{perms.reason}</p>
+          </details>
         {:else}
+          <h3 class="mb-2 text-sm font-semibold">Permissions</h3>
           <dl class="grid grid-cols-[6rem_1fr] gap-x-3 gap-y-1 text-xs">
             <dt class="text-muted">Owner</dt>
             <dd class="min-w-0 truncate" title={principalId(perms.owner)}>
@@ -755,7 +791,7 @@
                 named principals only
               {/if}
               {#if perms.summary?.layers?.share}
-                <span class="opacity-70"> · effective through share {(perms.summary.share_names ?? []).join(", ") || "(SMB)"} = share AND file permissions</span>
+                <span class="text-muted"> · effective through share {(perms.summary.share_names ?? []).join(", ") || "(SMB)"} = share AND file permissions</span>
               {/if}
             </dd>
             {#if perms.summary?.layers?.share}
@@ -800,7 +836,7 @@
                           {principalLabel(a.principal)}
                         </button>
                       </td>
-                      <td class="py-1 pr-2">{a.type}{#if a.inherited} <span class="opacity-60">(inherited)</span>{/if}</td>
+                      <td class="py-1 pr-2">{a.type}{#if a.inherited} <span class="text-muted">(inherited)</span>{/if}</td>
                       <td class="py-1 pr-2">{verbsLabel(a)}</td>
                       <td class="py-1 pr-2 opacity-70">{a.source === "share" ? `share ${a.share ?? ""}`.trim() : "file"} · {a.scope ?? "this"}</td>
                     </tr>
@@ -864,7 +900,7 @@
         </h3>
         <ul class="flex flex-col gap-1">
           {#each copies.copies as c (c.id)}
-            {@const path = c.native_path ?? c.path}
+            {@const path = copyPathOf(c)}
             <li class="flex items-center gap-2 text-xs">
               <span class="shrink-0 rounded-control bg-surface-3 px-2 py-0.5"
                 >{c.library_name ?? "?"}</span>

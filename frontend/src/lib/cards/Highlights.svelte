@@ -10,8 +10,8 @@
 {#if shown.length}
   <div class="flex flex-wrap gap-3">
     {#each shown as f (f.label)}
-      <div class="rounded-lg bg-slate-100 px-3 py-2 dark:bg-slate-800">
-        <div class="text-[10px] uppercase tracking-wide text-slate-500">{f.label}</div>
+      <div class="rounded-lg bg-surface-3 px-3 py-2">
+        <div class="text-2xs uppercase tracking-wide text-muted">{f.label}</div>
         <div class="font-medium" title={f.title}>{f.value}</div>
       </div>
     {/each}

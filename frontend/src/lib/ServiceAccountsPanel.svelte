@@ -134,8 +134,8 @@
 {/snippet}
 
 <section class="mt-8">
-  <h2 class="text-lg font-semibold">Service accounts</h2>
-  <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">
+  <h3 class="text-lg font-semibold">Service accounts</h3>
+  <p class="mt-1 text-sm text-muted">
     Non-human identities that own API keys (and LLM access keys). One per
     integration — <em>sonarr</em>, <em>grafana</em>, <em>backup-script</em> — so
     a compromised or retired integration is one switch: <strong>disable</strong>
@@ -153,8 +153,9 @@
   {#if createError}
     <Alert tone="danger" class="mt-2" onDismiss={() => (createError = "")}>{createError}</Alert>
   {/if}
+  <!-- A floor on the table from md while it loads (CLS): about one row. -->
   <DataTable
-    class="mt-3"
+    class="mt-3 {serviceAccounts.loaded || serviceAccounts.error ? '' : 'md:min-h-32 lg:min-h-22'}"
     caption="Service accounts"
     captionHidden
     columns={[

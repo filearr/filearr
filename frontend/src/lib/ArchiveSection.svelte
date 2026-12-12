@@ -46,10 +46,10 @@
 </script>
 
 {#if memberCount != null}
-  <div class="mt-5 border-t border-slate-200 pt-4 dark:border-slate-800">
+  <div class="mt-5 border-t border-border pt-4">
     <h3 class="mb-2 text-sm font-semibold">
       Archive contents
-      <span class="ml-1 font-normal text-slate-500">
+      <span class="ml-1 font-normal text-muted">
         {memberCount}
         {memberCount === 1 ? "file" : "files"}{#if format} · {format}{/if}{#if totalBytes}
           · {totalBytes} uncompressed{/if}
@@ -57,11 +57,11 @@
     </h3>
 
     {#if listCapped && memberCount != null}
-      <p class="mb-2 text-xs text-amber-600 dark:text-amber-400">
+      <p class="mb-2 text-xs text-warn">
         Showing {members.length.toLocaleString()} of {memberCount.toLocaleString()} members (list capped).
       </p>
     {:else if truncated}
-      <p class="mb-2 text-xs text-amber-600 dark:text-amber-400">
+      <p class="mb-2 text-xs text-warn">
         Listing stopped at a size/count guard — the archive may hold more members than counted.
       </p>
     {/if}
@@ -73,7 +73,7 @@
             <span class="min-w-0 flex-1 truncate" title={String(m.name ?? "")}
               >{String(m.name ?? "")}</span>
             {#if size(m.size)}
-              <span class="shrink-0 text-slate-500">{size(m.size)}</span>
+              <span class="shrink-0 text-muted">{size(m.size)}</span>
             {/if}
           </li>
         {/each}

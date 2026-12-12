@@ -135,7 +135,7 @@
               {evidenceOpen[i] ? "Hide evidence" : "Evidence"}
             </button>
             {#if evidenceOpen[i]}
-              <pre class="mt-1 max-h-64 overflow-auto rounded-control bg-surface-3 p-2 font-mono text-[11px] whitespace-pre-wrap">{JSON.stringify(v.evidence, null, 2)}</pre>
+              <pre class="mt-1 max-h-64 overflow-auto rounded-control bg-surface-3 p-2 font-mono text-2xs whitespace-pre-wrap">{JSON.stringify(v.evidence, null, 2)}</pre>
             {/if}
           {/if}
         </li>

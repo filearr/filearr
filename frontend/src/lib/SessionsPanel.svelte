@@ -214,13 +214,12 @@
 
 <section class="mt-8">
   {#if isAdmin}
-    <h2 class="text-lg font-semibold">Sessions</h2>
-    <p class="text-xs text-slate-500">
+    <p class="text-xs text-muted">
       Global timeouts and forced sign-out. Your own sessions are on the Account page.
     </p>
   {:else}
     <h2 class="text-lg font-semibold">Active sessions</h2>
-    <p class="text-xs text-slate-500">
+    <p class="text-xs text-muted">
       Revoking a session signs it out on its next request — no waiting for expiry.
     </p>
   {/if}

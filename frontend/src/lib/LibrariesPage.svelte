@@ -15,7 +15,7 @@
   import { DELETE_SUCCESS_NOTE, deleteBlockedReason, deleteImpactDetails } from "./libraryDelete";
   import {
     cancelScan, clearFailedJobs, forceClearScan, stopScan, failedJobs, libraryErrors,
-    libraryHashStatus, listLibraries, listPresets, listScans, listShareMap,
+    libraryHashStatus, listLibraries, listScans, listShareMap,
     deleteImpact, deleteLibrary, errorStatus, rehashLibrary,
     retryExtracts, retryAllExtracts, scanEventsUrl, mintScanEventsToken, scanLibrary, targetedScan, getTaxonomy,
     stats as fetchStats,
@@ -25,22 +25,17 @@
     errorMessage,
   } from "./api";
   import LibraryEditModal from "./LibraryEditModal.svelte";
-  import CustomFieldsPanel from "./CustomFieldsPanel.svelte";
   import LibraryDiagnoseModal from "./LibraryDiagnoseModal.svelte";
-  import PresetsPanel from "./PresetsPanel.svelte";
   import { gotoBrowse } from "./routes";
   import { focusPanel, focusRowButton } from "./rowPanel";
-  import { canSeePanel } from "./access";
-  import type { AuthPrincipal } from "./api";
-  import { Alert, Badge, Button, Checkbox, DataTable, Field, Input, Modal, StateBlock, confirm, toneForStatus, type Tone } from "./ui";
+  import { cachedPresets, invalidateLibraries } from "./configCache";
+  import { Alert, Badge, Button, Checkbox, DataTable, Field, Input, Modal, Skeleton, StateBlock, confirm, toneForStatus, type Tone } from "./ui";
 
   // Libraries tab (split out of the Admin page 2026-08-19): everything about
-  // the catalog's libraries — the list/scan controls, agent libraries, custom
-  // fields, scan presets, recent scans and failed jobs. Users / roles / keys /
-  // sessions / audit live on the Admin tab. `me` is the session principal
-  // (null when auth is disabled); it gates the admin-only Presets panel.
-  let { me = null, authDisabled = false }: { me?: AuthPrincipal | null; authDisabled?: boolean } = $props();
-  const see = (panel: Parameters<typeof canSeePanel>[0]) => canSeePanel(panel, me, authDisabled);
+  // the catalog's libraries — the list/scan controls, agent libraries, recent
+  // scans and failed jobs. Users / roles / keys / sessions / audit, custom
+  // fields and exclusion presets live on the Admin tab (P9 ruling 6).
+  // Nothing on this page is gated by the principal, so it takes no props.
 
   let libraries = $state<Library[]>([]);
   // First-load flag: the libraries query joins scan/stat data and can take a
@@ -634,6 +629,7 @@
   // After a successful add, close the dialog and reconcile.
   function afterAdd() {
     adding = false;
+    invalidateLibraries();
     void refresh();
     void refreshAggregates();
   }
@@ -728,6 +724,7 @@
   // After a successful edit, close the modal and reconcile everything.
   function afterEdit() {
     editing = null;
+    invalidateLibraries();
     void refresh();
   }
 
@@ -780,6 +777,7 @@
     }
     try {
       await deleteLibrary(lib.id, lib.name);
+      invalidateLibraries();
       toast(`Deleted ${lib.name}. ${DELETE_SUCCESS_NOTE}`, { tone: "ok" });
       await refresh();
       void refreshAggregates();
@@ -800,7 +798,7 @@
     listShareMap()
       .then((m) => (shareMap = m))
       .catch(() => (shareMap = []));
-    listPresets()
+    cachedPresets()
       .then((m) => (presetsMeta = m))
       .catch((e) => (loadError = errorMessage(e)));
     // W8: taxonomy for the type-gating selectors. Non-fatal — an empty tree just
@@ -1008,7 +1006,7 @@
             : ls.pruned_files
               ? ` + ${ls.pruned_files.toLocaleString()} pruned`
               : ""}
-          <span class="text-[9px]" aria-hidden="true">{excludedOpen[lib.id] ? "▲" : "▼"}</span>
+          <span class="text-2xs" aria-hidden="true">{excludedOpen[lib.id] ? "▲" : "▼"}</span>
         </button>
       {/if}
     {:else}
@@ -1126,7 +1124,7 @@
          touch and keyboard users too. -->
     <details class="max-w-[24rem]">
       <summary class="cursor-pointer truncate font-mono text-xs text-danger">{j.error ?? "—"}</summary>
-      <pre class="mt-1 max-h-64 overflow-auto whitespace-pre-wrap rounded-control bg-surface-3 p-2 font-mono text-[11px]">{j.traceback}</pre>
+      <pre class="mt-1 max-h-64 overflow-auto whitespace-pre-wrap rounded-control bg-surface-3 p-2 font-mono text-2xs">{j.traceback}</pre>
     </details>
   {:else}
     <span class="block max-w-[24rem] truncate font-mono text-xs text-danger" title={j.error ?? undefined}>{j.error ?? "—"}</span>
@@ -1201,6 +1199,10 @@
         title="Active files across every library (central + agent). Linked sidecars are included; missing/trashed tombstones are not.">
         {libStats.total_files.toLocaleString()} files · {fmtBytes(libStats.total_bytes)}
       </span>
+    {:else if libStatsBusy}
+      <!-- The totals' width while the aggregate runs, so the row wraps now
+           rather than when they arrive. -->
+      <Skeleton class="h-5 w-36" />
     {/if}
     <!-- B15: the heavy aggregates are not on the 30 s poll; this reloads
          them all (catalog footprint, extraction-error counts, hash status,
@@ -1298,8 +1300,12 @@
     <Alert tone="danger" class="mt-3" onDismiss={() => (loadError = "")}>{loadError}</Alert>
   {/if}
 
+  <!-- Height held for the rows (CLS): the cards below lg outgrow `reserve`,
+       which keeps what follows out of view until they arrive; from lg a floor
+       on the table while it loads (dropped once the rows are in, so a short
+       list leaves no gap). -->
   <DataTable
-    class="mt-3"
+    class="mt-3 {loaded ? '' : 'lg:min-h-64'}"
     caption="Libraries"
     captionHidden
     stackBelow="lg"
@@ -1316,6 +1322,7 @@
     rows={centralLibraries}
     rowKey={(l) => l.id}
     loading={!loaded}
+    reserve="min-h-[32rem] md:min-h-[50rem] lg:min-h-0"
     error={loaded ? null : loadError || null}
     onRetry={refresh}
     emptyMessage="No libraries yet — add one below."
@@ -1390,9 +1397,6 @@
     <Button variant="primary" onclick={() => (adding = true)}>Add library…</Button>
   </div>
 
-  {#if see("customFields")}<CustomFieldsPanel {libraries} />{/if}
-  {#if see("presets")}<PresetsPanel />{/if}
-
   <!-- Recent scans: on demand (open / Refresh), never polled (B15). -->
   <div class="mt-8 flex flex-wrap items-center gap-3">
     <h2 class="text-lg font-semibold">Recent scans</h2>
@@ -1460,6 +1464,7 @@
       class="mt-2"
       caption="Failed jobs"
       captionHidden
+      stackBelow="lg"
       columns={[
         { key: "queue", label: "Queue", cell: jobQueueCell },
         { key: "task", label: "Task", cell: jobTaskCell },

@@ -238,8 +238,8 @@
 {/snippet}
 
 <section class="mt-8">
-  <h2 class="text-lg font-semibold">Access control (RBAC)</h2>
-  <p class="text-sm text-slate-500">
+  <h3 class="text-lg font-semibold">Access control (RBAC)</h3>
+  <p class="text-sm text-muted">
     Groups + path-scoped grants. Grants only ever narrow a principal within its
     global-role ceiling and are enforced on search and every data endpoint
     (items, browse, timeline, reports). Use the preview below to check what a
@@ -254,8 +254,12 @@
     <Button variant="primary" onclick={addGroup}>Add group</Button>
   </div>
   {@render errorFor("group")}
+  <!-- Floors on the table (CLS), so the form and grants below stay put: md
+       while loading only; lg kept after load, because one row there is a few
+       px shorter than the loading row and dropping it measured over 0.1 on
+       #/admin/access (its slack is under 5 px). -->
   <DataTable
-    class="mt-2"
+    class="mt-2 lg:min-h-20 {loading && groups.length === 0 ? 'md:min-h-24' : ''}"
     caption="Groups"
     captionHidden
     columns={[
@@ -371,7 +375,7 @@
     <FolderPicker initial={lib?.root_path ?? ""} onPick={onPickPath} onClose={() => (showPicker = false)} />
   {/if}
   <DataTable
-    class="mt-2"
+    class="mt-2 lg:min-h-20 {loading && grants.length === 0 ? 'md:min-h-28' : ''}"
     caption="Path grants"
     captionHidden
     columns={[

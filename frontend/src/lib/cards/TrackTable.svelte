@@ -18,18 +18,18 @@
 
 {#if rows.length && columns.length}
   <div>
-    <div class="mb-1 text-xs font-semibold text-slate-500">{title} ({rows.length})</div>
-    <div class="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+    <div class="mb-1 text-xs font-semibold text-muted">{title} ({rows.length})</div>
+    <div class="overflow-x-auto rounded-lg border border-border">
       <table class="w-full text-left text-xs">
         <caption class="sr-only">{title}</caption>
-        <thead class="bg-slate-50 text-slate-500 dark:bg-slate-800/50">
+        <thead class="bg-surface-2 text-muted">
           <tr>
             {#each columns as c (c)}<th scope="col" class="px-2 py-1 font-medium">{c}</th>{/each}
           </tr>
         </thead>
         <tbody>
           {#each rows as r, i (i)}
-            <tr class="border-t border-slate-100 dark:border-slate-800">
+            <tr class="border-t border-border">
               {#each columns as c (c)}<td class="px-2 py-1 tabular-nums">{asStr(r[c]) ?? ""}</td>{/each}
             </tr>
           {/each}

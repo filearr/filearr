@@ -1,5 +1,6 @@
 <script lang="ts">
   import Button from "./Button.svelte";
+  import { reserveAttrs } from "./skeleton.ts";
 
   type State = "loading" | "empty" | "error";
 
@@ -8,12 +9,17 @@
     message,
     onRetry,
     compact = false,
+    reserve,
     class: className = "",
   }: {
     state: State;
     message?: string;
     onRetry?: () => void;
     compact?: boolean;
+    /** Loading state only: the height to hold for the content that replaces
+     *  it, so its arrival does not shift the page — a px number, or Tailwind
+     *  min-height classes written literally ("min-h-72 lg:min-h-48"). */
+    reserve?: number | string;
     class?: string;
   } = $props();
 
@@ -26,11 +32,13 @@
   // Loading announces politely, errors assertively; an empty list is not news,
   // so it carries no live role.
   const role = $derived(state === "loading" ? "status" : state === "error" ? "alert" : undefined);
+  const held = $derived(reserveAttrs(state === "loading" ? reserve : undefined));
 </script>
 
 <div
   {role}
-  class="flex flex-col items-center gap-2 text-center text-sm text-muted {compact ? 'py-3' : 'py-8'} {className}"
+  style={held.style}
+  class="flex flex-col items-center gap-2 text-center text-sm text-muted {compact ? 'py-3' : 'py-8'}{held.class ? ` ${held.class}` : ''} {className}"
 >
   <p>{message ?? defaults[state]}</p>
   {#if state === "error" && onRetry}
