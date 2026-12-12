@@ -10,6 +10,12 @@
   // READ-ONLY on purpose: env-backed gates only take effect on restart, so a
   // toggle here would appear to work and silently not.
   import { systemFeatures, friendlyError, type SystemFeature } from "./api";
+  import { StateBlock } from "./ui";
+
+  // `settled` (bindable): the feature list loaded or failed. Jobs → System
+  // mounts the panels below this one only then, so this card growing to its
+  // real height never pushes them down (CLS).
+  let { settled = $bindable(false) }: { settled?: boolean } = $props();
 
   let features = $state<SystemFeature[]>([]);
   let error = $state("");
@@ -23,6 +29,7 @@
         error = friendlyError(e, "load feature state");
       } finally {
         loaded = true;
+        settled = true;
       }
     })();
   });
@@ -59,7 +66,13 @@
 
   {#if error}
     <p class="text-sm text-danger">{error}</p>
-  {:else if loaded && features.length === 0}
+  {:else if !loaded}
+    <!-- Holds a screenful while loading (as Jobs → Queues' first load): the
+         list's height depends on the install, so instead of guessing it this
+         keeps everything below off-screen until it lands — nothing visible
+         moves when the card takes its real height. -->
+    <StateBlock state="loading" compact message="Loading feature state…" reserve="min-h-svh" />
+  {:else if features.length === 0}
     <p class="text-sm text-muted">No feature state reported.</p>
   {:else}
     <div class="space-y-1.5">

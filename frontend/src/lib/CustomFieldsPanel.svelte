@@ -253,11 +253,11 @@
     existing values.
   </p>
 
-  <!-- Height held for the rows (CLS): `reserve` while loading — a phone
-       screenful (the cards outgrow it), about one row from md. -->
+  <!-- No `reserve` (CLS): the loading block is the empty state's height,
+       which is what most installs land on. A taller guess would shrink when
+       the empty list arrives and pull the add form up — a shift too. -->
   <DataTable
     class="mt-3"
-    reserve="min-h-[22rem] md:min-h-[4.5rem] lg:min-h-0"
     caption="Custom fields"
     captionHidden
     columns={[

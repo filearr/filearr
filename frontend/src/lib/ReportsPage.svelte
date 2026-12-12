@@ -248,12 +248,19 @@
   // B40: the report list and the library list load independently, so a 403 on
   // libraries (a scoped key) leaves the reports usable with "All libraries".
   let libsError = $state("");
+  // The registry settled (loaded or failed). Everything below the list waits
+  // for it: a live registry is thousands of px tall, so anything rendered
+  // under it first would be shoved off-screen when it lands (CLS). Once it has
+  // landed those panels mount below the fold, where nothing visible moves.
+  let listSettled = $state(false);
   async function loadRegistry() {
     listError = "";
     try {
       reports = await listReports();
     } catch (e) {
       listError = errorMessage(e);
+    } finally {
+      listSettled = true;
     }
   }
   async function loadLibraries() {
@@ -324,7 +331,9 @@
     {/each}
   </aside>
 
-  <!-- result panel -->
+  <!-- result panel (after the registry settles: on a phone it sits under the
+       list, see listSettled) -->
+  {#if listSettled}
   <section class="min-w-0">
     {#if !selected}
       <StateBlock state="empty" message="Select a report to run it." />
@@ -476,18 +485,21 @@
       {/if}
     {/if}
   </section>
+  {/if}
 </div>
 
 {#if detailId}
   <ItemDetail id={detailId} onClose={() => (detailId = null)} onOpen={(nid) => (detailId = nid)} />
 {/if}
 
-<CustomReportsPage onExportQueued={() => void exportsPanel?.refresh()} />
+{#if listSettled}
+  <CustomReportsPage onExportQueued={() => void exportsPanel?.refresh()} />
 
-<ReportSchedulesPanel
-  current={selected ? { meta: selected, ...filter } : null}
-  libraries={libs}
-  {me}
-  {authDisabled} />
+  <ReportSchedulesPanel
+    current={selected ? { meta: selected, ...filter } : null}
+    libraries={libs}
+    {me}
+    {authDisabled} />
 
-<ExportsPanel bind:this={exportsPanel} {reports} />
+  <ExportsPanel bind:this={exportsPanel} {reports} />
+{/if}

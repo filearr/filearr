@@ -250,6 +250,13 @@
   // whole catalog is "a result". Flips true on the first query (typed, chip,
   // deep link, or saved search) and stays true for the session.
   let searched = $state(false);
+  // First paint (see the {#if pageReady} in the markup): latched true once the
+  // vocabularies have settled and no first search is still in flight.
+  let vocabSettled = false;
+  let pageReady = $state(false);
+  function maybeReady() {
+    if (!pageReady && vocabSettled && !(searched && loading)) pageReady = true;
+  }
   // Saved-search action errors, keyed by origin: "save" for the Save button,
   // else the saved search's id (its Rename/Delete row).
   let savedErrors = $state<Record<string, string>>({});
@@ -765,6 +772,7 @@
     copyCountsGen++;
     copyCountsError = "";
     searched = false;
+    maybeReady();
     clearSelection();
     error = "";
     bulkSummary = null;
@@ -974,7 +982,10 @@
       if ((e as Error)?.name === "AbortError") return; // superseded — ignore
       error = errorMessage(e);
     } finally {
-      if (controller === ctrl) loading = false;
+      if (controller === ctrl) {
+        loading = false;
+        maybeReady();
+      }
     }
   }
 
@@ -1662,7 +1673,9 @@
     // onMount tick, before the query box can receive input.)
     if (Object.keys(initial).length) applyParams(initial, "canonical");
     loadSaved();
-    await Promise.all([loadLibraries(), loadTaxonomy(), loadSemantic()]);
+    await Promise.allSettled([loadLibraries(), loadTaxonomy(), loadSemantic()]);
+    vocabSettled = true;
+    maybeReady();
   });
 
   let destroyed = false;
@@ -1712,6 +1725,15 @@
     </Alert>
   {/if}
 
+  <!-- First paint (CLS, P9 fix wave): everything from the category chips to
+       the results mounts in one go, once the vocabularies (taxonomy,
+       libraries, the semantic probe) and a deep link's first search have
+       settled. The chip rows take their final shape only then — the taxonomy
+       adds the chips and the facet counts widen them, which re-wraps the row
+       on a phone — so anything rendered under them earlier would be pushed
+       down twice. Latched: a later search never hides this again. (Not
+       re-indented, to keep the diff readable.) -->
+  {#if pageReady}
   <!-- W8 file_category chips (coarse, MULTI-select) with live facet counts. The
        primary type filter row; the granular file_group row sits below it. -->
   <div class="mt-3 flex flex-wrap items-center gap-2">
@@ -2458,6 +2480,9 @@
         Narrow the search or add a filter to reach the rest.
       </p>
     {/if}
+  {/if}
+  {:else}
+    <StateBlock state="loading" class="mt-3" reserve="min-h-svh" />
   {/if}
 
   {#if selected}
