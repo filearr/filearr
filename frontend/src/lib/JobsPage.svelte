@@ -35,6 +35,7 @@
   import FeaturesPanel from "./FeaturesPanel.svelte";
   import { canSeePanel } from "./access";
   import type { AuthPrincipal } from "./api";
+  import type { Sub } from "./routes";
   import LogsPanel from "./LogsPanel.svelte";
   import UpdatesPanel from "./UpdatesPanel.svelte";
   import { help } from "./help";
@@ -42,7 +43,13 @@
   import { Alert, Badge, Button, DataTable, Field, Input, StateBlock, confirm, promptText, type Tone } from "./ui";
 
   // `me` / `authDisabled` gate the admin-only Updates and Logs panels (access.ts).
-  let { me = null, authDisabled = false }: { me?: AuthPrincipal | null; authDisabled?: boolean } = $props();
+  // `sub` is the section App resolved from `#/jobs/<sub>` (routes.ts
+  // SUBROUTES, gated by access.ts); the page does not split into sections yet.
+  let {
+    me = null,
+    authDisabled = false,
+    sub = null,
+  }: { me?: AuthPrincipal | null; authDisabled?: boolean; sub?: Sub | null } = $props();
 
   // UI-T10 — live job-system dashboard. Polls ONE composite endpoint
   // (`/system/jobs/summary`) every 4s, but ONLY while this tab is actually

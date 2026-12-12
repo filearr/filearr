@@ -18,6 +18,7 @@
     Popover,
     Select,
     StateBlock,
+    SubNav,
     Switch,
     Tabs,
     Textarea,
@@ -29,6 +30,7 @@
     type Tone,
   } from "./ui";
   import { contrastRatio } from "./color";
+  import { SUBROUTES, SUB_LABELS, subHash } from "./routes";
   import { theme } from "./theme.svelte";
 
   // Full literal class names (never assembled) so Tailwind's scanner sees them.
@@ -188,6 +190,9 @@
 
   // Tabs
   let activeTab = $state("files");
+
+  // SubNav: the real Jobs sections, so the links work (they leave the kit).
+  const subNavItems = (SUBROUTES.jobs ?? []).map((s) => ({ value: s, label: SUB_LABELS[s], href: subHash("jobs", s) }));
 
   // Popover
   let popoverOpen = $state(false);
@@ -526,6 +531,16 @@
         </p>
       {/snippet}
     </Tabs>
+  </section>
+
+  <section class="rounded-panel border border-border bg-surface-2 p-4" aria-labelledby="kit-subnav">
+    <h2 id="kit-subnav" class="mb-3 text-lg font-semibold">Sub-nav</h2>
+    <p class="mb-3 max-w-prose text-sm text-muted">
+      Routed section links (<code>#/&lt;page&gt;/&lt;sub&gt;</code>), not tabs: the current one carries
+      <code>aria-current="page"</code>. Below the <code>sm</code> breakpoint the strip scrolls sideways with a fade
+      edge instead of wrapping. These links open the Jobs sections.
+    </p>
+    <SubNav label="Jobs" current="queues" items={subNavItems} />
   </section>
 
   <section class="rounded-panel border border-border bg-surface-2 p-4" aria-labelledby="kit-popover">

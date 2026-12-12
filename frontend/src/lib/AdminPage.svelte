@@ -10,6 +10,7 @@
   import AuthProvidersPanel from "./AuthProvidersPanel.svelte";
   import { canSeePanel } from "./access";
   import type { AuthPrincipal } from "./api";
+  import type { Sub } from "./routes";
 
   // Admin tab (2026-08-19): access control and platform administration only.
   // Library management moved to its own Libraries tab (LibrariesPage.svelte);
@@ -18,8 +19,13 @@
   // (users, roles, keys, service accounts, sessions, audit — all meaningless
   // with auth off, so they stay session-gated). `authDisabled`
   // (FILEARR_AUTH_ENABLED=false) is kept for panels that exist WITHOUT auth.
-  let { me = null, authDisabled = false }: { me?: AuthPrincipal | null; authDisabled?: boolean } =
-    $props();
+  // `sub` is the section App resolved from `#/admin/<sub>` (routes.ts
+  // SUBROUTES, gated by access.ts); the page does not split into sections yet.
+  let {
+    me = null,
+    authDisabled = false,
+    sub = null,
+  }: { me?: AuthPrincipal | null; authDisabled?: boolean; sub?: Sub | null } = $props();
   const see = (panel: Parameters<typeof canSeePanel>[0]) => canSeePanel(panel, me, authDisabled);
 </script>
 

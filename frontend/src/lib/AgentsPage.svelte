@@ -3,6 +3,7 @@
   import { onDestroy, onMount } from "svelte";
   import { usePolling, type Poller } from "./polling";
   import { refreshGate } from "./refreshGate";
+  import type { Sub } from "./routes";
   import {
     COMMAND_HISTORY_LIMIT,
     actionErrorText,
@@ -180,6 +181,9 @@
   // inside the group dialog.
   // Prefix for the few ids this page wires by hand (policy-field errors).
   const uid = $props.id();
+  // `sub` is the section App resolved from `#/agents/<sub>` (routes.ts
+  // SUBROUTES, gated by access.ts); the page does not split into sections yet.
+  let { sub = null }: { sub?: Sub | null } = $props();
   // Errors by origin. The page load: a StateBlock in place of the page on the
   // first load, an Alert over the kept data on a later refresh. Every action
   // error sits beside the control that raised it, keyed by its row where the

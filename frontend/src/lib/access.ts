@@ -13,7 +13,7 @@
 //                    keys, sessions, audit have nothing to manage), so auth
 //                    disabled does NOT satisfy it.
 import { canWrite, isAdminPrincipal, type AuthPrincipal } from "./api.ts";
-import type { Page } from "./routes.ts";
+import { SUBROUTES, isSubOf, type Page, type Sub, type SubKey } from "./routes.ts";
 
 export type Capability = "admin" | "write" | "session-admin";
 
@@ -74,6 +74,52 @@ export function canOpenPage(page: Page, me: AuthPrincipal | null | undefined, au
 /** May this principal see the panel (and so trigger its API calls)? */
 export function canSeePanel(panel: PanelKey, me: AuthPrincipal | null | undefined, authDisabled = false): boolean {
   return hasCapability(PANEL_ACCESS[panel], me, authDisabled);
+}
+
+// P9 sub-routes reuse the panel table: a sub is listed when ANY of the panels
+// it mounts is visible, and `null` means it is open to whoever may open the
+// page. Keyed "page/sub"; `Record<SubKey, …>` makes a sub without an entry a
+// type error.
+export const SUB_PANEL: Record<SubKey, readonly PanelKey[] | null> = {
+  "admin/users": ["users"],
+  "admin/roles": ["roles"],
+  "admin/access": ["rbac"],
+  "admin/keys": ["llmKeys", "apiKeys", "serviceAccounts"],
+  "admin/auth": ["authProviders"],
+  "admin/sessions": ["sessionsAdmin"],
+  "admin/audit": ["audit"],
+  "admin/fields": ["customFields"],
+  "admin/presets": ["presets"],
+  "jobs/queues": null,
+  // Maintenance tables are read for everyone; its run/edit controls stay
+  // behind `jobControls` inside the section.
+  "jobs/maintenance": null,
+  "jobs/backups": ["backups"],
+  "jobs/system": null, // features for all; updates/logs gate themselves
+  "agents/fleet": null, // the page itself is admin-only (PAGE_ACCESS)
+  "agents/enroll": null,
+  "agents/groups": null,
+  "agents/rollouts": null,
+};
+
+/** May this principal open `page`'s section `sub`? False for an unknown sub
+ *  and for a page without sub-routes. */
+export function canOpenSub(page: Page, sub: string, me: AuthPrincipal | null | undefined, authDisabled = false): boolean {
+  if (!isSubOf(page, sub) || !canOpenPage(page, me, authDisabled)) return false;
+  const panels = SUB_PANEL[`${page}/${sub}` as SubKey];
+  if (panels === undefined) return false; // fail closed on a page/sub mismatch
+  return panels === null || panels.some((k) => canSeePanel(k, me, authDisabled));
+}
+
+/** The sections of `page` this principal may open, in nav order. */
+export function allowedSubs(page: Page, me: AuthPrincipal | null | undefined, authDisabled = false): Sub[] {
+  return (SUBROUTES[page] ?? []).filter((s) => canOpenSub(page, s, me, authDisabled));
+}
+
+/** The default section: the first one the principal may open, or null when
+ *  there is none (App then shows NEEDS_ADMIN_MESSAGE). */
+export function firstAllowedSub(page: Page, me: AuthPrincipal | null | undefined, authDisabled = false): Sub | null {
+  return allowedSubs(page, me, authDisabled)[0] ?? null;
 }
 
 /** The StateBlock text for a page the role may not open. */

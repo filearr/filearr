@@ -1,7 +1,7 @@
 <script module lang="ts">
   // UI-T9 hash routing: the Page union and hash → page mapping live in
   // lib/routes.ts so they are unit-testable.
-  import type { Page } from "./lib/routes";
+  import type { Page, Sub } from "./lib/routes";
 
   // Route-level code splitting: importing all pages statically made the entry
   // chunk ~870 kB, so each page is its own chunk fetched only when its route is
@@ -43,7 +43,7 @@
 </script>
 
 <script lang="ts">
-  import { onDestroy, onMount, untrack } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import LoginPage from "./lib/LoginPage.svelte";
   import {
     getVersion,
@@ -65,8 +65,8 @@
   import { shareFormat, setShareFormat, detectedPlatform } from "./lib/osFormat.svelte";
   import type { FormatPref } from "./lib/osFormat";
   import { debounced, mergePreferences } from "./lib/preferences";
-  import { routeFromHash, pageTitle } from "./lib/routes";
-  import { canOpenPage, NEEDS_ADMIN_MESSAGE } from "./lib/access";
+  import { routeFromHash, pageTitle, subHash, hashQuery, SUBROUTES, SUB_LABELS } from "./lib/routes";
+  import { canOpenPage, canOpenSub, firstAllowedSub, NEEDS_ADMIN_MESSAGE } from "./lib/access";
   import { announcement, announce } from "./lib/announce.svelte";
   // Direct paths, not the ./lib/ui barrel: ToastHost has no bits-ui
   // dependency, and ConfirmHost (which does) is imported lazily below.
@@ -90,6 +90,10 @@
   let page = $state<Page>(initialRoute.page);
   let browseLib = $state<string>(initialRoute.browseLib);
   let browsePath = $state<string>(initialRoute.browsePath);
+  // P9 sub-route (`#/<page>/<sub>`) as parsed from the hash: "" for a bare
+  // page or an unknown sub. The normalising effect below rewrites the hash to
+  // the section actually shown.
+  let sub = $state<Sub | "">(initialRoute.sub);
   // Running-build stamp (deploy-injected). Lets anyone check at a glance that
   // the page/backend match a specific deploy — pairs with the deploy verifier.
   let build = $state<BuildInfo | null>(null);
@@ -197,6 +201,7 @@
     lastRouteHash = location.hash;
     const next = routeFromHash(location.hash);
     if (next.page !== page) page = next.page;
+    if (next.sub !== sub) sub = next.sub;
     if (next.browseLib !== browseLib) browseLib = next.browseLib;
     if (next.browsePath !== browsePath) browsePath = next.browsePath;
   }
@@ -254,12 +259,40 @@
     }
   }
 
+  // The section shown on a sub-routed page: the hash's sub when this principal
+  // may open it, else the first one they may (access.ts). null = none at all,
+  // or a page without sub-routes.
+  const authOff = $derived(authMode === "disabled");
+  const shownSub = $derived.by((): Sub | null => {
+    if (SUBROUTES[page] === undefined) return null;
+    return sub !== "" && canOpenSub(page, sub, me, authOff) ? sub : firstAllowedSub(page, me, authOff);
+  });
+  // A sub-routed page the principal may open but with no section they may
+  // see: shown as the same "needs admin" block as a forbidden page.
+  const noSubAllowed = $derived(SUBROUTES[page] !== undefined && shownSub === null);
+
+  // Normalise a bare page or an unknown/forbidden sub to the section shown,
+  // with replaceState so Back is never trapped on a URL that only redirects.
+  // The hash's ?query is kept. Waits for the auth probe: `me` decides which
+  // sections exist.
+  $effect(() => {
+    if (authState !== "ready" || gated) return;
+    const target = shownSub;
+    if (target === null || target === sub) return;
+    const p = page;
+    untrack(() => {
+      history.replaceState(null, "", location.pathname + location.search + subHash(p, target) + hashQuery(location.hash));
+      lastRouteHash = location.hash;
+      sub = target;
+    });
+  });
+
   let mainEl = $state<HTMLElement | undefined>();
   // The title follows `gated` too, so the login wall is not titled after the
   // page behind it. Kept apart from the focus/announce effect below, which
   // must not re-run on login/logout.
   $effect(() => {
-    document.title = gated ? "Sign in · Filearr" : authState === "ready" ? pageTitle(page) : "Filearr";
+    document.title = gated ? "Sign in · Filearr" : authState === "ready" ? pageTitle(page, shownSub ?? undefined) : "Filearr";
   });
   // False until the first run, so the initial render neither steals focus nor
   // announces — only later route changes do.
@@ -277,6 +310,39 @@
       }
     });
     routed = true;
+  });
+
+  // A section change within the same page (sub-nav click, Back/Forward)
+  // announces the section and moves focus to its heading, not to <main>, so
+  // focus stays near the sub-nav. Sections give their h2 id="sub-heading"
+  // tabindex="-1"; until a page renders one, <main> is the fallback. The first
+  // resolved section of a page (a page change, or the normalising rewrite of
+  // a bare page) is part of the page change above, so it neither focuses nor
+  // announces.
+  let lastSub: { page: Page; sub: Sub } | null = null;
+  $effect(() => {
+    const p = page;
+    const s = shownSub;
+    // Tracked, so the section shown when the app becomes ready is recorded.
+    const ready = authState === "ready" && !gated;
+    untrack(() => {
+      // Leaving for a page without sections makes coming back a page change.
+      // Before the probe settles (authMode still defaults to "disabled") and
+      // behind the wall, the section is provisional: the one resolved once
+      // the app is ready is the first, not a change.
+      if (s === null || !ready) {
+        lastSub = null;
+        return;
+      }
+      const changed = lastSub !== null && lastSub.page === p && lastSub.sub !== s;
+      lastSub = { page: p, sub: s };
+      if (!changed) return;
+      announce(SUB_LABELS[s]);
+      void tick().then(() => {
+        const heading = document.getElementById("sub-heading");
+        (heading ?? mainEl)?.focus({ preventScroll: false });
+      });
+    });
   });
 
   // The ConfirmHost chunk failed to load (offline, or a deploy replaced it):
@@ -426,12 +492,12 @@
   <main id="main" tabindex="-1" class="outline-none" bind:this={mainEl}>
   {#if page === "libraries"}
     {#await loadPage("libraries")}{@render pageLoading()}{:then m}<m.default {me} authDisabled={authMode === "disabled"} />{:catch}{@render pageLoadFailed()}{/await}
-  {:else if !canOpenPage(page, me, authMode === "disabled")}
+  {:else if !canOpenPage(page, me, authMode === "disabled") || noSubAllowed}
     <StateBlock state="empty" message={NEEDS_ADMIN_MESSAGE} />
   {:else if page === "admin"}
-    {#await loadPage("admin")}{@render pageLoading()}{:then m}<m.default {me} authDisabled={authMode === "disabled"} />{:catch}{@render pageLoadFailed()}{/await}
+    {#await loadPage("admin")}{@render pageLoading()}{:then m}<m.default {me} authDisabled={authMode === "disabled"} sub={shownSub} />{:catch}{@render pageLoadFailed()}{/await}
   {:else if page === "jobs"}
-    {#await loadPage("jobs")}{@render pageLoading()}{:then m}<m.default {me} authDisabled={authMode === "disabled"} />{:catch}{@render pageLoadFailed()}{/await}
+    {#await loadPage("jobs")}{@render pageLoading()}{:then m}<m.default {me} authDisabled={authMode === "disabled"} sub={shownSub} />{:catch}{@render pageLoadFailed()}{/await}
   {:else if page === "alerts"}
     {#await loadPage("alerts")}{@render pageLoading()}{:then m}<m.default {me} authDisabled={authMode === "disabled"} />{:catch}{@render pageLoadFailed()}{/await}
   {:else if page === "browse"}
@@ -441,7 +507,7 @@
   {:else if page === "reports"}
     {#await loadPage("reports")}{@render pageLoading()}{:then m}<m.default {me} authDisabled={authMode === "disabled"} />{:catch}{@render pageLoadFailed()}{/await}
   {:else if page === "agents"}
-    {#await loadPage("agents")}{@render pageLoading()}{:then m}<m.default />{:catch}{@render pageLoadFailed()}{/await}
+    {#await loadPage("agents")}{@render pageLoading()}{:then m}<m.default sub={shownSub} />{:catch}{@render pageLoadFailed()}{/await}
   {:else if page === "taxonomy"}
     {#await loadPage("taxonomy")}{@render pageLoading()}{:then m}<m.default {me} authDisabled={authMode === "disabled"} />{:catch}{@render pageLoadFailed()}{/await}
   {:else if page === "filter-builder"}

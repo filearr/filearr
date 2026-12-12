@@ -28,6 +28,7 @@ export { default as Modal } from "./Modal.svelte";
 export { default as ConfirmDialog } from "./ConfirmDialog.svelte";
 export { default as Toast } from "./Toast.svelte";
 export { default as Tabs } from "./Tabs.svelte";
+export { default as SubNav } from "./SubNav.svelte";
 export { default as Popover } from "./Popover.svelte";
 export { default as DataTable } from "./DataTable.svelte";
 export { default as ScrollRegion } from "./ScrollRegion.svelte";
