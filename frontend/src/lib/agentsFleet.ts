@@ -218,13 +218,14 @@ export function partsForSub(sub: AgentsSub | null): readonly RefreshPart[] {
   return sub ? SUB_PARTS[sub] : [];
 }
 
-/** The parts one refresh loads, in ALL_PARTS order. The poll always adds the
- *  fleet summary; every run, a poll included, goes through the one gate, so a
+/** The parts one refresh loads, in ALL_PARTS order. A poll and a sub switch
+ *  load what the visible sub renders and nothing else — the fleet summary only
+ *  on Fleet, whose tiles are the one place it is shown; a full refresh loads
+ *  every part. Every run, a poll included, goes through the one gate, so a
  *  poll never lands over a mutation's forced reload. */
 export function refreshParts(kind: RefreshKind, sub: AgentsSub | null): ReadonlySet<RefreshPart> {
   if (kind === "full") return new Set(ALL_PARTS);
   const want = new Set<RefreshPart>(partsForSub(sub));
-  if (kind === "poll") want.add("summary");
   return new Set(ALL_PARTS.filter((p) => want.has(p)));
 }
 

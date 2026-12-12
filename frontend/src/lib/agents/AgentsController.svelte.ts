@@ -12,8 +12,8 @@
 // one refresh gate (forced full vs poll parts, agentsFleet.ts), the 15 s
 // poller and the 15 s clock: `show()` starts them when the page mounts and
 // `destroy()` stops them. The poll loads only the parts the visible sub renders
-// plus the fleet summary (`partsForSub`, P9 4b); a sub switch loads the newly
-// visible sub's parts at once, through the same gate.
+// (`partsForSub`, P9 4b; the fleet summary is Fleet's); a sub switch loads the
+// newly visible sub's parts at once, through the same gate.
 //
 // Single use: one instance per page mount. `destroy()` stops the timers but
 // does not reset any state, and a destroyed controller is never shown again —
@@ -213,9 +213,9 @@ export class AgentsController {
   // `refresh()` — never a direct reload of one list — which requests a FULL
   // run and forces the gate: one trailing run after the current one, so what
   // it shows was fetched after the action and an older poll can never land
-  // over it. A full run loads every part; the poll loads the fleet summary and
-  // the parts the visible sub renders, and a sub switch only the latter
-  // (`refreshParts` / `partsForSub`, Node-tested).
+  // over it. A full run loads every part; the poll and a sub switch load only
+  // the parts the visible sub renders (`refreshParts` / `partsForSub`,
+  // Node-tested).
   #refreshKinds = createRefreshKinds();
   #gatedRefresh = refreshGate(() => this.#loadAll());
   refresh = () => {
@@ -291,10 +291,10 @@ export class AgentsController {
     void this.refresh();
     this.#loadToolMinimums();
     this.#loadPresets();
-    // The page rides one 15 s tick through the gate: the fleet summary and
-    // whatever the visible sub renders — on Fleet the agents table (status,
-    // last seen, online, update/suspend badges), the sweep badges and the
-    // expanded row; rollouts (the engine promotes on central's own minute
+    // The page rides one 15 s tick through the gate, loading whatever the
+    // visible sub renders — on Fleet the tiles' summary, the agents table
+    // (status, last seen, online, update/suspend badges), the sweep badges and
+    // the expanded row; rollouts (the engine promotes on central's own minute
     // tick) on Groups and Rollouts. A tick that lands mid-refresh joins it.
     this.#poller = usePolling(() => this.#gatedRefresh(), 15000);
     this.#clock = setInterval(() => (this.now = Date.now()), 15000);

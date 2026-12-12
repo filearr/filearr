@@ -59,7 +59,7 @@
 
 {#snippet groupRolloutCell(g: ConfigGroupOut)}
   {#if g.active_rollout}
-    <span title={`Version ${g.active_rollout.target_version} is being delivered in ${g.active_rollout.tiers.length} tier(s). Manage it in the rollouts card above.`}>
+    <span title={`Version ${g.active_rollout.target_version} is being delivered in ${g.active_rollout.tiers.length} tier(s). Manage it on the Rollouts tab.`}>
       <Badge tone="info">→ v{g.active_rollout.target_version} · {describeRollout(g.active_rollout)}</Badge>
     </span>
   {:else}

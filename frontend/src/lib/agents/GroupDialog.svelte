@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { fmtDateTime } from "../format";
   import { Alert, Badge, Button, Checkbox, DataTable, Field, Input, Select, StateBlock, Textarea } from "../ui";
   import type { GroupForm, SelRow } from "../configGroupPayload";
@@ -30,6 +31,20 @@
   let { part, close }: { part: "body" | "footer"; close: () => void } = $props();
 
   const c = agentsContext.get();
+
+  // First open only: the Modal's initial focus ran while this chunk was still
+  // loading, so it landed on the panel's Close button (or the panel). Once the
+  // body mounts, move it to the first control, as the Modal does on a later
+  // open (its default: the panel's first focusable, in DOM order the body's
+  // first control). On a later open the body mounts before that focus runs,
+  // focus is still outside the dialog, and nothing is done here.
+  const FOCUSABLE =
+    'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  onMount(() => {
+    if (part !== "body") return;
+    const panel = document.activeElement?.closest<HTMLElement>('[role="dialog"]');
+    panel?.querySelector<HTMLElement>(FOCUSABLE)?.focus();
+  });
   // Prefix for the few ids this dialog wires by hand (policy-field errors).
   const uid = $props.id();
 

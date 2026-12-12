@@ -225,15 +225,20 @@ test("partsForSub covers every Agents sub with known parts only", () => {
   }
 });
 
-test("refreshParts poll: the summary plus the visible sub's parts, in load order", () => {
+test("refreshParts poll: only the visible sub's parts (the summary only where Fleet shows it), in load order", () => {
   assert.deepEqual([...refreshParts("poll", "fleet")], ["agents", "summary", "sweeps", "expanded", "groups"]);
-  assert.deepEqual([...refreshParts("poll", "enroll")], ["summary", "tokens", "groups"]);
-  assert.deepEqual([...refreshParts("poll", "groups")], ["summary", "rollouts", "groups"]);
-  assert.deepEqual([...refreshParts("poll", "rollouts")], ["agents", "summary", "rollouts"]);
-  assert.deepEqual([...refreshParts("poll", null)], ["summary"]);
+  assert.deepEqual([...refreshParts("poll", "enroll")], ["tokens", "groups"]);
+  assert.deepEqual([...refreshParts("poll", "groups")], ["rollouts", "groups"]);
+  assert.deepEqual([...refreshParts("poll", "rollouts")], ["agents", "rollouts"]);
+  assert.deepEqual([...refreshParts("poll", null)], []);
+  // Nothing outside Fleet renders the summary, so no other sub polls it.
+  for (const sub of ["enroll", "groups", "rollouts"] as const) {
+    assert.equal(refreshParts("poll", sub).has("summary"), false, sub);
+  }
 });
 
-test("refreshParts switch: only the newly visible sub's parts", () => {
+test("refreshParts switch: the newly visible sub's parts, as its poll", () => {
+  assert.deepEqual([...refreshParts("switch", "fleet")], ["agents", "summary", "sweeps", "expanded", "groups"]);
   assert.deepEqual([...refreshParts("switch", "enroll")], ["tokens", "groups"]);
   assert.deepEqual([...refreshParts("switch", "rollouts")], ["agents", "rollouts"]);
   assert.deepEqual([...refreshParts("switch", null)], []);
