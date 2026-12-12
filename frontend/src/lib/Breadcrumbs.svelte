@@ -24,7 +24,7 @@
     isFile = false,
     nativePath = null,
     containerPath = null,
-    hideFileActions = false,
+    fileCopyPath = null,
     onNavigate,
   }: {
     libraryName: string;
@@ -37,11 +37,10 @@
     isFile?: boolean;
     nativePath?: string | null;
     containerPath?: string | null;
-    // P10-T11/T12: when the caller renders its own (item-level) resolved network
-    // affordance, suppress this component's duplicate file open/copy row so the
-    // two don't compete. Folder-segment path menus are unaffected (there is no
-    // item-level per-folder equivalent). Defaults false (browse view unchanged).
-    hideFileActions?: boolean;
+    // A25: the file's resolved copy path (pathlinks.resolveItemPath), so the
+    // file row's Copy path matches a Search row and the Copies list. Without it
+    // (browse view) the fallback order below applies.
+    fileCopyPath?: string | null;
     onNavigate: (folderRelPath: string) => void;
   } = $props();
 
@@ -93,9 +92,11 @@
     return sharePrefix ? buildDisplayPath(sharePrefix, relTo) : relTo;
   }
 
-  // Copy target for the file itself: share display path, else native, else the
-  // in-container path, else the bare rel_path (spec fallback order).
+  // Copy target for the file itself: the caller's resolved path when given, else
+  // the share display path, else native, else the in-container path, else the
+  // bare rel_path (spec fallback order).
   function fileCopyText(): string {
+    if (fileCopyPath) return fileCopyPath;
     if (sharePrefix) return buildDisplayPath(sharePrefix, relPath);
     return nativePath ?? containerPath ?? relPath;
   }
@@ -147,7 +148,7 @@
     {/each}
   </div>
 
-  {#if isFile && !hideFileActions}
+  {#if isFile}
     <div class="mt-2 flex flex-wrap items-center gap-2 text-xs">
       {#if canOpen}
         <a

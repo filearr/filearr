@@ -8,6 +8,8 @@
 // Every open-location affordance in the UI therefore pairs the link with a
 // copy-to-clipboard button of the display path — never assume the link works.
 
+import { deriveUncFromUrl, formatShare, shareLocation, type ShareLocation } from "./osFormat.ts";
+
 export type PrefixKind = "unc" | "url" | "posix" | "unknown";
 
 /** Schemes a dynamic href may carry: web plus the network-share family. */
@@ -134,4 +136,90 @@ export function relPathUnder(root: string, path: string): string | null {
   if (p.length < r.length) return null;
   for (let i = 0; i < r.length; i++) if (!same(r[i], p[i])) return null;
   return p.slice(r.length).join("/");
+}
+
+// ---- A24/A25 (ruling 12): the ONE copy-path resolver ------------------------
+
+/** The library fields the resolver reads (a `Library` from /libraries fits). */
+export interface PathLibrary {
+  share_prefix_effective?: string | null;
+  share_unc_effective?: string | null;
+  native_prefix?: string | null;
+}
+
+/** An item record, a search hit or a copy row: every field optional, untyped. */
+export type PathSubject = Record<string, unknown>;
+
+const s = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
+
+/** native_prefix + rel_path exactly as the backend joins it (`_with_native_path`):
+ *  a backslash separator whenever the prefix holds one (drive letter, UNC). */
+export function joinNative(prefix: string, relPath: string): string {
+  const sep = prefix.includes("\\") ? "\\" : "/";
+  let base = prefix;
+  while (base.endsWith(sep)) base = base.slice(0, -1);
+  return base + sep + (relPath ?? "").split("/").join(sep);
+}
+
+/** Both OS spellings of one location, from a single url-ish or UNC string. */
+function locationOf(value: string): ShareLocation {
+  if (value.startsWith("\\\\")) return shareLocation(value, null);
+  return { url: value, unc: deriveUncFromUrl(value) };
+}
+
+/** One network location (an smb:// URL or a UNC) in the wanted spelling, or
+ *  unchanged when it has no form in that spelling (sftp://, POSIX). */
+export function shareInFormat(value: string, format: "url" | "unc"): string {
+  return formatShare(locationOf(value), format, "other") ?? value;
+}
+
+/** The library an item-detail record describes through its own fields
+ *  (`library_share_prefix`, `library_share_unc`); its native path already
+ *  rides `native_path`. */
+export function itemPathLibrary(item: PathSubject | null | undefined): PathLibrary {
+  return {
+    share_prefix_effective: s(item?.library_share_prefix),
+    share_unc_effective: s(item?.library_share_unc),
+    native_prefix: null,
+  };
+}
+
+/**
+ * The path "Copy path" copies for `item`, or for `copy` (one of its other
+ * copies) when given — the same string in a Search row, the detail pane and the
+ * Copies list for the same file and format. `library` is the subject's library
+ * (the copy's own library for a copy); `format` is the effective OS spelling
+ * (`effectiveFormat(shareFormat.pref, detectedPlatform)`). Precedence:
+ *   1. the item's own agent-hint / admin-mapping `share_url` (never a copy's),
+ *      in the wanted spelling;
+ *   2. the library share joined with rel_path, in the wanted spelling;
+ *   3. a library-sourced `share_url` when the library is unknown;
+ *   4. `native_path`, else native_prefix + rel_path (backend join);
+ *   5. the container `path`, else the bare rel_path.
+ * A spelling the location has no form for (UNC of an sftp:// share) falls back
+ * to the other one, as formatShare does.
+ */
+export function resolveItemPath(
+  item: PathSubject,
+  copy: PathSubject | null | undefined,
+  library: PathLibrary | null | undefined,
+  format: "url" | "unc",
+): string {
+  const subject = copy ?? item;
+  const rel = s(subject.rel_path) ?? "";
+  const ownShare = copy ? null : s(item.share_url);
+  const source = copy ? null : s(item.share_source);
+  if (ownShare && source !== "library") return shareInFormat(ownShare, format);
+  const libShare = formatShare(
+    shareLocation(library?.share_prefix_effective, library?.share_unc_effective),
+    format,
+    "other",
+  );
+  if (libShare) return buildDisplayPath(libShare, rel);
+  if (ownShare) return shareInFormat(ownShare, format);
+  const native = s(subject.native_path);
+  if (native) return native;
+  const nativePrefix = s(library?.native_prefix);
+  if (nativePrefix) return joinNative(nativePrefix, rel);
+  return s(subject.path) ?? rel;
 }

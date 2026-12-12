@@ -88,6 +88,9 @@
 }
 
 @custom-variant dark (&:where(.dark, .dark *));
+/* A35: devices that cannot hover (touch). Controls that otherwise appear on
+   hover are always shown there: `touch:opacity-100`. */
+@custom-variant touch (@media (hover: none));
 
 html {
   /* Root fix (FIX-13): bind color-scheme to the active theme so native widgets

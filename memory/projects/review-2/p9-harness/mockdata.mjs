@@ -71,6 +71,8 @@ export const routes = [
   R("GET", /^\/rbac\/grants$/, () => [{ id: "gr1", subject_kind: "group", subject_id: "grp1", subject_label: "Photographers and media editors", library_id: "lib1", scope: "Photos/2024/Summer holiday", action: "download", effect: "allow" }]),
   R("GET", /^\/rbac\/actions$/, () => ({ actions: ["read", "download", "write"], role_ceilings: { viewer: ["read"], editor: ["read", "download", "write"] } })),
   R("GET", /^\/query\/keys$/, () => ({ meta_keys: [{ key: "camera_model", label: "Camera model", data_type: "string", file_categories: ["image"] }], custom_fields: [], kinds: ["file"], groups: ["raw-photo"], source: "db" })),
+  // Task 10: duplicate badges (Search rows); unmocked it 404s into a warn alert above the results.
+  R("POST", /^\/items\/copy-counts$/, () => ({})),
   R("POST", /^\/query\/preview$/, () => ({ columns: ["filename", "size", "mtime", "library", "rel_path"], rows: [0, 1].map((i) => ({ filename: hit(i).filename, size: 4500000, mtime: now, library: "Media archive 1", rel_path: hit(i).rel_path })), limit: 50, offset: 0, count: 2, has_more: false, total: 2, total_capped: false })),
   R("GET", /^\/llm-keys\/roles$/, () => ({ roles: [{ name: "reader", description: "Search and read metadata", tools: ["search", "get_item"], content_access: false, reveal_paths: false }] })),
   R("GET", /^\/llm-keys$/, () => ({ keys: [{ service_account_id: null, id: "lk1", name: "Assistant integration key", prefix: "fla_llm_abc", role: "reader", role_description: null, path_scope: "Photos/2024", libraries: null, content_access: false, reveal_paths: false, rate_limit: 60, expires_at: later, last_used_at: now, created_at: now, tool_calls: 10, last_call_at: now }] })),

@@ -67,6 +67,36 @@ export function deriveSmbFromUnc(unc: string | null | undefined): string | null 
   return body ? `smb://${host}/${body}` : `smb://${host}`;
 }
 
+/** Derive a Windows UNC from an `smb://` URL (`smb://host/share/sub` →
+ *  `\\host\share\sub`). Null when no faithful UNC exists: a non-SMB scheme,
+ *  an explicit `:port`, or no host. Credentials are dropped; an IPv6 literal
+ *  host becomes Windows' `dashed.ipv6-literal.net` form. Mirror of the backend
+ *  `share_map._derive_unc_from_url`. */
+export function deriveUncFromUrl(url: string | null | undefined): string | null {
+  if (!url || !url.toLowerCase().startsWith("smb://")) return null;
+  let rest = url.slice("smb://".length);
+  let slash = rest.indexOf("/");
+  const at = rest.indexOf("@");
+  if (at !== -1 && (slash === -1 || at < slash)) {
+    rest = rest.slice(at + 1);
+    slash = rest.indexOf("/");
+  }
+  const hostport = slash === -1 ? rest : rest.slice(0, slash);
+  const pathpart = slash === -1 ? "" : rest.slice(slash + 1);
+  let host: string;
+  if (hostport.startsWith("[")) {
+    const end = hostport.indexOf("]");
+    if (end === -1 || hostport.slice(end + 1).startsWith(":")) return null;
+    host = hostport.slice(1, end).replace(/:/g, "-") + ".ipv6-literal.net";
+  } else {
+    if (hostport.includes(":")) return null;
+    host = hostport;
+  }
+  if (!host) return null;
+  const body = pathpart.split("/").filter(Boolean).join("\\");
+  return body ? `\\\\${host}\\${body}` : `\\\\${host}`;
+}
+
 /** Build a ShareLocation from the backend's effective (url-ish, unc) pair. When
  *  the url-ish value is ITSELF a UNC (a manual UNC share prefix), derive the
  *  `smb://` URL so a non-Windows viewer still gets an openable form, and adopt
