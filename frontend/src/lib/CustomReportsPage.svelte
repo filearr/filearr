@@ -486,8 +486,8 @@
 
   <!-- definitions list. Height held for one saved report (CLS): `reserve`
        while loading on narrow screens, where a card outgrows the loading
-       block; from lg a floor, where one is shorter than it. -->
-  <div class="lg:min-h-21">
+       block; from lg a floor while loading, where one is shorter than it. -->
+  <div class={loaded || listError ? "" : "lg:min-h-21"}>
     {#if listError}
       <StateBlock state="error" message={listError} onRetry={loadDefs} />
     {:else if !loaded}

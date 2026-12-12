@@ -1302,9 +1302,10 @@
 
   <!-- Height held for the rows (CLS): the cards below lg outgrow `reserve`,
        which keeps what follows out of view until they arrive; from lg a floor
-       on the table, since a few rows are shorter than the loading row's hold. -->
+       on the table while it loads (dropped once the rows are in, so a short
+       list leaves no gap). -->
   <DataTable
-    class="mt-3 lg:min-h-64"
+    class="mt-3 {loaded ? '' : 'lg:min-h-64'}"
     caption="Libraries"
     captionHidden
     stackBelow="lg"

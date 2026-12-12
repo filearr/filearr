@@ -1,9 +1,9 @@
 # P9 CLS budget — under 0.1 on every route, sub and width (Task 9)
 
 - Date 2026-12-12. Base `3a083c6` (Task 8 head). Acceptance (ruling 11): cumulative layout shift ≤ 0.1 per route and sub at 360, 768 and 1280 px.
-- **Before** = the Task 8 build (`3a083c6`), **after** = this commit, both measured with the same harness and delay model.
-- **Result: 129/129 measurements ≤ 0.1** (29 routes/subs × 3 widths cold load + 14 sub switches × 3 widths). Worst after: `#/jobs/system` @360 **0.064**. Worst before: `#/jobs/queues` @360 **0.994**; 56/129 were over budget.
-- Dark theme re-run on the final build: same result (0/129 over, worst 0.064), so no theme-dependent shifts; the tables below are light.
+- **Before** = the Task 8 build (`3a083c6`), **after** = the follow-up commit `frontend: CLS floors only while loading`, both measured with the same harness and delay model.
+- **Result: 129/129 measurements ≤ 0.1** (29 routes/subs × 3 widths cold load + 14 sub switches × 3 widths). Worst after: `#/admin/access` @768 **0.083**. Worst before: `#/jobs/queues` @360 **0.994**; 56/129 were over budget.
+- Dark theme re-run on the final build: same result (0/129 over, worst 0.064; measured before the floors-only-while-loading follow-up), so no theme-dependent shifts; the tables below are light.
 
 ## How it is measured
 - `memory/projects/review-2/p9-harness/cls.mjs` (Playwright Chromium, `serviceWorkers: "block"`). Each URL is cold-loaded in a **fresh context** at 360×740, 768×1024 and 1280×800, light theme (`THEME=dark` to repeat in dark).
@@ -32,11 +32,11 @@ The console shows one line per measurement (`OVER` > 0.1); `cls.json` keeps, per
 | Route | 360 before | 360 after | 768 before | 768 after | 1280 before | 1280 after |
 |---|---|---|---|---|---|---|
 | `#/search` | 0.046 | 0.000 | 0.013 | 0.000 | 0.014 | 0.000 |
-| `#/libraries` | **0.716** | 0.000 | **0.446** | 0.000 | **0.191** | 0.052 |
+| `#/libraries` | **0.716** | 0.000 | **0.446** | 0.000 | **0.191** | 0.049 |
 | `#/admin/users` | **0.789** | 0.000 | **0.213** | 0.037 | **0.148** | 0.027 |
 | `#/admin/roles` | **0.351** | 0.000 | **0.135** | 0.005 | **0.140** | 0.009 |
-| `#/admin/access` | **0.744** | 0.000 | **0.774** | 0.012 | **0.586** | 0.025 |
-| `#/admin/keys` | **0.815** | 0.000 | **0.697** | 0.023 | **0.549** | 0.007 |
+| `#/admin/access` | **0.744** | 0.000 | **0.774** | 0.083 | **0.586** | 0.025 |
+| `#/admin/keys` | **0.815** | 0.000 | **0.697** | 0.056 | **0.549** | 0.059 |
 | `#/admin/auth` | **0.689** | 0.000 | **0.273** | 0.000 | **0.186** | 0.000 |
 | `#/admin/sessions` | **0.547** | 0.051 | **0.189** | 0.017 | **0.174** | 0.018 |
 | `#/admin/audit` | **0.405** | 0.021 | **0.126** | 0.004 | **0.145** | 0.008 |
@@ -49,10 +49,10 @@ The console shows one line per measurement (`OVER` > 0.1); `cls.json` keeps, per
 | `#/alerts` | 0.095 | 0.022 | 0.019 | 0.008 | 0.019 | 0.008 |
 | `#/browse/lib1/` | 0.097 | 0.001 | 0.037 | 0.000 | 0.038 | 0.000 |
 | `#/timeline` | **0.105** | 0.014 | 0.036 | 0.001 | 0.037 | 0.001 |
-| `#/reports` | **0.194** | 0.000 | **0.130** | 0.044 | **0.159** | 0.005 |
-| `#/agents/fleet` | **0.558** | 0.007 | **0.451** | 0.061 | **0.225** | 0.053 |
+| `#/reports` | **0.194** | 0.000 | **0.130** | 0.044 | **0.159** | 0.014 |
+| `#/agents/fleet` | **0.558** | 0.007 | **0.451** | 0.061 | **0.225** | 0.054 |
 | `#/agents/enroll` | **0.744** | 0.000 | **0.630** | 0.001 | **0.369** | 0.002 |
-| `#/agents/groups` | **0.579** | 0.000 | **0.159** | 0.001 | **0.126** | 0.002 |
+| `#/agents/groups` | **0.579** | 0.000 | **0.159** | 0.002 | **0.126** | 0.002 |
 | `#/agents/rollouts` | **0.126** | 0.000 | 0.051 | 0.001 | 0.050 | 0.001 |
 | `#/taxonomy` | **0.126** | 0.000 | 0.026 | 0.000 | 0.018 | 0.000 |
 | `#/filter-builder` | 0.055 | 0.000 | 0.041 | 0.000 | 0.027 | 0.000 |
@@ -66,8 +66,8 @@ Sub switches (click a SubNav link after the first sub has settled). Standard CLS
 | Switch | 360 before | 360 after | 768 before | 768 after | 1280 before | 1280 after |
 |---|---|---|---|---|---|---|
 | `admin/users→roles` | 0.000 / **0.162** | 0.000 / 0.000 | 0.000 / 0.047 | 0.000 / 0.005 | 0.000 / 0.057 | 0.000 / 0.009 |
-| `admin/users→access` | 0.000 / 0.000 | 0.000 / 0.000 | 0.000 / **0.159** | 0.000 / 0.012 | 0.000 / **0.124** | 0.000 / 0.025 |
-| `admin/users→keys` | 0.000 / 0.071 | 0.000 / 0.000 | 0.000 / 0.085 | 0.000 / 0.023 | 0.000 / 0.075 | 0.000 / 0.007 |
+| `admin/users→access` | 0.000 / 0.000 | 0.000 / 0.000 | 0.000 / **0.159** | 0.000 / 0.083 | 0.000 / **0.124** | 0.000 / 0.025 |
+| `admin/users→keys` | 0.000 / 0.071 | 0.000 / 0.000 | 0.000 / 0.085 | 0.000 / 0.056 | 0.000 / 0.075 | 0.000 / 0.059 |
 | `admin/users→auth` | 0.000 / 0.000 | 0.000 / 0.000 | 0.000 / 0.004 | 0.000 / 0.000 | 0.000 / 0.001 | 0.000 / 0.000 |
 | `admin/users→sessions` | 0.000 / 0.051 | 0.000 / 0.051 | 0.000 / 0.037 | 0.000 / 0.017 | 0.000 / 0.028 | 0.000 / 0.018 |
 | `admin/users→audit` | 0.000 / **0.104** | 0.000 / 0.021 | 0.000 / 0.043 | 0.000 / 0.004 | 0.000 / 0.028 | 0.000 / 0.008 |
@@ -80,7 +80,6 @@ Sub switches (click a SubNav link after the first sub has settled). Standard CLS
 | `agents/fleet→groups` | 0.000 / 0.000 | 0.000 / 0.000 | 0.000 / 0.027 | 0.000 / 0.000 | 0.000 / 0.017 | 0.000 / 0.000 |
 | `agents/fleet→rollouts` | 0.000 / 0.000 | 0.000 / 0.000 | 0.000 / 0.030 | 0.000 / 0.000 | 0.000 / 0.018 | 0.000 / 0.000 |
 
-
 ## Causes and fixes (biggest first)
 1. **Shell: footer pushed across the screen and `<main>` jumping 16 px** (every route; 0.3–0.8 alone on Admin/Agents/Jobs). The chunk fallback was one short line, so the footer sat mid-screen and was shoved off when the page arrived; a page's top `mt-4` collapsed through `<main>`, so `<main>` itself moved down 16 px when the page replaced the fallback. Fix (`App.svelte`): `<main>` is `flow-root` (no margin collapse) and `min-h-svh` (the footer starts below the fold); the fallback is a page-shaped skeleton (heading line, two text lines, a toolbar block, a content block) with a visually-hidden `role="status"` "Loading…".
 2. **Jobs: first-load block above the SubNav** (`#/jobs/queues` 0.99/0.80/0.82). The "Loading job status…" StateBlock sat between the header and the SubNav, so its removal pulled the SubNav and the whole section up 86 px; the maintenance toggle appearing re-wrapped the header row. Fix (`JobsPage.svelte`): the block renders below the SubNav — on Queues in place of the summary content with `reserve="min-h-svh"`, on the other subs compact after their own content; an invisible, disabled stand-in holds the "Enter maintenance mode" button's place until the summary says whether it shows; the System chunk's loading block reserves its first height.
@@ -89,7 +88,7 @@ Sub switches (click a SubNav link after the first sub has settled). Standard CLS
 5. **Reports** (0.19/0.13/0.16). Report list, custom reports, schedules and exports each grew or shrank in turn. Fix: `reserve` on the report list (two tiles), the custom-report list (one card; `lg:min-h-21` floor wrapper where a card is shorter than the loading block), and `reserve` + md/lg floors on the schedules and exports tables.
 6. **Agents** groups (0.58 @360) and enroll (0.11 @768). Fix: groups table `reserve` + md/lg floor; on Enroll a chip-shaped `Skeleton` instead of the "No groups beyond Global" sentence while the groups load (the sentence re-wrapped the mint row when replaced by chips) and a md floor on the tokens table.
 
-Why a "floor" (`min-h` on the DataTable root) and not only `reserve`: a shift's score is impact area × the largest distance any node moved in that frame. When a table's rows arrive, its column widths re-flow, so header cells jump sideways by 100–150 px; any vertical move in the same frame, even 4 px, then multiplies a large impact area by that distance. A one-row table at lg is a few px *shorter* than the loading row, which `reserve` (a min-height on the loading block) cannot fix; a floor on the table root ≥ both heights makes both states the same height.
+Why a "floor" (`min-h` on the DataTable root while it loads): a shift's score is impact area × the largest distance any node moved in that frame. When a table's rows arrive, its column widths re-flow, so header cells jump sideways by 100–150 px; any vertical move in the same frame, even 4 px, then multiplies a large impact area by that distance. The floors apply **only while the section's data is loading** (follow-up commit): once the rows are in, the table sizes to its content, so a small or empty list leaves no gap. The one exception is `RbacPanel` at lg (`lg:min-h-20` on Groups and Path grants, kept after load): one row there is ~4 px shorter than the loading row, and dropping that floor measured 0.118 on `#/admin/access` @1280; its slack is under 5 px. Custom fields moved from a floor to a loading-only `reserve` (`md:min-h-[4.5rem]`), since dropping its md floor measured 0.120 @768.
 
 ## Kit
 - `Skeleton` (`lib/ui/Skeleton.svelte`, exported): `variant="block"` (sized by classes) or `variant="lines"` (`lines`, last one `w-2/3`); `bg-surface-3`, `animate-pulse` (stilled by the reduced-motion rule), `aria-hidden="true"`.

@@ -153,9 +153,9 @@
   {#if createError}
     <Alert tone="danger" class="mt-2" onDismiss={() => (createError = "")}>{createError}</Alert>
   {/if}
-  <!-- A floor on the table from md (CLS): about one row. -->
+  <!-- A floor on the table from md while it loads (CLS): about one row. -->
   <DataTable
-    class="mt-3 md:min-h-32 lg:min-h-22"
+    class="mt-3 {serviceAccounts.loaded || serviceAccounts.error ? '' : 'md:min-h-32 lg:min-h-22'}"
     caption="Service accounts"
     captionHidden
     columns={[

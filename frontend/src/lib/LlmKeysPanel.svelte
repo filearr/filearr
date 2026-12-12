@@ -390,9 +390,10 @@
   {/if}
 
   <!-- Height held for the rows (CLS): `reserve` keeps the panels below out
-       of view on phones until the cards arrive; from md a floor on the table. -->
+       of view on phones until the cards arrive; from md a floor on the table
+       while it loads. -->
   <DataTable
-    class="mt-3 md:min-h-48 lg:min-h-24"
+    class="mt-3 {loaded ? '' : 'md:min-h-48 lg:min-h-24'}"
     reserve="min-h-96 md:min-h-0"
     caption="LLM access keys"
     captionHidden

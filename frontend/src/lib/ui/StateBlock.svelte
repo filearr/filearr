@@ -38,7 +38,7 @@
 <div
   {role}
   style={held.style}
-  class="flex flex-col items-center gap-2 text-center text-sm text-muted {compact ? 'py-3' : 'py-8'} {held.class} {className}"
+  class="flex flex-col items-center gap-2 text-center text-sm text-muted {compact ? 'py-3' : 'py-8'}{held.class ? ` ${held.class}` : ''} {className}"
 >
   <p>{message ?? defaults[state]}</p>
   {#if state === "error" && onRetry}

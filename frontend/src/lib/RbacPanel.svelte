@@ -254,10 +254,12 @@
     <Button variant="primary" onclick={addGroup}>Add group</Button>
   </div>
   {@render errorFor("group")}
-  <!-- A floor on the table from md (CLS): the first rows are about the
-       loading row's height, so the form and grants below stay put. -->
+  <!-- Floors on the table (CLS), so the form and grants below stay put: md
+       while loading only; lg kept after load, because one row there is a few
+       px shorter than the loading row and dropping it measured over 0.1 on
+       #/admin/access (its slack is under 5 px). -->
   <DataTable
-    class="mt-2 md:min-h-24 lg:min-h-20"
+    class="mt-2 lg:min-h-20 {loading && groups.length === 0 ? 'md:min-h-24' : ''}"
     caption="Groups"
     captionHidden
     columns={[
@@ -373,7 +375,7 @@
     <FolderPicker initial={lib?.root_path ?? ""} onPick={onPickPath} onClose={() => (showPicker = false)} />
   {/if}
   <DataTable
-    class="mt-2 md:min-h-28 lg:min-h-20"
+    class="mt-2 lg:min-h-20 {loading && grants.length === 0 ? 'md:min-h-28' : ''}"
     caption="Path grants"
     captionHidden
     columns={[

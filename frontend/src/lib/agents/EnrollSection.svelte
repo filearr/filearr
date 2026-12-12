@@ -206,10 +206,10 @@
 
   <!-- Enrollment tokens -->
   <h4 class="mt-5 text-sm font-medium">Enrollment tokens</h4>
-  <!-- A floor on the table from md (CLS): one token row is about the
+  <!-- A floor on the table from md while it loads (CLS): one token row is about the
        loading row's height. -->
   <DataTable
-    class="mt-1 md:min-h-20"
+    class="mt-1 {c.loaded ? '' : 'md:min-h-20'}"
     caption="Enrollment tokens"
     captionHidden
     columns={[
