@@ -1842,7 +1842,7 @@
             {ext}<span class="ml-1 opacity-70">{count}</span>
           </button>
         {/each}
-        {#if !topExtensions.length}<span class="opacity-60">no extension facets</span>{/if}
+        {#if !topExtensions.length}<span class="text-muted">no extension facets</span>{/if}
       </div>
 
       <!-- Sidecar toggle (T3 sidecars hidden by default). -->
@@ -1890,7 +1890,7 @@
                       : 'hover:bg-surface-3'}"
                     onmousedown={(e) => { e.preventDefault(); addPrincipal(sug.value); }}>
                     <span class="truncate">{sug.value}</span>
-                    <span class="shrink-0 opacity-60">{sug.count}</span>
+                    <span class="shrink-0 text-muted">{sug.count}</span>
                   </button>
                 </li>
               {/each}
@@ -1953,7 +1953,7 @@
                       : 'hover:bg-surface-3'}"
                     onmousedown={(e) => { e.preventDefault(); addTag(sug.value); }}>
                     <span class="truncate">{sug.value}</span>
-                    <span class="shrink-0 opacity-60">{sug.count}</span>
+                    <span class="shrink-0 text-muted">{sug.count}</span>
                   </button>
                 </li>
               {/each}

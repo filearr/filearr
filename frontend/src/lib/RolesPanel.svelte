@@ -186,7 +186,7 @@
     <Button variant="primary" aria-expanded={editing === "new"}
       onclick={() => (editing = editing === "new" ? null : "new")}>New role</Button>
   </div>
-  <p class="text-xs text-slate-500">
+  <p class="text-xs text-muted">
     A role bundles coarse API scopes (read / write / admin) with a ceiling of
     path-grant actions. Path grants narrow a user within the ceiling and never
     widen it; a role with the admin scope bypasses path grants entirely.

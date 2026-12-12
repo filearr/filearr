@@ -153,7 +153,7 @@
     <h3 class="text-lg font-semibold">Exclusion presets</h3>
     <Button variant="primary" onclick={openCreate}>New preset</Button>
   </div>
-  <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">
+  <p class="mt-1 text-sm text-muted">
     Named bundles of gitignore-style exclude patterns that libraries toggle on
     (Edit library → Exclusion presets). Builtins ship with Filearr and are
     read-only — <em>fork</em> one to edit a copy. A custom bundle reaches the

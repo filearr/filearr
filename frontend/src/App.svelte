@@ -451,7 +451,7 @@
 <div role="status" aria-live="polite" aria-atomic="true" class="sr-only">{announcement.text}</div>
 {#if authState === "probing"}
   <div class="flex min-h-screen items-center justify-center px-4">
-    <p role="status" class="text-sm text-slate-500">Connecting…</p>
+    <p role="status" class="text-sm text-muted">Connecting…</p>
   </div>
 {:else if authState === "unreachable"}
   <div class="flex min-h-screen flex-col items-center justify-center px-4">
@@ -464,7 +464,7 @@
 <div class="mx-auto max-w-screen-2xl px-4 py-4 sm:px-6 lg:px-8">
   <!-- href kept for semantics; the click handler focuses <main> itself so the
        skip does not push a `#main` history entry. -->
-  <a href="#main" onclick={(e) => { e.preventDefault(); mainEl?.focus(); }} class="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded-lg focus:bg-white focus:px-3 focus:py-2 focus:text-sm focus:shadow dark:focus:bg-slate-900">Skip to main content</a>
+  <a href="#main" onclick={(e) => { e.preventDefault(); mainEl?.focus(); }} class="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded-lg focus:bg-surface focus:px-3 focus:py-2 focus:text-sm focus:shadow">Skip to main content</a>
   <!-- 2026-08-26 (user report, phone): this row used to be a single
        non-wrapping flex line — nine nav buttons plus account / paths / theme —
        so on a 390 px screen the document was ~900 px wide, Safari zoomed out
@@ -554,14 +554,14 @@
   <!-- Each branch awaits its own page chunk (see pageLoaders); the branches
        stay separate because every page takes different props. -->
   {#snippet pageLoading()}
-    <p class="py-8 text-sm text-slate-500">Loading…</p>
+    <p class="py-8 text-sm text-muted">Loading…</p>
   {/snippet}
   {#snippet pageLoadFailed()}
     <!-- Realistic cause: a deploy replaced the hashed chunk this tab still
          references. A reload picks up the new index.html and its chunk names. -->
-    <div class="py-8 text-sm text-slate-500">
+    <div class="py-8 text-sm text-muted">
       <p>This page failed to load — Filearr may have been updated since this tab was opened.</p>
-      <button class="mt-2 rounded-lg border border-slate-300 px-3 py-1 text-sm dark:border-slate-700"
+      <button class="mt-2 rounded-lg border border-border-strong px-3 py-1 text-sm"
         onclick={() => location.reload()}>Reload</button>
     </div>
   {/snippet}
@@ -602,7 +602,7 @@
     {#if me}
       {#await loadPage("account")}{@render pageLoading()}{:then m}<m.default {me} onUpdated={(p) => (me = p)} onSignedOut={onPasswordChanged} />{:catch}{@render pageLoadFailed()}{/await}
     {:else}
-      <p class="py-8 text-sm text-slate-500">Authentication is disabled on this deployment — there is no account to manage.</p>
+      <p class="py-8 text-sm text-muted">Authentication is disabled on this deployment — there is no account to manage.</p>
     {/if}
   {:else}
     {#await loadPage("search")}{@render pageLoading()}{:then m}<m.default />{:catch}{@render pageLoadFailed()}{/await}

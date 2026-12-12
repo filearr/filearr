@@ -225,7 +225,7 @@
          touch and keyboard users too. -->
     <details class="max-w-[24rem]">
       <summary class="cursor-pointer truncate font-mono text-xs text-danger">{j.error ?? "—"}</summary>
-      <pre class="mt-1 max-h-64 overflow-auto whitespace-pre-wrap rounded-control bg-surface-3 p-2 font-mono text-[11px]">{j.traceback}</pre>
+      <pre class="mt-1 max-h-64 overflow-auto whitespace-pre-wrap rounded-control bg-surface-3 p-2 font-mono text-2xs">{j.traceback}</pre>
     </details>
   {:else}
     <span class="block max-w-[24rem] truncate font-mono text-xs text-danger" title={j.error ?? undefined}>{j.error ?? "—"}</span>
@@ -278,11 +278,11 @@
          no breakpoint tuning, the DB card no longer wraps alone on wide screens. -->
     <div class="mt-4 grid gap-3 grid-cols-[repeat(auto-fit,minmax(240px,1fr))]">
       {#if summary?.disk?.paths && summary.disk.paths.length > 0}
-        <div class="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+        <div class="rounded-xl border border-border p-3">
           <div class="flex items-center justify-between gap-2">
             <span class="font-medium">Disk space</span>
             <span
-              class="text-xs text-slate-600 dark:text-slate-400"
+              class="text-xs text-muted"
               title="Free headroom on each filesystem the app monitors: the thumbnail cache, the app container's temp dir (i.e. the disk the app itself runs on), and — when the pgdata volume is mounted (compose default) — the filesystem holding the Postgres database. Roles on the same filesystem merge into one row. Rows turn amber/red as they approach the low-space floors that pause thumbnail writes.">
               monitored paths
             </span>
@@ -302,7 +302,7 @@
                       ? d.members.map((m) => `${diskLabel(m.label)}: ${m.path}`).join("\n")
                       : d.path}>{diskLabel(d.label)}</span>
                   <span
-                    class="tabular-nums text-slate-500"
+                    class="tabular-nums text-muted"
                     title="{fmtBytes(used)} used of {fmtBytes(d.total)} — {fmtBytes(d.free)} ({d.pct_free.toFixed(0)}%) free">
                     {fmtBytes(d.free)} free · {usedPct.toFixed(0)}% used
                   </span>
@@ -326,11 +326,11 @@
         {@const barPct = Math.min(100, Math.max(0, pct))}
         {@const hot = pct >= 95}
         {@const warm = pct >= 80}
-        <div class="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+        <div class="rounded-xl border border-border p-3">
           <div class="flex items-center justify-between gap-2">
             <span class="font-medium">CPU</span>
             <span
-              class="tabular-nums text-xs text-slate-500"
+              class="tabular-nums text-xs text-muted"
               title="Utilization sampled across ALL cores between polls (busy time / total time from /proc/stat) — 100% means every core fully busy.">
               {pct}%
             </span>
@@ -341,7 +341,7 @@
               style="width: {barPct}%"></div>
           </div>
           <div
-            class="mt-1.5 tabular-nums text-xs text-slate-500"
+            class="mt-1.5 tabular-nums text-xs text-muted"
             title="Unix run-queue load averages over 1 / 5 / 15 minutes (saturation: can exceed the core count when work is queued waiting for CPU) and the core count.">
             load {cpu.load1?.toFixed(2) ?? "—"} / {cpu.load5?.toFixed(2) ?? "—"} / {cpu.load15?.toFixed(2) ?? "—"}
             {#if cpu.cores != null}· {cpu.cores} core{cpu.cores === 1 ? "" : "s"}{/if}
@@ -355,11 +355,11 @@
            client-side between polls from the cumulative /proc counters; "—" on
            the first poll; a side hides itself when its counters are absent. -->
       {#if summary?.resources?.io || summary?.resources?.net}
-        <div class="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+        <div class="rounded-xl border border-border p-3">
           <div class="flex items-center justify-between gap-2">
             <span class="font-medium">I/O &amp; network</span>
             <span
-              class="text-xs text-slate-600 dark:text-slate-400"
+              class="text-xs text-muted"
               title="Left: whole-disk read/write throughput across physical block devices (cumulative /proc/diskstats deltas between polls; partitions and loop/dm excluded). Right: receive/transmit summed across all interfaces except loopback (/proc/net/dev deltas).">
               throughput
             </span>
@@ -367,31 +367,31 @@
           <div class="mt-2 grid grid-cols-2 gap-3">
             {#if summary?.resources?.io}
               <div>
-                <div class="text-xs text-slate-600 dark:text-slate-400">disk</div>
+                <div class="text-xs text-muted">disk</div>
                 {#if c.ioRate}
-                  <div class="tabular-nums text-sm text-slate-600 dark:text-slate-300">
-                    {fmtRate(c.ioRate.read)} <span class="text-xs text-slate-600 dark:text-slate-400">read</span>
+                  <div class="tabular-nums text-sm text-muted">
+                    {fmtRate(c.ioRate.read)} <span class="text-xs text-muted">read</span>
                   </div>
-                  <div class="mt-0.5 tabular-nums text-sm text-slate-600 dark:text-slate-300">
-                    {fmtRate(c.ioRate.write)} <span class="text-xs text-slate-600 dark:text-slate-400">write</span>
+                  <div class="mt-0.5 tabular-nums text-sm text-muted">
+                    {fmtRate(c.ioRate.write)} <span class="text-xs text-muted">write</span>
                   </div>
                 {:else}
-                  <div class="text-sm text-slate-600 dark:text-slate-400">—</div>
+                  <div class="text-sm text-muted">—</div>
                 {/if}
               </div>
             {/if}
             {#if summary?.resources?.net}
               <div>
-                <div class="text-xs text-slate-600 dark:text-slate-400">network</div>
+                <div class="text-xs text-muted">network</div>
                 {#if c.netRate}
-                  <div class="tabular-nums text-sm text-slate-600 dark:text-slate-300">
-                    {fmtRate(c.netRate.rx)} <span class="text-xs text-slate-600 dark:text-slate-400">rx</span>
+                  <div class="tabular-nums text-sm text-muted">
+                    {fmtRate(c.netRate.rx)} <span class="text-xs text-muted">rx</span>
                   </div>
-                  <div class="mt-0.5 tabular-nums text-sm text-slate-600 dark:text-slate-300">
-                    {fmtRate(c.netRate.tx)} <span class="text-xs text-slate-600 dark:text-slate-400">tx</span>
+                  <div class="mt-0.5 tabular-nums text-sm text-muted">
+                    {fmtRate(c.netRate.tx)} <span class="text-xs text-muted">tx</span>
                   </div>
                 {:else}
-                  <div class="text-sm text-slate-600 dark:text-slate-400">—</div>
+                  <div class="text-sm text-muted">—</div>
                 {/if}
               </div>
             {/if}
@@ -406,10 +406,10 @@
         {@const idleHot = db.longest_idle_in_tx_s > 60}
         {@const queryHot = db.longest_query_s > 300}
         {@const cacheHot = db.cache_hit_ratio != null && db.cache_hit_ratio < 0.9}
-        <div class="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+        <div class="rounded-xl border border-border p-3">
           <div class="flex items-center justify-between gap-2">
             <span class="font-medium">Database</span>
-            <span class="tabular-nums text-xs text-slate-500">
+            <span class="tabular-nums text-xs text-muted">
               {#if db.db_size_bytes}
                 <span title="Whole-database size on disk (pg_database_size): every table, index, and TOAST segment. Grows with the catalog — a steadily growing value is normal; plan disk headroom from it.">{fmtBytes(db.db_size_bytes)}</span>
                 ·
@@ -418,33 +418,33 @@
             </span>
           </div>
           <div class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs">
-            <span class="text-slate-500">active <b class="tabular-nums text-slate-700 dark:text-slate-200">{db.active}</b></span>
-            <span class="{idleHot ? 'text-amber-600 dark:text-amber-400' : 'text-slate-500'}"
+            <span class="text-muted">active <b class="tabular-nums text-fg">{db.active}</b></span>
+            <span class="{idleHot ? 'text-warn' : 'text-muted'}"
               title="Backends idle inside an open transaction, and the age of the longest such session. Amber above 60s (informational — a long idle-in-transaction can hold locks / bloat).">
               idle-in-tx <b class="tabular-nums">{db.idle_in_tx}</b>
-              {#if db.longest_idle_in_tx_s > 0}<span class="text-slate-600 dark:text-slate-400">({fmtDuration(db.longest_idle_in_tx_s)})</span>{/if}
+              {#if db.longest_idle_in_tx_s > 0}<span class="text-muted">({fmtDuration(db.longest_idle_in_tx_s)})</span>{/if}
             </span>
             {#if db.waiting > 0}
-              <span class="text-slate-500">waiting <b class="tabular-nums">{db.waiting}</b></span>
+              <span class="text-muted">waiting <b class="tabular-nums">{db.waiting}</b></span>
             {/if}
           </div>
           <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs">
-            <span class="{queryHot ? 'text-amber-600 dark:text-amber-400' : 'text-slate-500'}"
+            <span class="{queryHot ? 'text-warn' : 'text-muted'}"
               title="Age of the longest currently-running query. Amber above 5m (informational).">
               longest query <b class="tabular-nums">{db.longest_query_s > 0 ? fmtDuration(db.longest_query_s) : "—"}</b>
             </span>
-            <span class="{cacheHot ? 'text-amber-600 dark:text-amber-400' : 'text-slate-500'}"
+            <span class="{cacheHot ? 'text-warn' : 'text-muted'}"
               title="Shared-buffer cache hit ratio (blks_hit / (hit + read)). Amber below 90% (informational — a cold cache or an undersized shared_buffers).">
               cache {db.cache_hit_ratio != null ? `${(db.cache_hit_ratio * 100).toFixed(1)}%` : "—"}
             </span>
           </div>
-          <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-500">
-            <span>deadlocks <b class="tabular-nums {db.deadlocks > 0 ? 'text-amber-600 dark:text-amber-400' : ''}">{db.deadlocks}</b></span>
+          <div class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted">
+            <span>deadlocks <b class="tabular-nums {db.deadlocks > 0 ? 'text-warn' : ''}">{db.deadlocks}</b></span>
             <span title="Temporary files spilled to disk since the stats were last reset (a sign of work_mem pressure).">temp files <b class="tabular-nums">{db.temp_files}</b></span>
             <span title="Total procrastinate 'todo' backlog across all queues.">queue backlog <b class="tabular-nums">{db.queue_backlog}</b></span>
           </div>
           {#if db.largest_tables?.length}
-            <div class="mt-1 text-xs text-slate-500"
+            <div class="mt-1 text-xs text-muted"
               title="Largest tables by TOTAL on-disk size (table + its indexes + TOAST). 'items' dominating is normal — it IS the catalog; a runaway procrastinate/app_logs/doc_chunks table here is the early signal of a retention problem.">
               largest:
               {#each db.largest_tables as t, i (t.name)}
@@ -461,7 +461,7 @@
     {#each c.displayQueues as q (q)}
       {@const failed = c.qCount(q, "failed")}
       {@const stalled = c.qStalled(q)}
-      <div class="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+      <div class="rounded-xl border border-border p-3">
         <div class="flex items-center justify-between gap-2">
           <span class="font-medium capitalize">{q}</span>
           <span class="flex items-center gap-1">
@@ -479,17 +479,17 @@
             <span class="text-3xl font-bold tabular-nums text-accent-text">
               {summary?.extract.depth ?? 0}
             </span>
-            <span class="text-xs text-slate-500">queued</span>
+            <span class="text-xs text-muted">queued</span>
           </div>
-          <div class="mt-1 text-xs text-slate-500">
+          <div class="mt-1 text-xs text-muted">
             ETA {c.queueEta("extract", summary?.extract.depth ?? 0)}
             {#if c.rates["extract"] != null && c.rates["extract"] > 0}
-              <span class="text-slate-600 dark:text-slate-400">· {c.rates["extract"].toFixed(1)}/s</span>
+              <span class="text-muted">· {c.rates["extract"].toFixed(1)}/s</span>
             {/if}
           </div>
           {#if summary?.staged_pipeline && summary.scans_running.length > 0}
             <!-- UI-T14: staged mode holds extraction until the running scan ends -->
-            <div class="mt-1 text-xs font-medium text-amber-600 dark:text-amber-400"
+            <div class="mt-1 text-xs font-medium text-warn"
               title="Staged pipeline is on: extraction is deferred until the running scan finishes walking, so the scan and extract workers don't hit disk/network at once.">
               staged — waiting for scan
             </div>
@@ -501,9 +501,9 @@
             <span class="text-3xl font-bold tabular-nums text-accent-text">
               {c.qCount(q, "todo")}
             </span>
-            <span class="text-xs text-slate-500">pending</span>
+            <span class="text-xs text-muted">pending</span>
           </div>
-          <div class="mt-1 text-xs text-slate-500"
+          <div class="mt-1 text-xs text-muted"
             title="Average completion rate of the thumbnail queue over the last few polls and the resulting ETA to clear the current backlog. '—' until at least two samples are seen.">
             {#if c.ratePerMin("thumbs") != null}
               ~{Math.round(c.ratePerMin("thumbs") ?? 0)}/min · ETA {c.queueEta("thumbs", c.qCount(q, "todo"))}
@@ -511,15 +511,15 @@
               —
             {/if}
           </div>
-          <div class="mt-1 text-xs text-slate-500"
+          <div class="mt-1 text-xs text-muted"
             title="Thumbnails generated into the cache (rows in the thumbnail manifest) and the total bytes they occupy on disk. Failed generations show as the queue's failed count.">
-            generated <b class="tabular-nums text-slate-700 dark:text-slate-200">{summary.thumbs.generated}</b>
+            generated <b class="tabular-nums text-fg">{summary.thumbs.generated}</b>
             · {fmtBytes(summary.thumbs.bytes)}
           </div>
           {#if summary.thumbs.budget_bytes}
             {@const budgetPct = (summary.thumbs.bytes / summary.thumbs.budget_bytes) * 100}
             {@const overB = summary.thumbs.over_budget}
-            <div class="mt-1 text-xs {overB ? 'text-amber-600 dark:text-amber-400' : 'text-slate-500'}"
+            <div class="mt-1 text-xs {overB ? 'text-warn' : 'text-muted'}"
               title="How full the ADVISORY thumbnail storage budget is (cache size ÷ budget). Passing 100% stops nothing and deletes nothing — the disk-space floors drive emergency eviction independently; to shrink the cache itself, run 'Thumbnail cache GC' in Scheduled maintenance below or disable thumbnailing for libraries that don't need it (anything removed regenerates on demand). Change the budget with FILEARR_THUMBNAIL_BUDGET_GB (0 disables): on a Proxmox deploy add e.g. FILEARR_THUMBNAIL_BUDGET_GB=50 to ~/.config/filearr/env.overrides on the host (applied every deploy), or edit /opt/filearr/.env in the CT and run 'docker compose up -d'. On Docker/Unraid set the variable on the app and worker containers.">
               budget <b class="tabular-nums">{budgetPct.toFixed(0)}%</b> of {fmtBytes(summary.thumbs.budget_bytes)}{overB ? " — over" : ""}
             </div>
@@ -539,9 +539,9 @@
             <span class="text-3xl font-bold tabular-nums text-accent-text">
               {tp.runs > 0 ? Math.round(tp.files_per_min).toLocaleString() : "—"}
             </span>
-            <span class="text-xs text-slate-500">files/min avg</span>
+            <span class="text-xs text-muted">files/min avg</span>
           </div>
-          <div class="mt-1 text-xs text-slate-500"
+          <div class="mt-1 text-xs text-muted"
             title="Weighted average across finished scans in the window: total files walked ÷ total walk seconds. NOT the mean of each run's rate — that would let a 3-file rescan outweigh a 500k-file full scan. Only the directory walk counts; extraction runs out-of-band on the extract queue.">
             {#if tp.runs > 0}
               {tp.runs} run{tp.runs === 1 ? "" : "s"} · last {tp.window_days}d
@@ -550,20 +550,20 @@
             {/if}
           </div>
           {#if tp.runs > 0}
-            <div class="mt-1 text-xs text-slate-500"
+            <div class="mt-1 text-xs text-muted"
               title="Total files walked and their total on-disk size across those runs, with the resulting throughput.">
-              walked <b class="tabular-nums text-slate-700 dark:text-slate-200">{tp.files.toLocaleString()}</b>
+              walked <b class="tabular-nums text-fg">{tp.files.toLocaleString()}</b>
               · {fmtBytes(tp.bytes)}{#if tp.bytes_per_s > 0} · {fmtRate(tp.bytes_per_s)}{/if}
             </div>
           {/if}
         {/if}
         <div class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs">
-          <span class="text-slate-500">todo <b class="tabular-nums text-slate-700 dark:text-slate-200">{c.qCount(q, "todo")}</b></span>
-          <span class="text-slate-500">doing <b class="tabular-nums text-slate-700 dark:text-slate-200">{c.qCount(q, "doing")}</b></span>
+          <span class="text-muted">todo <b class="tabular-nums text-fg">{c.qCount(q, "todo")}</b></span>
+          <span class="text-muted">doing <b class="tabular-nums text-fg">{c.qCount(q, "doing")}</b></span>
           {#if stalled > 0}
-            <span class="text-amber-600 dark:text-amber-400">stalled <b class="tabular-nums">{stalled}</b></span>
+            <span class="text-warn">stalled <b class="tabular-nums">{stalled}</b></span>
           {/if}
-          <span class="text-slate-500">done <b class="tabular-nums text-slate-700 dark:text-slate-200">{c.qCount(q, "succeeded")}</b></span>
+          <span class="text-muted">done <b class="tabular-nums text-fg">{c.qCount(q, "succeeded")}</b></span>
           <span class={failed > 0 ? "text-danger" : "text-muted"}>failed <b class="tabular-nums">{failed}</b></span>
         </div>
 
@@ -629,15 +629,15 @@
         <!-- Upcoming scheduled work for this queue (≤3 soonest). Rides the same
              poll (summary.upcoming). Omitted entirely when the queue has none. -->
         {#if summary?.upcoming?.[q]?.length}
-          <div class="mt-3 border-t border-slate-100 pt-2 dark:border-slate-800">
-            <div class="text-[10px] font-medium uppercase tracking-wide text-slate-600 dark:text-slate-400">Upcoming</div>
+          <div class="mt-3 border-t border-border pt-2">
+            <div class="text-2xs font-medium uppercase tracking-wide text-muted">Upcoming</div>
             <ul class="mt-1 space-y-0.5">
               {#each summary.upcoming[q] as u (u.label + u.at)}
                 <li
-                  class="flex items-baseline justify-between gap-2 text-[11px] text-slate-500"
+                  class="flex items-baseline justify-between gap-2 text-2xs text-muted"
                   title="{u.task} — {u.label} at {fmtDateTime(u.at)} ({fmtUtc(u.at)})">
                   <span class="truncate">{u.label}</span>
-                  <span class="shrink-0 tabular-nums text-slate-600 dark:text-slate-400">{relTime(u.at, c.clock)}</span>
+                  <span class="shrink-0 tabular-nums text-muted">{relTime(u.at, c.clock)}</span>
                 </li>
               {/each}
             </ul>
@@ -646,7 +646,7 @@
       </div>
     {/each}
   </div>
-  <p class="mt-2 text-xs text-slate-500">{help("job_priority")}</p>
+  <p class="mt-2 text-xs text-muted">{help("job_priority")}</p>
   <!-- Meili sync strip -->
   {#if summary.meili}
     {@const m = summary.meili}

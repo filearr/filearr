@@ -100,7 +100,7 @@
 
 <section class="mt-8">
   <h3 class="text-lg font-semibold">Security audit</h3>
-  <p class="text-xs text-slate-500">
+  <p class="text-xs text-muted">
     Login/logout, account lifecycle, permission changes and lockouts.
   </p>
 

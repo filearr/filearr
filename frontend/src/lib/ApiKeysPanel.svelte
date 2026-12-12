@@ -237,7 +237,7 @@
       onclick={() => { showMint = !showMint; mintError = ""; expiresError = ""; }}
     >{showMint ? "Cancel" : "Create key"}</Button>
   </div>
-  <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">
+  <p class="mt-1 text-sm text-muted">
     Bearer tokens for scripts, dashboards and <em>*arr</em>-style integrations:
     <code>Authorization: Bearer &lt;key&gt;</code> against <code>/api/v1</code>.
     Scopes are coarse (read / write / admin — admin implies the others). For LLM

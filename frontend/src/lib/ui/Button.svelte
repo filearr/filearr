@@ -33,8 +33,9 @@
   const variants: Record<Variant, string> = {
     primary: "bg-accent text-accent-fg hover:opacity-90",
     secondary: "border border-border-strong bg-transparent text-fg hover:bg-surface-3",
-    // The dark danger token is a pale red, so white text drops to ~1.9:1; dark surface text gives ~11:1.
-    danger: "bg-danger text-white dark:text-surface hover:opacity-90",
+    // danger-fg is white on the light (dark red) token and the dark surface on
+    // the pale-red dark token, where white would drop to ~1.9:1 (app.css).
+    danger: "bg-danger text-danger-fg hover:opacity-90",
     ghost: "text-muted hover:bg-surface-3 hover:text-fg",
   };
   // min-h-8 keeps the md hit area at 32px even when the label is a lone icon.

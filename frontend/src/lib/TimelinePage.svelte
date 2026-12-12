@@ -180,12 +180,12 @@
               <!-- Named by its content, not aria-label: the visible "5K" and
                    period label must be part of the accessible name (axe
                    label-content-name-mismatch); the exact count is sr-only. -->
-              <span aria-hidden="true" class="mb-1 text-[10px] tabular-nums text-muted group-hover:text-accent-text"
+              <span aria-hidden="true" class="mb-1 text-2xs tabular-nums text-muted group-hover:text-accent-text"
                 >{compactCount(b.count)}</span>
               <div
                 class="w-5 rounded-t bg-accent/60 group-hover:bg-accent"
                 style={`height: ${barHeight(b.count)}px;`}></div>
-              <span class="mt-1 w-8 -rotate-45 origin-top-left text-[10px] whitespace-nowrap text-muted"
+              <span class="mt-1 w-8 -rotate-45 origin-top-left text-2xs whitespace-nowrap text-muted"
                 >{label(b)}</span><span class="sr-only"> UTC, {items(b.count)}</span>
             </button>
           {:else}
@@ -195,7 +195,7 @@
               style="width: 32px;"
               title={`${label(b)} (UTC): no items`}>
               <div class="h-px w-5 bg-border"></div>
-              <span class="mt-1 w-8 -rotate-45 origin-top-left text-[10px] whitespace-nowrap text-muted"
+              <span class="mt-1 w-8 -rotate-45 origin-top-left text-2xs whitespace-nowrap text-muted"
                 >{label(b)}</span>
             </div>
           {/if}
@@ -208,11 +208,11 @@
             style="width: 40px;"
             title={`${items(data.invalid_count)} with a suspect future date`}
             onclick={openInvalid}>
-            <span class="mb-1 text-[10px] tabular-nums text-danger">{compactCount(data.invalid_count)}</span>
+            <span class="mb-1 text-2xs tabular-nums text-danger">{compactCount(data.invalid_count)}</span>
             <div
               class="w-6 rounded-t bg-danger/50 group-hover:bg-danger"
               style={`height: ${barHeight(data.invalid_count)}px;`}></div>
-            <span class="mt-1 text-[10px] text-danger">invalid</span>
+            <span class="mt-1 text-2xs text-danger">invalid</span>
           </button>
         {/if}
       </div>

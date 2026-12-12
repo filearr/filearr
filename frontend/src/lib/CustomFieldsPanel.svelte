@@ -247,7 +247,7 @@
 {/snippet}
 
 <section class="mt-8">
-  <p class="mt-1 max-w-2xl text-xs text-slate-500">
+  <p class="mt-1 max-w-2xl text-xs text-muted">
     Admin-defined metadata fields. Values are stored per item under
     <code>user_metadata</code> and type-checked on edit. Deleting a definition keeps
     existing values.

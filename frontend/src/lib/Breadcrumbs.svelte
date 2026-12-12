@@ -104,12 +104,12 @@
 <div class="text-sm">
   <div class="flex flex-wrap items-center gap-x-0.5 gap-y-1">
     {#each crumbs as c, i (i)}
-      {#if i > 0}<span class="px-0.5 text-slate-600 dark:text-slate-400">/</span>{/if}
+      {#if i > 0}<span class="px-0.5 text-muted">/</span>{/if}
       <span class="relative inline-flex items-center">
         {#if c.isDir}
           <button
             type="button"
-            class="max-w-[16rem] truncate rounded px-1 py-0.5 text-accent-text hover:bg-slate-100 hover:underline dark:hover:bg-slate-800"
+            class="max-w-[16rem] truncate rounded px-1 py-0.5 text-accent-text hover:bg-surface-3 hover:underline"
             title="Browse {c.label}"
             onclick={() => onNavigate(c.relTo)}>{c.label}</button>
         {:else}
@@ -117,18 +117,18 @@
         {/if}
         <button
           type="button"
-          class="rounded px-1 text-xs text-slate-600 dark:text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800"
+          class="rounded px-1 text-xs text-muted hover:bg-surface-3 hover:text-fg"
           aria-label="Path actions for {c.label}"
           title="Path actions"
           onclick={() => toggleMenu(i)}>⋯</button>
 
         {#if openMenu === i}
           <div
-            class="absolute left-0 top-full z-20 mt-1 w-max min-w-[10rem] rounded-lg border border-slate-200 bg-white p-1 text-xs shadow-lg dark:border-slate-700 dark:bg-slate-800"
+            class="absolute left-0 top-full z-20 mt-1 w-max min-w-[10rem] rounded-lg border border-border bg-surface-2 p-1 text-xs shadow-lg"
             role="menu">
             {#if canOpen}
               <a
-                class="block rounded px-2 py-1 hover:bg-slate-100 dark:hover:bg-slate-700"
+                class="block rounded px-2 py-1 hover:bg-surface-3"
                 href={buildOpenUrl(sharePrefix, c.relTo)}
                 target="_blank"
                 rel="noopener noreferrer"
@@ -137,7 +137,7 @@
             {/if}
             <button
               type="button"
-              class="block w-full rounded px-2 py-1 text-left hover:bg-slate-100 dark:hover:bg-slate-700"
+              class="block w-full rounded px-2 py-1 text-left hover:bg-surface-3"
               onclick={() => copy(`seg-${i}`, segCopyText(c.relTo))}>
               {copied === `seg-${i}` ? "Copied!" : "Copy path"}
             </button>
@@ -151,7 +151,7 @@
     <div class="mt-2 flex flex-wrap items-center gap-2 text-xs">
       {#if canOpen}
         <a
-          class="rounded border border-slate-300 px-2 py-1 text-slate-600 hover:border-accent hover:text-accent-text dark:border-slate-700 dark:text-slate-300"
+          class="rounded border border-border-strong px-2 py-1 text-muted hover:border-accent hover:text-accent-text"
           href={buildOpenUrl(sharePrefix, relPath)}
           target="_blank"
           rel="noopener noreferrer"
@@ -159,7 +159,7 @@
           Open file
         </a>
         <a
-          class="rounded border border-slate-300 px-2 py-1 text-slate-600 hover:border-accent hover:text-accent-text dark:border-slate-700 dark:text-slate-300"
+          class="rounded border border-border-strong px-2 py-1 text-muted hover:border-accent hover:text-accent-text"
           href={buildOpenUrl(sharePrefix, fileDir)}
           target="_blank"
           rel="noopener noreferrer"
@@ -169,12 +169,12 @@
       {/if}
       <button
         type="button"
-        class="rounded border border-slate-300 px-2 py-1 text-slate-600 hover:border-accent hover:text-accent-text dark:border-slate-700 dark:text-slate-300"
+        class="rounded border border-border-strong px-2 py-1 text-muted hover:border-accent hover:text-accent-text"
         onclick={() => copy("file", fileCopyText())}>
         {copied === "file" ? "Copied!" : "Copy path"}
       </button>
       {#if !sharePrefix}
-        <span class="text-slate-600 dark:text-slate-400">Set a share location on the library to enable Open links.</span>
+        <span class="text-muted">Set a share location on the library to enable Open links.</span>
       {/if}
     </div>
   {/if}

@@ -755,7 +755,7 @@
                 named principals only
               {/if}
               {#if perms.summary?.layers?.share}
-                <span class="opacity-70"> · effective through share {(perms.summary.share_names ?? []).join(", ") || "(SMB)"} = share AND file permissions</span>
+                <span class="text-muted"> · effective through share {(perms.summary.share_names ?? []).join(", ") || "(SMB)"} = share AND file permissions</span>
               {/if}
             </dd>
             {#if perms.summary?.layers?.share}
@@ -800,7 +800,7 @@
                           {principalLabel(a.principal)}
                         </button>
                       </td>
-                      <td class="py-1 pr-2">{a.type}{#if a.inherited} <span class="opacity-60">(inherited)</span>{/if}</td>
+                      <td class="py-1 pr-2">{a.type}{#if a.inherited} <span class="text-muted">(inherited)</span>{/if}</td>
                       <td class="py-1 pr-2">{verbsLabel(a)}</td>
                       <td class="py-1 pr-2 opacity-70">{a.source === "share" ? `share ${a.share ?? ""}`.trim() : "file"} · {a.scope ?? "this"}</td>
                     </tr>

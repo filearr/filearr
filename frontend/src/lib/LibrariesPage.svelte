@@ -1006,7 +1006,7 @@
             : ls.pruned_files
               ? ` + ${ls.pruned_files.toLocaleString()} pruned`
               : ""}
-          <span class="text-[9px]" aria-hidden="true">{excludedOpen[lib.id] ? "▲" : "▼"}</span>
+          <span class="text-2xs" aria-hidden="true">{excludedOpen[lib.id] ? "▲" : "▼"}</span>
         </button>
       {/if}
     {:else}
@@ -1124,7 +1124,7 @@
          touch and keyboard users too. -->
     <details class="max-w-[24rem]">
       <summary class="cursor-pointer truncate font-mono text-xs text-danger">{j.error ?? "—"}</summary>
-      <pre class="mt-1 max-h-64 overflow-auto whitespace-pre-wrap rounded-control bg-surface-3 p-2 font-mono text-[11px]">{j.traceback}</pre>
+      <pre class="mt-1 max-h-64 overflow-auto whitespace-pre-wrap rounded-control bg-surface-3 p-2 font-mono text-2xs">{j.traceback}</pre>
     </details>
   {:else}
     <span class="block max-w-[24rem] truncate font-mono text-xs text-danger" title={j.error ?? undefined}>{j.error ?? "—"}</span>

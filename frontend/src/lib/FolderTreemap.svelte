@@ -205,14 +205,14 @@
   <nav class="flex flex-wrap items-center gap-1 text-sm" aria-label="Folder trail">
     <button
       type="button"
-      class="rounded px-2 py-0.5 hover:bg-slate-100 disabled:opacity-60 dark:hover:bg-slate-800"
+      class="rounded px-2 py-0.5 hover:bg-surface-3 disabled:opacity-60"
       disabled={!trail.length}
       onclick={() => goTo(-1)}>{libraryId ? "Library root" : "All libraries"}</button>
     {#each trail as c, i (c.parent + i)}
-      <span class="text-slate-600 dark:text-slate-400">/</span>
+      <span class="text-muted">/</span>
       <button
         type="button"
-        class="max-w-[16rem] truncate rounded px-2 py-0.5 hover:bg-slate-100 disabled:opacity-60 dark:hover:bg-slate-800"
+        class="max-w-[16rem] truncate rounded px-2 py-0.5 hover:bg-surface-3 disabled:opacity-60"
         disabled={i === trail.length - 1}
         title={c.parent}
         onclick={() => goTo(i)}>{c.label}</button>
@@ -223,7 +223,7 @@
            there". Handing the current folder straight to the file browser keeps
            the two from being separate expeditions. -->
       <button
-        class="rounded-lg border border-slate-300 px-2 py-0.5 text-xs dark:border-slate-700"
+        class="rounded-lg border border-border-strong px-2 py-0.5 text-xs"
         onclick={() => gotoBrowse(level.libraryId, level.parent)}>Browse this folder</button>
     {/if}
   </nav>
@@ -237,7 +237,7 @@
   {:else if data && !children.length}
     <StateBlock state="empty" compact class="mt-3" message="No folders with files here. Go up a level or pick another library." />
   {:else if children.length}
-    <p class="mt-2 text-xs text-slate-500">
+    <p class="mt-2 text-xs text-muted">
       {children.length} folder{children.length === 1 ? "" : "s"} · {fmtBytes(totalBytes)} total ·
       area = size. Click or press Enter on a cell to drill in.
       {#if smallChildren.length}
@@ -245,7 +245,7 @@
       {/if}
       {#if loading}<span role="status">Loading…</span>{/if}
       {#if data?.truncated}
-        <span class="text-amber-600 dark:text-amber-400">
+        <span class="text-warn">
           Only the largest {children.length} were returned — smaller folders are not shown.
         </span>
       {/if}
@@ -254,7 +254,7 @@
     <!-- Inline SVG. preserveAspectRatio="none" would distort the labels, so the
          viewBox keeps its ratio and the container caps the height. -->
     <div
-      class="mt-2 overflow-hidden rounded-lg border border-slate-200 dark:border-slate-800 {loading ? 'opacity-60' : ''}"
+      class="mt-2 overflow-hidden rounded-lg border border-border {loading ? 'opacity-60' : ''}"
       aria-busy={loading}>
       <svg
         viewBox={`0 0 ${VW} ${VH}`}
@@ -325,12 +325,12 @@
     <!-- Always-present readout: a caption line beats a tooltip for the value a
          user is comparing against, and it keeps the numbers reachable without a
          pointer. Reserved height so hovering does not reflow the page. -->
-    <p class="mt-2 min-h-5 truncate text-xs text-slate-500">{caption}</p>
+    <p class="mt-2 min-h-5 truncate text-xs text-muted">{caption}</p>
 
     {#if smallChildren.length}
       <!-- B39 list fallback: same drill action as a cell, reachable by Tab. -->
       <details class="mt-1 text-xs">
-        <summary class="cursor-pointer text-slate-600 dark:text-slate-400">
+        <summary class="cursor-pointer text-muted">
           {smallChildren.length} more small folder{smallChildren.length === 1 ? "" : "s"}
         </summary>
         <ul class="mt-1 flex flex-col gap-0.5">
@@ -345,7 +345,7 @@
               {:else}
                 <span class="min-w-0 truncate" title={c.folder || c.name}>{label(c)}</span>
               {/if}
-              <span class="shrink-0 text-slate-500">
+              <span class="shrink-0 text-muted">
                 {fmtBytes(c.total_bytes)} · {c.file_count.toLocaleString()} file{c.file_count === 1 ? "" : "s"}
               </span>
             </li>

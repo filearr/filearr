@@ -23,6 +23,10 @@
   --danger-bg: #fee2e2;
   --info: #0369a1;
   --info-bg: #e0f2fe;
+  /* Text on a solid bg-danger (Button danger). */
+  --danger-fg: #ffffff;
+  /* Modal / dialog scrim behind the panel. */
+  --backdrop: rgb(15 23 42 / 0.5);
 }
 .dark {
   --surface: #020617;
@@ -45,6 +49,11 @@
   --danger-bg: #7f1d1d;
   --info: #7dd3fc;
   --info-bg: #0c4a6e;
+  /* The dark danger token is a pale red, so white text would drop to ~1.9:1;
+     the dark surface gives ~11:1. */
+  --danger-fg: var(--surface);
+  /* Darker than the light scrim: a 50 % black barely dims a slate-950 page. */
+  --backdrop: rgb(0 0 0 / 0.7);
 }
 
 /* Theme tokens — dark mode via .dark on <html>, accent user-configurable */
@@ -68,6 +77,8 @@
   --color-danger-bg: var(--danger-bg);
   --color-info: var(--info);
   --color-info-bg: var(--info-bg);
+  --color-danger-fg: var(--danger-fg);
+  --color-backdrop: var(--backdrop);
 
   --radius-control: 0.5rem;
   --radius-panel: 1rem;
@@ -125,11 +136,8 @@ html.dark {
    otherwise fall back to the browser default. */
 select option,
 select optgroup {
-  @apply bg-white text-slate-900;
-}
-html.dark select option,
-html.dark select optgroup {
-  @apply bg-slate-900 text-slate-100;
+  /* Tokens follow the .dark overrides, so one rule serves both themes. */
+  @apply bg-surface-2 text-fg;
 }
 
 /* Small screens (2026-08-26, user report): nothing may widen the document

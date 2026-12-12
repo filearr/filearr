@@ -135,7 +135,7 @@
 
 <section class="mt-8">
   <h3 class="text-lg font-semibold">Service accounts</h3>
-  <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">
+  <p class="mt-1 text-sm text-muted">
     Non-human identities that own API keys (and LLM access keys). One per
     integration — <em>sonarr</em>, <em>grafana</em>, <em>backup-script</em> — so
     a compromised or retired integration is one switch: <strong>disable</strong>

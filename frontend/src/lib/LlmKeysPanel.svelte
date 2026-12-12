@@ -268,7 +268,7 @@
       onclick={() => { showMint = !showMint; mintError = ""; fieldErrors = {}; }}
     >{showMint ? "Cancel" : "Mint key"}</Button>
   </div>
-  <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">
+  <p class="mt-1 text-sm text-muted">
     Role-scoped keys for LLM tool clients (OpenWebUI external tools, Ollama
     loops, MCP). Point the client at <code>/api/llm/v1</code> with the key as a
     Bearer token; fetch <code>/api/llm/v1/system-prompt</code> with the same key

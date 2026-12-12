@@ -51,7 +51,7 @@
 
 <div class="flex flex-col gap-2">
   {#if tree.length === 0}
-    <p class="text-xs text-slate-600 dark:text-slate-400">
+    <p class="text-xs text-muted">
       No taxonomy available (the catalog is empty or the taxonomy service is offline).
       Leaving this empty includes all file types.
     </p>
@@ -60,15 +60,15 @@
       {@const cat = node.category}
       {@const on = catSelected(cat.key)}
       {@const picked = pickedIn(node)}
-      <div class="rounded-lg border border-slate-200 dark:border-slate-800">
+      <div class="rounded-lg border border-border">
         <div class="flex items-center gap-2 px-2 py-1.5">
           <span title={cat.description}>
             <Checkbox label={cat.label} checked={on} onchange={() => toggleCategory(node)} />
           </span>
           {#if on}
-            <span class="rounded bg-accent/15 px-1.5 py-0.5 text-[10px] text-accent-text">all groups</span>
+            <span class="rounded bg-accent/15 px-1.5 py-0.5 text-2xs text-accent-text">all groups</span>
           {:else if picked > 0}
-            <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500 dark:bg-slate-800">{picked} group{picked === 1 ? "" : "s"}</span>
+            <span class="rounded bg-surface-3 px-1.5 py-0.5 text-2xs text-muted">{picked} group{picked === 1 ? "" : "s"}</span>
           {/if}
           <span class="grow"></span>
           {#if node.groups.length}
@@ -81,14 +81,14 @@
           {/if}
         </div>
         {#if open[cat.key] && node.groups.length}
-          <div class="flex flex-wrap gap-2 border-t border-slate-100 px-3 py-2 dark:border-slate-800/70">
+          <div class="flex flex-wrap gap-2 border-t border-border px-3 py-2">
             {#each node.groups as g (g.key)}
               <label
                 class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs {on
                   ? 'border-transparent bg-accent/10 text-accent-text'
                   : groups.includes(g.key)
                     ? 'border-transparent bg-accent text-accent-fg'
-                    : 'border-slate-300 dark:border-slate-700'}"
+                    : 'border-border-strong'}"
                 title={on ? "Included via the whole category" : g.description || g.label}>
                 <input
                   type="checkbox"
@@ -103,7 +103,7 @@
         {/if}
       </div>
     {/each}
-    <p class="text-xs {nothingSelected ? 'text-slate-500' : 'text-slate-600 dark:text-slate-400'}">
+    <p class="text-xs text-muted">
       {nothingSelected
         ? "Nothing selected — all file types are included."
         : "Only the selected categories/groups will be scanned."}

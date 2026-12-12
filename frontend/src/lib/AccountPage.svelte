@@ -214,9 +214,9 @@
 
 <section class="mx-auto max-w-2xl">
   <h2 class="text-lg font-semibold">Account</h2>
-  <p class="text-xs text-slate-500">
+  <p class="text-xs text-muted">
     Signed in as <span class="font-mono">{me.username}</span>
-    <span class="text-slate-600 dark:text-slate-400">· {me.global_role} · {providerLabel}</span>
+    <span class="text-muted">· {me.global_role} · {providerLabel}</span>
   </p>
 
   <div class="mt-4 space-y-8 text-sm">
@@ -336,12 +336,12 @@
         <StateBlock state="loading" compact />
       {:else}
         <div class="grid grid-cols-1 gap-2 sm:grid-cols-[10rem_1fr]">
-          <span class="text-slate-600 dark:text-slate-300">Idle timeout</span>
+          <span class="text-muted">Idle timeout</span>
           <span>{hours(timeouts.inactivity_hours)}
-            <span class="text-xs text-slate-600 dark:text-slate-400">— {sourceLabel(timeouts.inactivity_source)}</span></span>
-          <span class="text-slate-600 dark:text-slate-300">Absolute lifetime</span>
+            <span class="text-xs text-muted">— {sourceLabel(timeouts.inactivity_source)}</span></span>
+          <span class="text-muted">Absolute lifetime</span>
           <span>{hours(timeouts.ttl_hours)}
-            <span class="text-xs text-slate-600 dark:text-slate-400">— {sourceLabel(timeouts.ttl_source)}</span></span>
+            <span class="text-xs text-muted">— {sourceLabel(timeouts.ttl_source)}</span></span>
         </div>
       {/if}
     </section>
