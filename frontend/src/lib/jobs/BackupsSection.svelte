@@ -2,7 +2,8 @@
   import { fmtBytes, relTime } from "../format";
   import type { BackupBundle } from "../api";
   import { Alert, Badge, Button, DataTable } from "../ui";
-  import { jobsContext } from "./JobsController.svelte";
+  import { subHash } from "../routes";
+  import { BACKUP_JOB_FAILED, jobsContext } from "./JobsController.svelte";
 
   // Jobs → Backups (admin only: access.ts SUB_PANEL "jobs/backups"). The
   // section heading replaces the old "Backups" h3. State, the backup job
@@ -69,7 +70,13 @@
     <Alert tone="danger" class="mt-2" onDismiss={() => (c.backupsError = "")}>{c.backupsError}</Alert>
   {/if}
   {#if c.backupError}
-    <Alert tone="danger" class="mt-2" onDismiss={() => (c.backupError = "")}>{c.backupError}</Alert>
+    <Alert tone="danger" class="mt-2" onDismiss={() => (c.backupError = "")}>
+      {#if c.backupError === BACKUP_JOB_FAILED}
+        <!-- Failed jobs lives on the Queues sub: link to it. -->
+        The backup job failed; its error is in Failed jobs on the
+        <a class="underline hover:text-accent-text" href={subHash("jobs", "queues")}>Queues</a> tab.
+      {:else}{c.backupError}{/if}
+    </Alert>
   {/if}
   <DataTable
     class="mt-2"

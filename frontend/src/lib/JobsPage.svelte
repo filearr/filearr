@@ -1,3 +1,20 @@
+<script lang="ts" module>
+  // The System section's panels (features, updates, logs) are needed on that
+  // sub only, so they load as their own chunk on its first visit. The import
+  // is started once per app (as App.svelte's loadPage) and its settled module
+  // is kept, so a revisit — even after the page remounts — renders at once
+  // without passing through the await's "Loading…" state. Its h2 renders
+  // outside, in the same update as `sub`, so App's focus lands on it.
+  type SystemModule = typeof import("./jobs/SystemSection.svelte");
+  let systemModule: Promise<SystemModule> | undefined;
+  // $state: the first load flips the {#if} below from the await's pending
+  // state to the section, which then mounts exactly once.
+  let systemLoaded = $state<SystemModule | undefined>();
+  function loadSystem(): Promise<SystemModule> {
+    return (systemModule ??= import("./jobs/SystemSection.svelte").then((m) => (systemLoaded = m)));
+  }
+</script>
+
 <script lang="ts">
   import { fmtClock, fmtDateTime } from "./format";
   import { onDestroy, untrack } from "svelte";
@@ -48,13 +65,6 @@
   });
 
   onDestroy(() => c.destroy());
-
-  // The System section's panels (features, updates, logs) are needed on that
-  // sub only, so they load as their own chunk on its first visit (memoized:
-  // later visits render at once). Its h2 above still renders in the same
-  // update as `sub`, so App's focus lands on it as on every other sub.
-  let systemModule: Promise<typeof import("./jobs/SystemSection.svelte")> | undefined;
-  const loadSystem = () => (systemModule ??= import("./jobs/SystemSection.svelte"));
 
   const navItems = $derived(
     allowedSubs("jobs", me, authDisabled).map((s) => ({ value: s, label: SUB_LABELS[s], href: subHash("jobs", s) })),
@@ -162,17 +172,19 @@
       {:else if shown === "backups"}
         <BackupsSection />
       {:else if shown === "system"}
-        {#await loadSystem()}
-          <StateBlock state="loading" message="Loading…" />
-        {:then m}
-          <m.default />
-        {:catch}
-          <!-- As App's page loader: a deploy replaced the chunk this tab references. -->
-          <StateBlock
-            state="error"
-            message="This section failed to load — Filearr may have been updated since this tab was opened."
-            onRetry={() => location.reload()} />
-        {/await}
+        {#if systemLoaded}
+          <systemLoaded.default />
+        {:else}
+          {#await loadSystem()}
+            <StateBlock state="loading" message="Loading…" />
+          {:catch}
+            <!-- As App's page loader: a deploy replaced the chunk this tab references. -->
+            <StateBlock
+              state="error"
+              message="This section failed to load — Filearr may have been updated since this tab was opened."
+              onRetry={() => location.reload()} />
+          {/await}
+        {/if}
       {/if}
     </section>
   {/if}

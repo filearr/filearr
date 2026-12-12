@@ -86,6 +86,10 @@ export function inProgress(t: MaintenanceTask | undefined): boolean {
   return st === "todo" || st === "doing";
 }
 
+/** The tracked backup job failed. BackupsSection renders this message with
+ *  "Queues" linked to the sub that holds Failed jobs. */
+export const BACKUP_JOB_FAILED = "The backup job failed; its error is in Failed jobs on the Queues tab.";
+
 export type JobsAccess = { me: AuthPrincipal | null; authDisabled: boolean };
 
 export type JobsControllerInit = {
@@ -470,7 +474,7 @@ export class JobsController {
         if (v.kind === "finished") this.backupMsg = "backup finished";
         else if (v.kind === "cancelled") this.backupMsg = "backup cancelled";
         else if (v.kind === "ended") this.backupMsg = `backup job ended (${v.status})`;
-        else if (v.kind === "failed") this.backupError = "The backup job failed; its error is in Failed jobs above.";
+        else if (v.kind === "failed") this.backupError = BACKUP_JOB_FAILED;
         else
           this.backupError = `Lost track of the backup: ${v.checks} status checks in a row told us nothing. It may still be running — refresh to check.`;
         void this.refreshBackups(true); // the finished bundle
