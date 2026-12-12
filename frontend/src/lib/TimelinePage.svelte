@@ -166,7 +166,7 @@
          height is proportional to its item count; labels sit beneath. A
          refresh keeps the old bars on screen, marked busy. -->
     <div
-      class="mt-3 overflow-x-auto rounded-control border border-border p-4 {loading ? 'opacity-60' : ''}"
+      class="relative mt-3 overflow-x-auto rounded-control border border-border p-4 {loading ? 'opacity-60' : ''}"
       aria-busy={loading}>
       <div class="flex items-end gap-1" style="min-height: 200px;">
         {#each filled.buckets as b (b.start_epoch)}

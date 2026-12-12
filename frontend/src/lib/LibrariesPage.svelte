@@ -1455,6 +1455,7 @@
       class="mt-2"
       caption="Failed jobs"
       captionHidden
+      stackBelow="lg"
       columns={[
         { key: "queue", label: "Queue", cell: jobQueueCell },
         { key: "task", label: "Task", cell: jobTaskCell },

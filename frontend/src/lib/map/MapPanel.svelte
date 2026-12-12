@@ -548,7 +548,7 @@
       <!-- Only shown once tiles are on: an operator running their own tile
            server should not have to leave the page, and seeing the template
            makes it obvious where the requests go. -->
-      <span class="w-72">
+      <span class="w-72 max-w-full">
         <Input
           size="sm"
           aria-label="Tile URL template"
@@ -562,7 +562,7 @@
 
   <div
     class="relative w-full"
-    style="height: 65vh; min-height: 320px;"
+    style="height: 65dvh; min-height: 320px;"
     bind:clientWidth={width}
     bind:clientHeight={height}
   >
@@ -684,7 +684,7 @@
          page's existing ItemDetail, the same as clicking a result row. -->
     {#if openCluster}
       <div
-        class="absolute max-h-64 w-64 overflow-auto rounded-panel border border-border-strong bg-surface-2 p-2 text-xs shadow-lg"
+        class="absolute max-h-64 w-64 max-w-[calc(100vw-2rem)] overflow-auto rounded-panel border border-border-strong bg-surface-2 p-2 text-xs shadow-lg"
         style={`left: ${Math.min(Math.max(8, openCluster.x + 12), Math.max(8, width - 272))}px; top: ${Math.min(Math.max(8, openCluster.y + 12), Math.max(8, height - 200))}px;`}
       >
         <div class="mb-1 flex items-center gap-2">

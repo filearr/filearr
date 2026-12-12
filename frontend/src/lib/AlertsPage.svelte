@@ -824,7 +824,7 @@
       <form id={chPanelId} tabindex="-1" aria-label={chEditing ? `Edit channel ${chEditing.name}` : "New channel"}
         class="space-y-3 rounded-panel border border-border p-4" onsubmit={saveChannel} novalidate>
         <h3 class="font-medium">{chEditing ? "Edit channel" : "New channel"}</h3>
-        <div class="grid gap-3 sm:grid-cols-2">
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field label="Name" required error={chFieldErr.name}>
             <Input bind:value={chName_} />
           </Field>
@@ -868,7 +868,7 @@
             <Checkbox label="Clear stored secret" bind:checked={chForm.clearWebhookSecret} />
           {/if}
         {:else if chType === "email"}
-          <div class="grid gap-3 sm:grid-cols-2">
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field label="SMTP host" required error={chFieldErr.host}>
               <Input bind:value={chForm.emailHost} />
             </Field>
@@ -922,7 +922,7 @@
           </Field>
         {/if}
 
-        <div class="grid items-end gap-3 sm:grid-cols-2">
+        <div class="grid grid-cols-1 items-end gap-3 sm:grid-cols-2">
           <Field label="Dispatch locality">
             <Select bind:value={chLocality}>
               {#each DISPATCH_LOCALITIES as l (l)}<option value={l}>{l}</option>{/each}
@@ -1051,7 +1051,7 @@
         </Field>
 
         {#if !isSystem}
-          <div class="grid gap-3 sm:grid-cols-2">
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field label="Library scope">
               <Select bind:value={rLibrary}>
                 <option value="">All libraries</option>

@@ -457,7 +457,7 @@
     </div>
   {/if}
   <!-- Queue summary cards -->
-  <div class="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+  <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
     {#each c.displayQueues as q (q)}
       {@const failed = c.qCount(q, "failed")}
       {@const stalled = c.qStalled(q)}
@@ -748,6 +748,7 @@
     class="mt-2"
     caption="Running jobs"
     captionHidden
+    stackBelow="lg"
     columns={[
       { key: "task", label: "Task", cell: runTaskCell },
       { key: "queue", label: "Queue", cell: runQueueCell },
@@ -792,6 +793,7 @@
     class="mt-2"
     caption="Failed jobs"
     captionHidden
+    stackBelow="lg"
     columns={[
       { key: "task", label: "Task", cell: failTaskCell },
       { key: "queue", label: "Queue", cell: failQueueCell },

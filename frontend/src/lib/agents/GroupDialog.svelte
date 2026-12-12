@@ -549,7 +549,7 @@
                   tzLabel={invTzLabel(d.invScheduleTz)} dstNote={false}
                   onChange={(cron) => { if (c.dialog) c.dialog.invScheduleCron = cron ?? ""; }} />
               </div>
-              <div class="mt-2 grid gap-2 sm:grid-cols-2">
+              <div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <Field label="Time zone">
                   <Select
                     title="Which clock the schedule's times mean. UTC is the stored-document default. A named timezone is evaluated DST-aware by central, so an 04:00 schedule stays 04:00 wall-clock year-round. Each agent's local time uses the UTC offset agents self-report on every poll — one group can then run every host at its own 04:00."
@@ -579,7 +579,7 @@
                   Uses the UTC offset each agent reports; an agent that has not reported one yet runs on UTC.
                 </p>
               {/if}
-              <div class="mt-2 grid gap-2 sm:grid-cols-2">
+              <div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <Checkbox
                   size="sm"
                   label="Inherit the scan paths"
@@ -762,7 +762,7 @@
                   placeholder={"%USERPROFILE%/Documents\n/home/*/documents"}
                   bind:value={sel.pathsText} />
               </Field>
-              <div class="mt-2 grid gap-3 sm:grid-cols-2">
+              <div class="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <Field label="Include regex (one per line)">
                   <Textarea
                     size="sm"
@@ -800,7 +800,7 @@
               {@const errId = `${uid}-policy-${f.key}-error`}
               {@const fieldErr = c.policyErrors[f.key]}
               {@const described = fieldErr ? errId : undefined}
-              <div class="mt-3 grid gap-2 border-t border-border pt-3 first:mt-0 first:border-t-0 first:pt-0 md:grid-cols-[18rem_1fr]">
+              <div class="mt-3 grid grid-cols-1 gap-2 border-t border-border pt-3 first:mt-0 first:border-t-0 first:pt-0 md:grid-cols-[18rem_1fr]">
                 <div>
                   <div class="flex flex-wrap items-center gap-1.5">
                     <span class="text-sm" title={fieldTitle(f)}>{f.label}</span>

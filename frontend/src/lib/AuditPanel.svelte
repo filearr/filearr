@@ -126,6 +126,7 @@
     class="mt-3"
     caption="Security events"
     captionHidden
+    stackBelow="lg"
     columns={[
       { key: "ts", label: "When", cell: whenCell },
       { key: "event_type", label: "Event", cell: eventCell },

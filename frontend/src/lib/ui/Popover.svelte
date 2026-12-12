@@ -91,7 +91,7 @@
       {onCloseAutoFocus}
       role="dialog"
       aria-label={ariaLabel ?? label}
-      class="z-50 max-w-[calc(100vw-1rem)] rounded-panel border border-border bg-surface-2 p-3 shadow-lg {className}"
+      class="z-50 max-w-[calc(100vw-2rem)] rounded-panel border border-border bg-surface-2 p-3 shadow-lg {className}"
     >
       {@render children()}
     </Popover.Content>

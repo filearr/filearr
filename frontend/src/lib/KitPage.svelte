@@ -340,7 +340,7 @@
       Short form: the kit controls wire themselves to the Field (id, hint/error, required). "Size limit" uses the
       explicit snippet form, as a custom control would.
     </p>
-    <div class="grid gap-4 md:grid-cols-2">
+    <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
       <Field label="Library name" required><Input bind:value={libraryName} /></Field>
       <Field label="Scan schedule" hint="Nightly scans start at 02:00 server time.">
         <Select bind:value={schedule}>
@@ -369,7 +369,7 @@
     </div>
 
     <h3 class="mt-6 mb-2 text-sm font-medium">Checkbox</h3>
-    <div class="grid gap-3 md:grid-cols-2">
+    <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
       <div class="flex flex-col gap-2">
         <Checkbox label="Email me when a scan fails" bind:checked={notifyFailures} />
         <Checkbox label="Weekly digest" bind:checked={notifyDigest} />

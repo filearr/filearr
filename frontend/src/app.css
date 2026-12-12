@@ -134,11 +134,11 @@ html.dark select optgroup {
 
 /* Small screens (2026-08-26, user report): nothing may widen the document
    past the viewport. Every table already sits in an overflow-x-auto wrapper
-   (it scrolls inside its own box — swipe sideways on a phone); fixed-width
-   form controls cap at their container; and the page itself never gains a
-   horizontal scrollbar, which is what let Safari zoom the whole layout out. */
+   (it scrolls inside its own box — swipe sideways on a phone) and fixed-width
+   form controls cap at their container. A page-wide horizontal scrollbar is
+   what let Safari zoom the whole layout out; it is prevented at the source
+   (kit Field max-w-full, viewport-capped popovers, single-column form grids),
+   not masked with overflow-x:hidden, which also clipped content off screen.
+   The P9 overflow sweep (memory/projects/review-2/p9-overflow.md) checks it. */
 input, select, textarea { max-width: 100%; }
 .overflow-x-auto { max-width: 100%; min-width: 0; }
-@media (max-width: 640px) {
-  html, body { overflow-x: hidden; }
-}

@@ -156,7 +156,7 @@
     {#each columns as col (col.key)}
       <div>
         <dt class="text-2xs text-muted">{col.label}</dt>
-        <dd>{@render value(col, row)}</dd>
+        <dd class="break-words">{@render value(col, row)}</dd>
       </div>
     {/each}
   </dl>

@@ -1881,7 +1881,7 @@
             onfocus={() => { if (!principalSuggestions.length) fetchPrincipalSuggestions(); else principalOpen = true; }} />
           {#if principalOpen && principalSuggestions.length}
             <ul id="principal-suggestions" role="listbox"
-              class="absolute z-20 mt-1 max-h-56 w-72 overflow-auto rounded-control border border-border-strong bg-surface-2 shadow-lg">
+              class="absolute z-20 mt-1 max-h-56 w-full max-w-[calc(100vw-2rem)] overflow-auto sm:w-72 rounded-control border border-border-strong bg-surface-2 shadow-lg">
               {#each principalSuggestions as sug, i (sug.value)}
                 <li role="option" aria-selected={i === principalActiveIndex}>
                   <button type="button"
@@ -1943,7 +1943,7 @@
             <ul
               id="tag-suggestions"
               role="listbox"
-              class="absolute z-20 mt-1 max-h-56 w-48 overflow-auto rounded-control border border-border-strong bg-surface-2 shadow-lg">
+              class="absolute z-20 mt-1 max-h-56 w-48 max-w-[calc(100vw-2rem)] overflow-auto rounded-control border border-border-strong bg-surface-2 shadow-lg">
               {#each tagSuggestions as sug, i (sug.value)}
                 <li role="option" aria-selected={i === tagActiveIndex}>
                   <button
@@ -2195,7 +2195,7 @@
            so only on-screen thumbs fetch; infinite-scroll reuses loadMore via the
            container's scroll handler, so a huge result set still streams in. -->
       <div
-        class="mt-2 grid max-h-[65vh] gap-3 overflow-auto rounded-panel border border-border p-3
+        class="mt-2 grid max-h-[65dvh] gap-3 overflow-auto rounded-panel border border-border p-3
                grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"
         role="grid"
         aria-multiselectable="true"
@@ -2273,7 +2273,7 @@
       aria-label="Search results"
       aria-activedescendant={activeDescendant}
       class="mt-2 rounded-panel border border-border"
-      style="height: 65vh;"
+      style="height: 65dvh;"
     >
       {#snippet children(hit: Hit, index: number)}
         <!-- Rows are click-only by design: keyboard nav (arrows/Enter/Space/

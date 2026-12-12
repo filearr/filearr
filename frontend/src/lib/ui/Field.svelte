@@ -81,7 +81,7 @@
   });
 </script>
 
-<div class="flex flex-col gap-1 {className}">
+<div class="flex max-w-full flex-col gap-1 {className}">
   <label for={id} class="text-xs font-medium text-fg">
     {label}
     {#if required}<span class="text-danger" aria-hidden="true">*</span><span class="sr-only">required</span>{/if}

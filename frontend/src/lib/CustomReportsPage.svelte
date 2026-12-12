@@ -421,7 +421,7 @@
       tabindex="-1"
       aria-label={editingId ? "Edit custom report" : "New custom report"}
       class="mb-5 rounded-panel border border-border-strong p-4 focus:outline-none">
-      <div class="grid gap-3 sm:grid-cols-2">
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Field label="Name" required>
           <Input bind:value={fName} placeholder="e.g. Low-res videos" />
         </Field>
