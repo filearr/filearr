@@ -17,6 +17,7 @@ import {
   createEpochs,
   ALL_PARTS,
   createRefreshKinds,
+  runKind,
   invalidated,
   lastPageStart,
   lastSeenText,
@@ -273,6 +274,18 @@ test("refreshKinds: a sub switch is taken once; a pending full refresh wins over
   k.requestSwitch();
   assert.equal(k.take(), "full");
   assert.equal(k.take(), "poll");
+});
+
+test("runKind: every run is full until a full run has succeeded (P9 fix wave, 4b)", () => {
+  // Before the first successful full load, a poll or a sub switch must not
+  // stand in for it: only a full run may set `loaded`, so it loads every part.
+  assert.equal(runKind("poll", false), "full");
+  assert.equal(runKind("switch", false), "full");
+  assert.equal(runKind("full", false), "full");
+  // Once loaded, the kind passes through unchanged.
+  assert.equal(runKind("poll", true), "poll");
+  assert.equal(runKind("switch", true), "switch");
+  assert.equal(runKind("full", true), "full");
 });
 
 test("lastPageStart: the offset of the final page, 0 for an empty list", () => {

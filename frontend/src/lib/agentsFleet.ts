@@ -252,6 +252,14 @@ export function createRefreshKinds() {
   };
 }
 
+/** The kind a run actually loads. Until a FULL run has succeeded (`loaded`),
+ *  every run is full: a poll or a sub switch loads only the visible sub's
+ *  parts, so it must not stand in for the first load — only a full run sets
+ *  `loaded`, which the other subs read as "my data is here". */
+export function runKind(kind: RefreshKind, loaded: boolean): RefreshKind {
+  return loaded ? kind : "full";
+}
+
 // --- paging and id-list editing (P9 Task 4a: moved verbatim from the page) ----
 
 /** The offset of the last page of `total` rows (0 for an empty list). */

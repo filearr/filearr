@@ -11,9 +11,10 @@
   States, in precedence order: `error` (StateBlock with `onRetry`) > `loading`
   > empty (`emptyMessage`) > rows. Each state fills one full-width row in the
   table and one block in the card list. With `keepRowsWhileLoading` (default)
-  a `loading` table that already has rows keeps them, dimmed and aria-busy, so
-  a refresh does not blank it; the loading block shows only when there are no
-  rows yet (or the prop is false). `reserve` (StateBlock's) holds the rows'
+  a `loading` table that already has rows keeps them, aria-busy and under a
+  thin pulsing accent bar, so a refresh does not blank it (no opacity dim: a
+  dimmed row drops muted text below 4.5:1); the loading block shows only when
+  there are no rows yet (or the prop is false). `reserve` (StateBlock's) holds the rows'
   height while that loading block shows, so the table does not push the page
   down when they arrive.
 
@@ -100,7 +101,7 @@
   const sorted = $derived(serverSort ? rows : sortRows(rows, sort, accessor));
 
   // One decision for both views: error > loading > empty > rows. A loading
-  // table with rows (and keepRowsWhileLoading) stays on "rows", dimmed.
+  // table with rows (and keepRowsWhileLoading) stays on "rows" (see `refreshing`).
   const view = $derived<"error" | "loading" | "empty" | "rows">(
     error
       ? "error"
@@ -110,6 +111,9 @@
           ? "empty"
           : "rows",
   );
+  // Stale rows on screen while a load runs: the same gate for the table and
+  // the card list.
+  const refreshing = $derived(loading && view === "rows");
 
   const sortable = $derived(columns.filter((c) => c.sortable));
   const sortId = $props.id();
@@ -179,7 +183,12 @@
 
 <!-- aria-busy only while stale rows are shown: a busy subtree mutes live
      regions, which would silence the loading/error StateBlock. -->
-<div class={className} aria-busy={loading && view === "rows"}>
+<div class="relative {className}" aria-busy={refreshing}>
+  <!-- Refresh cue: overlaid (absolute) so it never moves the layout, and a bar
+       rather than an opacity dim so the rows keep their text contrast. -->
+  {#if refreshing}
+    <div aria-hidden="true" class="pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 rounded-full bg-accent motion-safe:animate-pulse"></div>
+  {/if}
   <div class="hidden overflow-x-auto rounded-control border border-border {tableShown}">
     <table class="w-full text-sm">
       <caption class={captionHidden ? "sr-only" : "px-3 py-2 text-left font-medium"}>{caption}</caption>
@@ -212,7 +221,7 @@
           {/each}
         </tr>
       </thead>
-      <tbody class:opacity-60={loading && view === "rows"}>
+      <tbody>
         {#if view !== "rows"}
           <tr class="border-t border-border">
             <td colspan={columns.length}>{@render stateBlock()}</td>
@@ -268,7 +277,7 @@
     {#if view !== "rows"}
       {@render stateBlock()}
     {:else}
-      <ul aria-label={caption} class="flex flex-col gap-2" class:opacity-60={loading}>
+      <ul aria-label={caption} class="flex flex-col gap-2">
         {#each sorted as row (rowKey(row))}
           <!-- The card stays a plain container so its <dl> and any controls in
                the cells keep their own semantics; the row action gets its own button. -->

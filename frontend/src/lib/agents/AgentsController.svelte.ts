@@ -29,6 +29,7 @@ import {
   commandRow,
   createEpochs,
   createRefreshKinds,
+  runKind,
   invalidated,
   partsForSub,
   lastPageStart,
@@ -164,7 +165,13 @@ export class AgentsController {
   // error sits beside the control that raised it, keyed by its row where the
   // control is per-row, until dismissed or retried.
   loadError = $state("");
+  /** A FULL run has succeeded: every part is loaded (only a full run sets it;
+   *  until then every run is full — `runKind`). */
   loaded = $state(false);
+  /** The agents table's own page has landed (set as soon as it does, so the
+   *  table is not held in its loading state while the summary and sweeps of
+   *  the same run are still in flight). */
+  agentsLoaded = $state(false);
   /** Fleet row actions (update … delete, and the re-hash band check), by agent id. */
   rowErr = $state<Record<string, string>>({});
   /** Saving an agent's configuration-group membership, by agent id. */
@@ -257,7 +264,8 @@ export class AgentsController {
   };
 
   async #loadAll() {
-    const parts = refreshParts(this.#refreshKinds.take(), this.#sub());
+    const kind = runKind(this.#refreshKinds.take(), this.loaded);
+    const parts = refreshParts(kind, this.#sub());
     this.loadError = "";
     try {
       const [page, toks, grps] = await Promise.all([
@@ -280,6 +288,7 @@ export class AgentsController {
           this.agents = last.items;
           this.agentsTotal = last.total;
         }
+        this.agentsLoaded = true;
       }
       if (toks) this.tokens = toks;
       if (grps) this.groups = grps;
@@ -293,7 +302,7 @@ export class AgentsController {
         // Own error slots: a failed detail read must not blank the table.
         ...(open ? [this.loadEffective(open, true), this.refreshCommands(open)] : []),
       ]);
-      this.loaded = true;
+      if (kind === "full") this.loaded = true;
     } catch (e) {
       this.loadError = errorMessage(e);
     }

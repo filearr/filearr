@@ -980,7 +980,7 @@
   bind:sort={() => c.agentsSort, (s) => void c.setAgentsSort(s)}
   rows={c.agents}
   rowKey={(a) => a.id}
-  loading={!c.loaded}
+  loading={!c.agentsLoaded}
   emptyMessage="No agents registered. Enrol an agent to see it here." />
 {#if c.agentsTotal > 0}
   <!-- The Config groups column's legend (it used to be a header tooltip). -->

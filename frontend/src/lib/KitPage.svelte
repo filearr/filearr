@@ -605,8 +605,8 @@
     <h2 id="kit-table" class="mb-3 text-lg font-semibold">Data table</h2>
     <p class="mb-3 text-sm text-muted">
       Narrow the window below the <code>md</code> breakpoint to see the card fallback; the "Sort by" row above the
-      cards appears there too. Error wins over loading, loading over empty; Loading keeps existing rows dimmed, so
-      add Empty to see the loading block.
+      cards appears there too. Error wins over loading, loading over empty; Loading keeps existing rows (aria-busy,
+      under a thin accent bar), so add Empty to see the loading block.
     </p>
     <div class="mb-3 flex flex-wrap gap-4">
       <Switch label="Loading" bind:checked={tableLoading} />
