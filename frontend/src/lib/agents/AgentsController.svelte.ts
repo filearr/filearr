@@ -40,6 +40,8 @@ import {
   toggledIds,
   type CommandRow,
 } from "../agentsFleet";
+import { agentsSortArgs, parseAgentsSort, sameSort, withAgentsSort } from "../agentsSort";
+import type { SortState } from "../ui/sort";
 import { COPY_FAILED, copyText } from "../clipboard";
 import { confirm, toast } from "../ui";
 import { intOrNull } from "../numInput";
@@ -195,6 +197,37 @@ export class AgentsController {
     await this.refresh();
   }
 
+  // Server sort (P9 T5, ruling 7): the table is offset-paged, so it sorts on
+  // the server, and the sort lives in the hash query
+  // (`#/agents/fleet?sort=last_seen&order=desc`, agentsSort.ts). Null is the
+  // server's default order, newest first.
+  agentsSort = $state<SortState>(null);
+
+  /** A header click (or the mobile sort row): replace — never push — the hash
+   *  query, go back to the first page and reload through the gate, forced like
+   *  a page turn. */
+  async setAgentsSort(sort: SortState) {
+    if (sameSort(sort, this.agentsSort)) return;
+    this.agentsSort = sort;
+    this.agentsOffset = 0;
+    history.replaceState(null, "", location.pathname + location.search + withAgentsSort(location.hash, sort));
+    await this.refresh();
+  }
+
+  /** Adopt the sort the hash asks for when Fleet is shown (first page on a
+   *  change). The load that showing Fleet starts uses it. */
+  #sortFromHash() {
+    const sort = parseAgentsSort(location.hash);
+    if (sameSort(sort, this.agentsSort)) return;
+    this.agentsSort = sort;
+    this.agentsOffset = 0;
+  }
+
+  #listAgents() {
+    const { sort, order } = agentsSortArgs(this.agentsSort);
+    return listAgents(AGENTS_PAGE, this.agentsOffset, sort, order);
+  }
+
   // The row's online dot is the server's `online` flag (same threshold as the
   // fleet tiles); relative times are rendered against this ticking clock so
   // "2 min ago" keeps moving between polls.
@@ -228,7 +261,7 @@ export class AgentsController {
     this.loadError = "";
     try {
       const [page, toks, grps] = await Promise.all([
-        parts.has("agents") ? listAgents(AGENTS_PAGE, this.agentsOffset) : null,
+        parts.has("agents") ? this.#listAgents() : null,
         parts.has("tokens") ? listEnrollmentTokens() : null,
         parts.has("groups") ? listConfigGroups() : null,
         // Live rollouts feed the rollouts card and the per-group status chip.
@@ -243,7 +276,7 @@ export class AgentsController {
         // no other refresh interleaves with it).
         if (this.agentsOffset > 0 && this.agentsOffset >= page.total) {
           this.agentsOffset = lastPageStart(page.total, AGENTS_PAGE);
-          const last = await listAgents(AGENTS_PAGE, this.agentsOffset);
+          const last = await this.#listAgents();
           this.agents = last.items;
           this.agentsTotal = last.total;
         }
@@ -276,6 +309,7 @@ export class AgentsController {
    *  clock; a later switch loads the newly visible sub's parts at once. */
   show(sub: AgentsSub | null) {
     if (this.#destroyed) return;
+    if (sub === "fleet" && sub !== this.#shownSub) this.#sortFromHash();
     if (this.#shownSub !== undefined) {
       if (sub === this.#shownSub) return;
       this.#shownSub = sub;

@@ -960,20 +960,24 @@
   <b>details</b> to change its membership and to read its merged, per-key
   effective configuration. Changes land on the agent's next poll.
 </p>
+<!-- Sorts on the server (P9 T5): column keys are GET /agents sort keys, the
+     Online column orders by last seen, and the sort rides the hash query. -->
 <DataTable
   class="mt-2"
   caption="Registered agents"
   captionHidden
   columns={[
-    { key: "name", label: "Name", cell: agentNameCell },
-    { key: "hostname", label: "Hostname", cell: agentHostCell },
-    { key: "platform", label: "Platform", cell: agentPlatformCell },
-    { key: "status", label: "Status", cell: agentStatusCell },
-    { key: "online", label: "Online", cell: agentOnlineCell },
+    { key: "name", label: "Name", sortable: true, cell: agentNameCell },
+    { key: "hostname", label: "Hostname", sortable: true, cell: agentHostCell },
+    { key: "platform", label: "Platform", sortable: true, cell: agentPlatformCell },
+    { key: "status", label: "Status", sortable: true, cell: agentStatusCell },
+    { key: "last_seen", label: "Online", sortable: true, cell: agentOnlineCell },
     { key: "groups", label: "Config groups", cell: agentGroupsCell },
-    { key: "agent_version", label: "Version", cell: agentVersionCell },
+    { key: "version", label: "Version", sortable: true, cell: agentVersionCell },
     { key: "actions", label: "Actions", align: "right", cell: agentActionsCell },
   ]}
+  serverSort
+  bind:sort={() => c.agentsSort, (s) => void c.setAgentsSort(s)}
   rows={c.agents}
   rowKey={(a) => a.id}
   loading={!c.loaded}

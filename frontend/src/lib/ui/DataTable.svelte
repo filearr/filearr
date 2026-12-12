@@ -25,6 +25,10 @@
   Cell snippets render twice (the table and the card list both stay in the
   DOM), so a cell must not contain a static `id`.
 
+  `serverSort` is for a server-sorted, paged table: the headers still drive the
+  bindable `sort`, but the rows render in the order given — the owner reloads
+  them in the new order (sorting one loaded page would mislead).
+
   `stackBelow="lg"` keeps the card list up to the `lg` breakpoint, for a wide
   table whose columns cannot fit between `md` and `lg` without scrolling
   sideways.
@@ -54,6 +58,7 @@
     caption,
     captionHidden = false,
     sort = $bindable<SortState>(null),
+    serverSort = false,
     accessor = (r: T, k: string) => (r as Record<string, unknown>)[k],
     emptyMessage,
     loading = false,
@@ -70,6 +75,7 @@
     caption: string;
     captionHidden?: boolean;
     sort?: SortState;
+    serverSort?: boolean;
     accessor?: (row: T, key: string) => unknown;
     emptyMessage?: string;
     loading?: boolean;
@@ -86,7 +92,7 @@
   const cardsHidden = $derived(stackBelow === "lg" ? "lg:hidden" : "md:hidden");
 
   // Computed once so the table and the card list always show the same order.
-  const sorted = $derived(sortRows(rows, sort, accessor));
+  const sorted = $derived(serverSort ? rows : sortRows(rows, sort, accessor));
 
   // One decision for both views: error > loading > empty > rows. A loading
   // table with rows (and keepRowsWhileLoading) stays on "rows", dimmed.

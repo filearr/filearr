@@ -649,14 +649,14 @@
 
   let chSort = $state<SortState>(null);
   let ruleSort = $state<SortState>(null);
-  let evSort = $state<SortState>(null);
 
   const allSelected = $derived(rules.length > 0 && bulkSel.size === rules.length);
   function toggleAll() {
     bulkSel = bulkSel.size === rules.length ? new Set() : new Set(rules.map((x) => x.id));
   }
 
-  // Sort values for computed columns read what the cells show.
+  // Values for computed columns read what the cells show (rules: their sort
+  // too; events have no sort — server order, newest first).
   function ruleValue(r: AlertRule, key: string): unknown {
     if (key === "scope") return libName(r.library_id);
     if (key === "events") return r.event_types.join(", ");
@@ -1229,28 +1229,27 @@
       caption="Alert events"
       captionHidden
       columns={[
-        { key: "occurred_at", label: "Occurred", sortable: true, cell: evOccurredCell },
-        { key: "rule", label: "Rule", sortable: true },
-        { key: "event_type", label: "Event", sortable: true, cell: evTypeCell },
-        { key: "library", label: "Library", sortable: true, cell: evLibraryCell },
-        { key: "status", label: "Status", sortable: true, cell: evStatusCell },
-        { key: "delivered_at", label: "Delivered", sortable: true, cell: evDeliveredCell },
+        { key: "occurred_at", label: "Occurred", cell: evOccurredCell },
+        { key: "rule", label: "Rule" },
+        { key: "event_type", label: "Event", cell: evTypeCell },
+        { key: "library", label: "Library", cell: evLibraryCell },
+        { key: "status", label: "Status", cell: evStatusCell },
+        { key: "delivered_at", label: "Delivered", cell: evDeliveredCell },
       ]}
       rows={events}
       rowKey={(ev) => ev.id}
       accessor={eventValue}
-      bind:sort={evSort}
       loading={evLoading}
       error={events.length ? null : evError || null}
       onRetry={() => loadEvents()}
       emptyMessage="No events match these filters. Events appear here once a rule fires; widen the filters to see more." />
     {#if events.length}
-      <!-- Pages load newest first, so a column sort reorders the loaded
-           events, not the whole history. -->
+      <!-- Server order, newest first (P9 ruling 7): sorting only the loaded
+           pages would misrepresent the whole history, so there is no sort. -->
       <div class="mt-1 flex flex-wrap items-center gap-3 text-xs text-muted">
         <span>
           Showing {count(events.length)}{#if evTotal != null} of {count(evTotal)}{/if}
-          event{(evTotal ?? events.length) === 1 ? "" : "s"}. Sorting applies to the loaded events.
+          event{(evTotal ?? events.length) === 1 ? "" : "s"}, newest first.
         </span>
         {#if evMore}
           <Button size="sm" disabled={evLoadingMore || evLoading} onclick={() => loadEvents(true)}>
