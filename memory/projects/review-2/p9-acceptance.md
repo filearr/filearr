@@ -112,3 +112,32 @@ Node counts are distinct (rule × target) per route × theme. Dark was applied o
 - A real Go agent check-in (needs step-ca). Flow 2 used API-minted tokens consumed by `register_agent` and SQL for activation and `last_seen_at`.
 - Search principal and tag type-ahead, and Reports Download, on live data (no ACL data, tags or report runs); mock-covered in Tasks 7/8.
 - The whole-branch review, its fix wave and the `frontend-review-2.md` status line are the controller's.
+
+## After fix wave
+
+- Date 2026-12-12. Fix commits `7c51f1d`, `b8da165`, `bcabeda`, `aa7920d`, `83f096c` on top of `ca9002c`. The same live stack (PG 16 in `/var/tmp/t11pg`, Meilisearch v1.53.1, API and worker with auth and agents on, `vite preview` of a fresh head build on :4173) was restarted from the Task 11 data, bound to 127.0.0.1, and stopped at the end. The seed was unchanged. The failing results above are kept as they were.
+- **Tally: 6/6 review-focus flows PASS.**
+
+| # | Result | Evidence (live, admin unless noted) |
+|---|---|---|
+| 1 | **PASS** 25/25 | `f1-deeplinks.mjs` re-run with admin, editor and viewer: 0 responses with 401/403. |
+| 2 | **PASS** 5/5 | `f2-agents.mjs` re-run after the controller change (`loaded` is set only by a full run, plus the new `agentsLoaded`). Offline was shown 14.1 s later after 1 `GET /agents`. The publish re-fetched effective config (Fleet A v2→v3, generation 3→4). The Enrollment poll made 0 `/agents/{alpha}/…` requests. |
+| 3 | **PASS** 58/58 | `sweep.mjs` at 360, light and dark: every target `scrollWidth` 360, including `#/browse/<Sample Media>/`. The shell checks (9 Menu links; Paths, Theme and Sign out) pass on all 58. Extra Browse spot check at 360, both themes, on the library root, `Docs/` and `Docs/Reports/`: `scrollWidth` 360, and the rightmost Rescan edge is at 344. |
+| 4 | **PASS** | `axe.mjs` with `AXE_RULES=all`, 58 scans per width, all signed in, dark applied on 29 of them. **0 nodes of any rule at 360, 768 and 1280**: 0 `color-contrast` and 0 `scrollable-region-focusable`. `axe-loading.mjs` (with `/agents/summary` held for 3 s) at 360 and 1280 in light and dark: 0 `color-contrast` and 0 `.opacity-60` elements. The Fleet rows are no longer in a loading state while the summary is pending. The kit check on the dev server (`#/kit`, DataTable with Loading on and rows, at 360 and 1280 in both themes): 0 `color-contrast`, 0 rows/cards with opacity ≠ 1, a refresh bar is shown, `aria-busy` is 1, and the section height is unchanged when Loading toggles. The palette grep is in `npm test` (palette.node.test.ts) and is green. |
+| 5 | **PASS** | `cls.mjs`, live, light and dark at 360/768/1280: every route and sub, including `search?q=photo`. Max load CLS is **0.081** (admin/keys at 360). 84 sub switches, all 0.000. See the table below. |
+| 6 | **PASS** 10/10 | `f6-search.mjs` (extended in this wave with a Home check on the max slider). 6a–6c pass as before. **6d now passes:** End on the min slider sends 1 request (`size_gte=107374182400`), the slider stays at 100 GB, and there is no pending chip. Home on the max slider sends 1 request (`size_lte=1024`), the slider stays at 1 KB, and there is no pending chip. |
+
+**CLS after the fix wave** (live, light/dark):
+
+| Route | 360 | 768 | 1280 |
+|---|---|---|---|
+| reports (was 0.463 / 0.558 / 0.555) | 0.000/0.000 | 0.000/0.000 | 0.000/0.000 |
+| jobs/system (was 0.314 / 0.270–0.287 / 0.084–0.190) | 0.006/0.006 | 0.025/0.025 | 0.021/0.021 |
+| admin/fields (was 0.142 / 0.103–0.113 / 0.016) | 0.000/0.000 | 0.049/0.038 | 0.016/0.016 |
+| search?q=photo (was 0.299 / 0.292 / 0.387–0.431) | 0.000/0.000 | 0.000/0.000 | 0.000/0.000 |
+| admin/access (was 0.083 at 768) | 0.000/0.000 | 0.033/0.033 | 0.002/0.002 |
+| admin/audit (re-run after `83f096c`; the full sweep had 0.158 at 768 dark) | 0.000/0.000 | 0.000/0.000 | 0.010/0.010 |
+| highest of the rest | admin/keys 0.081 | admin/keys 0.057 | agents/fleet 0.069 |
+
+- **admin/audit** was a new finding of the re-run. At 768 dark it scored 0.158 (light 0.035; timing-dependent). The event-type Select widened when its vocabulary landed, which re-wrapped the filter row over the table. Fixed by giving the field a fixed width (`83f096c`). After that, audit alone was re-run: CLS (table above), overflow 2/2 and axe 6/6 scans with 0 nodes.
+- **Suites:** frontend `check` 0/0, `check:tests` clean, `npm test` **1172/1172** (+2: `runKind` and the searchHash own-write test), `build` ok. Per-chunk JS against the pre-wave head build: the largest change is AboutPage +1.75%, SystemSection +1.23% and ui +0.88%; all others are under 0.5%. The backend was not touched.

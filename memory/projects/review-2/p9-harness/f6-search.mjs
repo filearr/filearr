@@ -122,6 +122,14 @@ const chip = await page.getByText(/^size ≥/).count();
 check("6d keyboard End on the min slider stays at 100 GB (one request, no pending chip)", kb[0] === "100 GB" && chip === 0 && sreq.length === 1,
   `after End: ${kb}; pending chip ${chip}; requests ${JSON.stringify(sreq)}; hash ${await page.evaluate(() => location.hash)}`);
 await page.screenshot({ path: `${shots}/f6d-keyboard-end.png` });
+// Fix wave: the same for Home on the max slider.
+await openSize();
+sreq.length = 0;
+await page.getByLabel("Maximum file size").focus(); await page.keyboard.press("Home"); await page.waitForTimeout(1500);
+const kh = await sizeState();
+const chipH = await page.getByText(/^size ≤/).count();
+check("6d keyboard Home on the max slider stays at 1 KB (one request, no pending chip)", kh[1] === "1 KB" && chipH === 0 && sreq.length === 1,
+  `after Home: ${kh}; pending chip ${chipH}; requests ${JSON.stringify(sreq)}; hash ${await page.evaluate(() => location.hash)}`);
 check("6 no page errors", errors.length === 0, errors.join(" | "));
 await browser.close();
 console.log(`\n${out.length - fails}/${out.length} checks pass`);
