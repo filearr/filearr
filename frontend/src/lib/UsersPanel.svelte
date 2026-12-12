@@ -294,8 +294,11 @@
     their identity provider.
   </p>
 
+  <!-- reserve: phone cards are tall; hold a screenful so the add-user form
+       below does not drop out of view when the rows arrive (CLS). -->
   <DataTable
     class="mt-3"
+    reserve="min-h-[32rem] md:min-h-0"
     caption="Users"
     captionHidden
     columns={[

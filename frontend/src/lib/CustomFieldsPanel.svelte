@@ -253,8 +253,12 @@
     existing values.
   </p>
 
+  <!-- Height held for the rows (CLS): `reserve` while loading on phones,
+       where the cards outgrow it; a floor on the table from md, where one
+       row can be shorter than the loading row. -->
   <DataTable
-    class="mt-3"
+    class="mt-3 md:min-h-28 lg:min-h-20"
+    reserve="min-h-[22rem] md:min-h-0"
     caption="Custom fields"
     captionHidden
     columns={[

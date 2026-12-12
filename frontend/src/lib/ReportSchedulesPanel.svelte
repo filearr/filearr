@@ -361,8 +361,12 @@
   {/if}
 
   <!-- existing schedules -->
+  <!-- Height held for the rows (CLS): `reserve` while loading on phones;
+       a floor on the table from md, where one row is about the loading
+       row's height. -->
   <DataTable
-    class="mb-4"
+    class="mb-4 md:min-h-36 lg:min-h-22"
+    reserve="min-h-[21.5rem] md:min-h-0"
     caption="Scheduled reports"
     captionHidden
     columns={[

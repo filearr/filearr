@@ -254,8 +254,10 @@
     <Button variant="primary" onclick={addGroup}>Add group</Button>
   </div>
   {@render errorFor("group")}
+  <!-- A floor on the table from md (CLS): the first rows are about the
+       loading row's height, so the form and grants below stay put. -->
   <DataTable
-    class="mt-2"
+    class="mt-2 md:min-h-24 lg:min-h-20"
     caption="Groups"
     captionHidden
     columns={[
@@ -371,7 +373,7 @@
     <FolderPicker initial={lib?.root_path ?? ""} onPick={onPickPath} onClose={() => (showPicker = false)} />
   {/if}
   <DataTable
-    class="mt-2"
+    class="mt-2 md:min-h-28 lg:min-h-20"
     caption="Path grants"
     captionHidden
     columns={[

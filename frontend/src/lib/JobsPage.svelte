@@ -88,7 +88,11 @@
     {/if}
     <div class="grow"></div>
     {#if c.reapMsg}<span class="text-xs text-muted">{c.reapMsg}</span>{/if}
-    {#if c.canOperate && c.summary && !c.summary.maintenance?.active}
+    {#if c.canOperate && !c.summary}
+      <!-- Holds the maintenance toggle's place until the summary says whether
+           it shows, so the row does not re-wrap when it arrives (CLS). -->
+      <Button size="sm" class="invisible" disabled aria-hidden="true">Enter maintenance mode</Button>
+    {:else if c.canOperate && c.summary && !c.summary.maintenance?.active}
       <Button
         size="sm"
         onclick={() => c.toggleMaintenance()}
@@ -113,18 +117,7 @@
     <Alert tone="danger" class="mt-2" onDismiss={() => (c.modeError = "")}>{c.modeError}</Alert>
   {/if}
 
-  {#if !c.summary}
-    <!-- First load: the summary query fans out over several tables and can
-         take a few seconds on a large catalog, so say so instead of showing
-         a header over nothing. A first-load failure takes its place. -->
-    {#if c.error}
-      <StateBlock state="error" message={c.error} onRetry={() => c.refresh()} />
-    {:else}
-      <StateBlock
-        state="loading"
-        message="Loading job status — counting queues, scans and failures; this can take several seconds on a large catalog." />
-    {/if}
-  {:else}
+  {#if c.summary}
     {#if c.error}
       <!-- A failed poll keeps the last summary on screen. -->
       <Alert tone="danger" class="mt-2" onDismiss={() => (c.error = "")}>{c.error}</Alert>
@@ -160,12 +153,32 @@
     {/if}
   {/if}
 
+  <!-- First load: the summary query fans out over several tables and can
+       take a few seconds on a large catalog, so say so instead of showing a
+       header over nothing. A first-load failure takes its place. It renders
+       below the SubNav, never above it, so the SubNav and the section heading
+       stay put when the summary arrives (P9 ruling 11): on Queues, whose
+       content is the summary, in its place with the content's height
+       reserved; on the other subs, compact, after their own content. -->
+  {#snippet firstLoad(reserve?: string, compact = false)}
+    {#if c.error}
+      <StateBlock state="error" message={c.error} onRetry={() => c.refresh()} {compact} />
+    {:else}
+      <StateBlock
+        state="loading"
+        {reserve}
+        {compact}
+        message="Loading job status — counting queues, scans and failures; this can take several seconds on a large catalog." />
+    {/if}
+  {/snippet}
+
   <SubNav class="mt-4" label="Jobs" current={shown ?? ""} items={navItems} />
 
   {#if shown}
     <section class="mt-6" aria-labelledby="sub-heading">
       <h2 id="sub-heading" tabindex="-1" class="text-lg font-semibold outline-none">{SUB_LABELS[shown]}</h2>
       {#if shown === "queues"}
+        {#if !c.summary}{@render firstLoad("min-h-svh")}{/if}
         <QueuesSection />
       {:else if shown === "maintenance"}
         <MaintenanceSection />
@@ -176,7 +189,7 @@
           <systemLoaded.default />
         {:else}
           {#await loadSystem()}
-            <StateBlock state="loading" message="Loading…" />
+            <StateBlock state="loading" message="Loading…" reserve="min-h-[32rem] lg:min-h-96" />
           {:catch}
             <!-- As App's page loader: a deploy replaced the chunk this tab references. -->
             <StateBlock
@@ -186,6 +199,11 @@
           {/await}
         {/if}
       {/if}
+      {#if shown !== "queues" && !c.summary}
+        {@render firstLoad(undefined, true)}
+      {/if}
     </section>
+  {:else if !c.summary}
+    {@render firstLoad()}
   {/if}
 </div>

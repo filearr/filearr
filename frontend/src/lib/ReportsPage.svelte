@@ -306,7 +306,8 @@
     {#if listError}
       <StateBlock state="error" message={listError} onRetry={loadRegistry} compact />
     {:else if reports.length === 0}
-      <StateBlock state="loading" message="Loading reports…" compact />
+      <!-- reserve: about two report tiles, so the panels below stay put. -->
+      <StateBlock state="loading" message="Loading reports…" compact reserve="min-h-38" />
     {/if}
     {#each reports as r (r.id)}
       <button

@@ -13,7 +13,9 @@
   table and one block in the card list. With `keepRowsWhileLoading` (default)
   a `loading` table that already has rows keeps them, dimmed and aria-busy, so
   a refresh does not blank it; the loading block shows only when there are no
-  rows yet (or the prop is false).
+  rows yet (or the prop is false). `reserve` (StateBlock's) holds the rows'
+  height while that loading block shows, so the table does not push the page
+  down when they arrive.
 
   Below `md`, when any column is sortable, a "Sort by" select plus a direction
   button sit above the cards; both drive the same bindable `sort` as the
@@ -62,6 +64,7 @@
     accessor = (r: T, k: string) => (r as Record<string, unknown>)[k],
     emptyMessage,
     loading = false,
+    reserve,
     error = null,
     onRetry,
     keepRowsWhileLoading = true,
@@ -79,6 +82,8 @@
     accessor?: (row: T, key: string) => unknown;
     emptyMessage?: string;
     loading?: boolean;
+    /** Height the loading block holds: px number or Tailwind min-h classes. */
+    reserve?: number | string;
     error?: string | null;
     onRetry?: () => void;
     keepRowsWhileLoading?: boolean;
@@ -166,7 +171,7 @@
   {#if view === "error"}
     <StateBlock state="error" message={error ?? undefined} {onRetry} compact />
   {:else if view === "loading"}
-    <StateBlock state="loading" compact />
+    <StateBlock state="loading" compact {reserve} />
   {:else}
     <StateBlock state="empty" message={emptyMessage} compact />
   {/if}

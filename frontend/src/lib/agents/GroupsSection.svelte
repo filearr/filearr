@@ -100,8 +100,11 @@
     as a phased rollout.
   </p>
 
+  <!-- Height held for the rows (CLS): `reserve` keeps the legend below out
+       of view on phones until the cards arrive; from md a floor on the table. -->
   <DataTable
-    class="mt-2"
+    class="mt-2 md:min-h-44 lg:min-h-32"
+    reserve="min-h-[32rem] md:min-h-0"
     caption="Configuration groups"
     captionHidden
     columns={[

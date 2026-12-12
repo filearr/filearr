@@ -306,8 +306,9 @@
     </form>
   {/if}
 
+  <!-- A floor on the table from md (CLS): about one row. -->
   <DataTable
-    class="mt-3"
+    class="mt-3 md:min-h-32 lg:min-h-20"
     caption="API keys"
     captionHidden
     columns={[

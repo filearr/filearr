@@ -29,7 +29,7 @@
   import { gotoBrowse } from "./routes";
   import { focusPanel, focusRowButton } from "./rowPanel";
   import { cachedPresets, invalidateLibraries } from "./configCache";
-  import { Alert, Badge, Button, Checkbox, DataTable, Field, Input, Modal, StateBlock, confirm, toneForStatus, type Tone } from "./ui";
+  import { Alert, Badge, Button, Checkbox, DataTable, Field, Input, Modal, Skeleton, StateBlock, confirm, toneForStatus, type Tone } from "./ui";
 
   // Libraries tab (split out of the Admin page 2026-08-19): everything about
   // the catalog's libraries — the list/scan controls, agent libraries, recent
@@ -1199,6 +1199,10 @@
         title="Active files across every library (central + agent). Linked sidecars are included; missing/trashed tombstones are not.">
         {libStats.total_files.toLocaleString()} files · {fmtBytes(libStats.total_bytes)}
       </span>
+    {:else if libStatsBusy}
+      <!-- The totals' width while the aggregate runs, so the row wraps now
+           rather than when they arrive. -->
+      <Skeleton class="h-5 w-36" />
     {/if}
     <!-- B15: the heavy aggregates are not on the 30 s poll; this reloads
          them all (catalog footprint, extraction-error counts, hash status,
@@ -1296,8 +1300,11 @@
     <Alert tone="danger" class="mt-3" onDismiss={() => (loadError = "")}>{loadError}</Alert>
   {/if}
 
+  <!-- Height held for the rows (CLS): the cards below lg outgrow `reserve`,
+       which keeps what follows out of view until they arrive; from lg a floor
+       on the table, since a few rows are shorter than the loading row's hold. -->
   <DataTable
-    class="mt-3"
+    class="mt-3 lg:min-h-64"
     caption="Libraries"
     captionHidden
     stackBelow="lg"
@@ -1314,6 +1321,7 @@
     rows={centralLibraries}
     rowKey={(l) => l.id}
     loading={!loaded}
+    reserve="min-h-[32rem] md:min-h-[50rem] lg:min-h-0"
     error={loaded ? null : loadError || null}
     onRetry={refresh}
     emptyMessage="No libraries yet — add one below."

@@ -484,71 +484,75 @@
     </div>
   {/if}
 
-  <!-- definitions list -->
-  {#if listError}
-    <StateBlock state="error" message={listError} onRetry={loadDefs} />
-  {:else if !loaded}
-    <StateBlock state="loading" />
-  {:else if defs.length === 0}
-    <StateBlock
-      state="empty"
-      message="No custom reports yet. Use New custom report (or Save as custom report in the filter builder) to save a query." />
-  {:else}
-    <div class="space-y-2">
-      {#each defs as d (d.id)}
-        <div class="rounded-control border border-border px-3 py-2">
-          <div class="flex flex-wrap items-center gap-2">
-            <div class="min-w-0">
-              <div class="font-medium">{d.name}</div>
-              <div class="truncate font-mono text-xs text-muted">{d.query || "(all items)"}</div>
+  <!-- definitions list. Height held for one saved report (CLS): `reserve`
+       while loading on narrow screens, where a card outgrows the loading
+       block; from lg a floor, where one is shorter than it. -->
+  <div class="lg:min-h-21">
+    {#if listError}
+      <StateBlock state="error" message={listError} onRetry={loadDefs} />
+    {:else if !loaded}
+      <StateBlock state="loading" reserve="min-h-31 lg:min-h-0" />
+    {:else if defs.length === 0}
+      <StateBlock
+        state="empty"
+        message="No custom reports yet. Use New custom report (or Save as custom report in the filter builder) to save a query." />
+    {:else}
+      <div class="space-y-2">
+        {#each defs as d (d.id)}
+          <div class="rounded-control border border-border px-3 py-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <div class="min-w-0">
+                <div class="font-medium">{d.name}</div>
+                <div class="truncate font-mono text-xs text-muted">{d.query || "(all items)"}</div>
+              </div>
+              <div class="grow"></div>
+              <Button size="sm" onclick={() => run(d)} disabled={running || busy[d.id]}>Run</Button>
+              {#if downloadingId === d.id}
+                <span class="text-xs text-muted">Preparing…</span>
+                <Button size="sm" onclick={cancelDownload}>Cancel download</Button>
+              {/if}
+              <Popover
+                bind:open={() => downloadMenuId === d.id, (v) => (downloadMenuId = v ? d.id : null)}
+                label="Download"
+                ariaLabel="Download {d.name}"
+                size="sm"
+                align="end"
+                class="w-32 p-1">
+                {#each EXPORT_FORMATS as f (f)}
+                  <button
+                    type="button"
+                    class="block w-full rounded-control px-3 py-1.5 text-left text-sm hover:bg-surface-3 disabled:opacity-50"
+                    disabled={downloadingId !== null}
+                    onclick={() => download(d, f)}>{f.toUpperCase()}</button>
+                {/each}
+                <div class="my-1 border-t border-border"></div>
+                {#each EXPORT_FORMATS as f (f)}
+                  <button
+                    type="button"
+                    class="block w-full rounded-control px-3 py-1.5 text-left text-xs text-muted hover:bg-surface-3 hover:text-fg"
+                    onclick={() => queueBackground(d, f)}>Background {f.toUpperCase()}</button>
+                {/each}
+              </Popover>
+              <Button
+                size="sm"
+                title="Clone this report and open the clone for editing — the original is untouched"
+                disabled={busy[d.id]}
+                onclick={() => copyReport(d)}>Copy</Button>
+              <Button size="sm" onclick={() => editInBuilder(d)}>Edit in builder</Button>
+              <Button size="sm" disabled={busy[d.id]} onclick={() => openEdit(d)}>Edit</Button>
+              <Button size="sm" variant="danger" disabled={busy[d.id]} onclick={() => remove(d)}>Delete</Button>
             </div>
-            <div class="grow"></div>
-            <Button size="sm" onclick={() => run(d)} disabled={running || busy[d.id]}>Run</Button>
-            {#if downloadingId === d.id}
-              <span class="text-xs text-muted">Preparing…</span>
-              <Button size="sm" onclick={cancelDownload}>Cancel download</Button>
+            {#if rowNote[d.id]}
+              <Alert tone="ok" class="mt-2" onDismiss={() => (rowNote[d.id] = "")}>{rowNote[d.id]}</Alert>
             {/if}
-            <Popover
-              bind:open={() => downloadMenuId === d.id, (v) => (downloadMenuId = v ? d.id : null)}
-              label="Download"
-              ariaLabel="Download {d.name}"
-              size="sm"
-              align="end"
-              class="w-32 p-1">
-              {#each EXPORT_FORMATS as f (f)}
-                <button
-                  type="button"
-                  class="block w-full rounded-control px-3 py-1.5 text-left text-sm hover:bg-surface-3 disabled:opacity-50"
-                  disabled={downloadingId !== null}
-                  onclick={() => download(d, f)}>{f.toUpperCase()}</button>
-              {/each}
-              <div class="my-1 border-t border-border"></div>
-              {#each EXPORT_FORMATS as f (f)}
-                <button
-                  type="button"
-                  class="block w-full rounded-control px-3 py-1.5 text-left text-xs text-muted hover:bg-surface-3 hover:text-fg"
-                  onclick={() => queueBackground(d, f)}>Background {f.toUpperCase()}</button>
-              {/each}
-            </Popover>
-            <Button
-              size="sm"
-              title="Clone this report and open the clone for editing — the original is untouched"
-              disabled={busy[d.id]}
-              onclick={() => copyReport(d)}>Copy</Button>
-            <Button size="sm" onclick={() => editInBuilder(d)}>Edit in builder</Button>
-            <Button size="sm" disabled={busy[d.id]} onclick={() => openEdit(d)}>Edit</Button>
-            <Button size="sm" variant="danger" disabled={busy[d.id]} onclick={() => remove(d)}>Delete</Button>
+            {#if rowError[d.id]}
+              <Alert tone="danger" class="mt-2" onDismiss={() => (rowError[d.id] = "")}>{rowError[d.id]}</Alert>
+            {/if}
           </div>
-          {#if rowNote[d.id]}
-            <Alert tone="ok" class="mt-2" onDismiss={() => (rowNote[d.id] = "")}>{rowNote[d.id]}</Alert>
-          {/if}
-          {#if rowError[d.id]}
-            <Alert tone="danger" class="mt-2" onDismiss={() => (rowError[d.id] = "")}>{rowError[d.id]}</Alert>
-          {/if}
-        </div>
-      {/each}
-    </div>
-  {/if}
+        {/each}
+      </div>
+    {/if}
+  </div>
 
   <!-- run result -->
   {#if runId}

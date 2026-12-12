@@ -17,6 +17,7 @@
     Modal,
     Popover,
     Select,
+    Skeleton,
     StateBlock,
     SubNav,
     Switch,
@@ -330,6 +331,30 @@
       <div class="rounded-control border border-border"><StateBlock state="empty" message="No items match these filters." /></div>
       <div class="rounded-control border border-border">
         <StateBlock state="error" message="Could not reach the server." onRetry={() => toast("Retried", { tone: "ok" })} />
+      </div>
+    </div>
+    <p class="mt-4 text-xs text-muted">
+      <code>reserve</code> holds the content's height while loading (a px number or literal Tailwind
+      <code>min-h-*</code> classes), so its arrival does not shift the page:
+    </p>
+    <div class="mt-2 rounded-control border border-border">
+      <StateBlock state="loading" message="Loading libraries…" reserve="min-h-40" />
+    </div>
+  </section>
+
+  <section class="rounded-panel border border-border bg-surface-2 p-4" aria-labelledby="kit-skeleton">
+    <h2 id="kit-skeleton" class="mb-3 text-lg font-semibold">Skeleton</h2>
+    <p class="mb-3 max-w-prose text-xs text-muted">
+      Placeholder shapes in the final layout while data loads. Decorative (<code>aria-hidden</code>): pair it with a
+      <code>role="status"</code> that says what is loading. The pulse stops under reduced motion.
+    </p>
+    <div class="grid gap-3 md:grid-cols-2">
+      <div class="rounded-control border border-border p-3" role="status" aria-label="Loading example (block)">
+        <Skeleton class="h-6 w-40" />
+        <Skeleton class="mt-3 h-24" />
+      </div>
+      <div class="rounded-control border border-border p-3" role="status" aria-label="Loading example (lines)">
+        <Skeleton variant="lines" lines={4} />
       </div>
     </div>
   </section>

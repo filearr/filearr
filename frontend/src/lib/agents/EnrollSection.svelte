@@ -1,6 +1,6 @@
 <script lang="ts">
   import { fmtDateTime } from "../format";
-  import { Alert, Badge, Button, Checkbox, DataTable, Field, Input, Select, type Tone } from "../ui";
+  import { Alert, Badge, Button, Checkbox, DataTable, Field, Input, Select, Skeleton, type Tone } from "../ui";
   import { AGENT_LOG_LEVELS, type EnrollmentTokenOut } from "../api";
   import { agentsContext } from "./AgentsController.svelte";
 
@@ -92,7 +92,13 @@
             checked={c.newGroupNames.includes(g.name)}
             onchange={(e) => c.toggleMintGroup(g.name, e.currentTarget.checked)} />
         {:else}
-          <span class="text-muted">No groups beyond Global — the agent enrolls into the fleet-wide baseline.</span>
+          {#if c.loaded}
+            <span class="text-muted">No groups beyond Global — the agent enrolls into the fleet-wide baseline.</span>
+          {:else}
+            <!-- One group chip's shape until the groups arrive, so the row
+                 does not re-wrap around the empty-state sentence (CLS). -->
+            <Skeleton class="h-7 w-32" />
+          {/if}
         {/each}
       </div>
     </fieldset>
@@ -200,8 +206,10 @@
 
   <!-- Enrollment tokens -->
   <h4 class="mt-5 text-sm font-medium">Enrollment tokens</h4>
+  <!-- A floor on the table from md (CLS): one token row is about the
+       loading row's height. -->
   <DataTable
-    class="mt-1"
+    class="mt-1 md:min-h-20"
     caption="Enrollment tokens"
     captionHidden
     columns={[

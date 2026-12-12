@@ -75,6 +75,7 @@
   import { cancelAllConfirms, hasPendingConfirm } from "./lib/ui/confirm.svelte";
   import { toast } from "./lib/ui/toast.svelte";
   import StateBlock from "./lib/ui/StateBlock.svelte";
+  import Skeleton from "./lib/ui/Skeleton.svelte";
   import Button from "./lib/ui/Button.svelte";
   // The account menu is a kit Popover (bits-ui), so it is a lazy chunk like
   // ConfirmHost: imported eagerly it tripled the entry chunk. Requested now, in
@@ -553,8 +554,18 @@
 
   <!-- Each branch awaits its own page chunk (see pageLoaders); the branches
        stay separate because every page takes different props. -->
+  <!-- Page-shaped placeholder while the chunk loads (P9 ruling 11): a heading
+       line and a few blocks, so the page that replaces it lands roughly where
+       the skeleton stood. The skeleton is decorative; the sr-only status
+       carries the announcement. -->
   {#snippet pageLoading()}
-    <p class="py-8 text-sm text-muted">Loading…</p>
+    <div class="pt-2">
+      <p role="status" class="sr-only">Loading…</p>
+      <Skeleton class="h-8 w-40" />
+      <Skeleton variant="lines" lines={2} class="mt-3 max-w-xl" />
+      <Skeleton class="mt-6 h-10 max-w-md" />
+      <Skeleton class="mt-6 h-48" />
+    </div>
   {/snippet}
   {#snippet pageLoadFailed()}
     <!-- Realistic cause: a deploy replaced the hashed chunk this tab still
@@ -569,7 +580,12 @@
   <!-- tabindex=-1: focusable by script (route change) and by the skip link,
        but not a Tab stop. outline-none: a ring round the whole page on
        programmatic focus is noise, not a cue. -->
-  <main id="main" tabindex="-1" class="outline-none" bind:this={mainEl}>
+  <!-- flow-root: a page's top margin stays inside <main> instead of
+       collapsing through it, so <main> does not jump when the page replaces
+       its loading skeleton. min-h-svh: the footer starts below the fold, so
+       pages growing as their data arrives never push it across the screen
+       (P9 ruling 11, CLS budget). -->
+  <main id="main" tabindex="-1" class="flow-root min-h-svh outline-none" bind:this={mainEl}>
   {#if page === "libraries"}
     {#await loadPage("libraries")}{@render pageLoading()}{:then m}<m.default />{:catch}{@render pageLoadFailed()}{/await}
   {:else if !canOpenPage(page, me, authMode === "disabled") || noSubAllowed}

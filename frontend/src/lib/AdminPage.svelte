@@ -56,7 +56,11 @@
   <!-- App.svelte only mounts this page for an admin (access.ts), and every
        panel is still checked against the same table. -->
   {#if sub}
-    <section class="mt-6" aria-labelledby="sub-heading">
+    <!-- Each panel carries its own top margin (mt-6/mt-8) for when it follows
+         another panel; the first one, directly under the section heading,
+         takes the mt-4 the Jobs and Agents sections use instead, so the
+         section does not open with a double gap. -->
+    <section class="mt-6 [&>h2+section]:mt-4" aria-labelledby="sub-heading">
       <h2 id="sub-heading" tabindex="-1" class="text-lg font-semibold outline-none">{SUB_LABELS[sub]}</h2>
       {#if sub === "users"}
         {#if see("users")}<UsersPanel {me} />{/if}
