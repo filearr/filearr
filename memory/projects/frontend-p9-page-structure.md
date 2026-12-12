@@ -216,6 +216,8 @@ Two read-only audits. Line numbers below are from that audit; re-check them befo
 - [ ] Full backend suite + frontend suite. Whole-branch review → one fix wave.
 - [ ] Update the `frontend-review-2.md` status line for P9, with the P10 checklist.
 
+**Outcome (2026-12-12):** all tasks done on `claude/zealous-hypatia-yq43ut` (PR #42); acceptance `review-2/p9-acceptance.md` (6/6 flows, axe 0, overflow 58/58, CLS ≤ 0.081 after the fix wave). Status and parked items: `frontend-review-2.md` P9 status line.
+
 ## Backlog (not P9)
 - Server sort for failed jobs, scans and reports.
 - Maskable icon and dynamic manifest `theme_color` (P10).
