@@ -18,7 +18,7 @@ const { SUBROUTES } = await import(routesTs);
 const targets = [];
 for (const p of pages) {
   if (SUBROUTES[p]) for (const s of SUBROUTES[p]) targets.push(`${p}/${s}`);
-  else if (p === "browse") targets.push("browse/lib1/");
+  else if (p === "browse") targets.push(process.env.BROWSE ?? "browse/lib1/");
   else targets.push(p);
 }
 if (only) targets.splice(0, targets.length, ...targets.filter((t) => only.split(",").includes(t)));
@@ -87,7 +87,7 @@ const EXTRA = {
 const browser = await chromium.launch();
 const results = [];
 for (const theme of ["light", "dark"]) {
-  const ctx = await browser.newContext({ viewport: { width: W, height: 740 }, colorScheme: theme, serviceWorkers: "block" });
+  const ctx = await browser.newContext({ viewport: { width: W, height: 740 }, colorScheme: theme, serviceWorkers: "block", ...(process.env.STORAGE_STATE ? { storageState: process.env.STORAGE_STATE } : {}) });
   await ctx.addInitScript((t) => { try { localStorage.setItem("filearr.theme", t); } catch {} }, theme);
   const page = await ctx.newPage();
   const errors = [];
@@ -99,18 +99,33 @@ for (const theme of ["light", "dark"]) {
     await page.waitForTimeout(400);
     const dark = await page.evaluate(() => document.documentElement.classList.contains("dark"));
     const checks = [["page", await page.evaluate(probe)]];
+    // Task 11 flow 3: the phone Menu shows the nav links; the account menu
+    // holds Paths, Theme and Sign out (signOut is absent with auth disabled).
+    const shell = { menuLinks: null, paths: null, theme: null, signOut: null };
     // phone Menu
     const menu = page.getByRole("button", { name: "Menu", exact: true });
     if (await menu.isVisible().catch(() => false)) {
       await menu.click(); await page.waitForTimeout(150);
       checks.push(["menu", await page.evaluate(probe)]);
+      shell.menuLinks = await page.locator("#primary-menu a:visible").count();
       await page.keyboard.press("Escape"); await page.waitForTimeout(100);
     }
     // account menu (trigger has aria-haspopup inside the header)
     const acct = page.locator("header [aria-haspopup]").last();
     if (await acct.isVisible().catch(() => false)) {
+      // Counted before and after opening, so a page that has its own Paths or
+      // Theme control (#/account) does not stand in for the menu's.
+      const items = {
+        paths: () => page.getByLabel("Paths", { exact: true }),
+        theme: () => page.getByRole("group", { name: "Theme" }),
+        signOut: () => page.getByRole("button", { name: "Sign out", exact: true }),
+      };
+      const visible = async (loc) => { let n = 0; for (const x of await loc.all()) if (await x.isVisible().catch(() => false)) n++; return n; };
+      const before = {};
+      for (const [k, f] of Object.entries(items)) before[k] = await visible(f());
       await acct.click(); await page.waitForTimeout(200);
       checks.push(["account", await page.evaluate(probe)]);
+      for (const [k, f] of Object.entries(items)) shell[k] = (await visible(f())) > before[k];
       await page.keyboard.press("Escape"); await page.waitForTimeout(100);
     }
     // Extra states: each step runs, then the page is re-probed. A step that
@@ -120,8 +135,8 @@ for (const theme of ["light", "dark"]) {
       catch { checks.push([k + "-skip", { sw: 0, W, offenders: [] }]); }
     }
     const fails = checks.filter(([, r]) => r.sw > r.W);
-    results.push({ route: t, theme, darkClass: dark, pass: fails.length === 0, checks: checks.map(([k, r]) => ({ k, sw: r.sw, offenders: r.offenders })), errors: [...errors] });
-    console.log(`${fails.length ? "FAIL" : "pass"} ${theme.padEnd(5)} ${t.padEnd(22)} ${checks.map(([k, r]) => `${k}:${r.sw}`).join(" ")}${errors.length ? " ERR " + errors.length : ""}`);
+    results.push({ route: t, theme, darkClass: dark, pass: fails.length === 0, shell, checks: checks.map(([k, r]) => ({ k, sw: r.sw, offenders: r.offenders })), errors: [...errors] });
+    console.log(`${fails.length ? "FAIL" : "pass"} ${theme.padEnd(5)} ${t.padEnd(22)} ${checks.map(([k, r]) => `${k}:${r.sw}`).join(" ")}${errors.length ? " ERR " + errors.length : ""} shell ${JSON.stringify(shell)}`);
     for (const [k, r] of fails) for (const o of r.offenders) console.log(`     ${k}: ${o}`);
   }
   await ctx.close();

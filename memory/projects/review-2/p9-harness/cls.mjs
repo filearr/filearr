@@ -22,9 +22,11 @@ const { SUBROUTES, SUB_LABELS } = await import(routesTs);
 const targets = [];
 for (const p of pages) {
   if (SUBROUTES[p]) for (const s of SUBROUTES[p]) targets.push(`${p}/${s}`);
-  else if (p === "browse") targets.push("browse/lib1/");
+  else if (p === "browse") targets.push(process.env.BROWSE ?? "browse/lib1/");
   else targets.push(p);
 }
+// Task 11: Search with results (the default route shows none until a query).
+targets.push(`search?q=${process.env.SEARCH_Q ?? "photo"}`);
 const pick = (list) => (only ? list.filter((t) => only.split(",").some((o) => t === o || t.startsWith(o + "/"))) : list);
 const SIZES = [[360, 740], [768, 1024], [1280, 800]];
 
@@ -71,7 +73,7 @@ const results = [];
 const runWidth = async ([w, h]) => {
   const out = [];
   const fresh = async () => {
-    const ctx = await browser.newContext({ viewport: { width: w, height: h }, colorScheme: theme, serviceWorkers: "block" });
+    const ctx = await browser.newContext({ viewport: { width: w, height: h }, colorScheme: theme, serviceWorkers: "block", ...(process.env.STORAGE_STATE ? { storageState: process.env.STORAGE_STATE } : {}) });
     await ctx.addInitScript((t) => { try { localStorage.setItem("filearr.theme", t); } catch {} }, theme);
     await ctx.addInitScript(observe);
     return ctx;
@@ -83,8 +85,9 @@ const runWidth = async ([w, h]) => {
     await settle(page);
     const all = await page.evaluate(() => window.__ls);
     const { cls, win } = sessionCls(all.filter((e) => !e.input));
-    out.push({ kind: "load", route: t, w, cls, top: top(win) });
-    console.log(`${cls > 0.1 ? "OVER" : "ok  "} load   ${String(w).padEnd(4)} ${t.padEnd(22)} ${cls.toFixed(3)}`);
+    const title = await page.title();
+    out.push({ kind: "load", route: t, w, cls, title, top: top(win) });
+    console.log(`${cls > 0.1 ? "OVER" : "ok  "} load   ${String(w).padEnd(4)} ${t.padEnd(22)} ${cls.toFixed(3)} [${title}]`);
     await ctx.close();
   }
   // Sub switches: from the first sub, click each other SubNav link.

@@ -18,25 +18,28 @@ const { SUBROUTES } = await import(routesTs);
 const targets = [];
 for (const p of pages) {
   if (SUBROUTES[p]) for (const s of SUBROUTES[p]) targets.push(`${p}/${s}`);
-  else if (p === "browse") targets.push("browse/lib1/");
+  else if (p === "browse") targets.push(process.env.BROWSE ?? "browse/lib1/");
   else targets.push(p);
 }
 if (only) targets.splice(0, targets.length, ...targets.filter((t) => only.split(",").includes(t)));
 const W = Number(width ?? 1280);
 const H = W < 600 ? 740 : 900;
 // Runs in the page: axe color-contrast only; returns node targets + data.
-const runAxe = async () => {
-  const r = await window.axe.run(document, { runOnly: { type: "rule", values: ["color-contrast"] }, resultTypes: ["violations"] });
+// AXE_RULES=all (Task 11) runs every rule axe enables by default; otherwise
+// color-contrast only, as in Task 8.
+const allRules = process.env.AXE_RULES === "all";
+const runAxe = async (all) => {
+  const r = await window.axe.run(document, all ? { resultTypes: ["violations"] } : { runOnly: { type: "rule", values: ["color-contrast"] }, resultTypes: ["violations"] });
   const nodes = [];
   for (const v of r.violations) for (const n of v.nodes) {
     const d = n.any?.[0]?.data ?? {};
-    nodes.push({ target: n.target.join(" "), html: n.html.slice(0, 140), fg: d.fgColor, bg: d.bgColor, ratio: d.contrastRatio, need: d.expectedContrastRatio, size: d.fontSize });
+    nodes.push({ rule: v.id, impact: v.impact, target: n.target.join(" "), html: n.html.slice(0, 140), fg: d.fgColor, bg: d.bgColor, ratio: d.contrastRatio, need: d.expectedContrastRatio, size: d.fontSize });
   }
   return nodes;
 };
 const probe = async (page) => {
   if (!(await page.evaluate(() => !!window.axe))) await page.addScriptTag({ path: axePath });
-  return page.evaluate(runAxe);
+  return page.evaluate(runAxe, allRules);
 };
 const click = (role, name) => async (p) => { await p.getByRole(role, { name, exact: true }).first().click({ timeout: 2000 }); };
 const EXTRA = {
@@ -59,7 +62,7 @@ const EXTRA = {
 const browser = await chromium.launch();
 const results = [];
 for (const theme of ["light", "dark"]) {
-  const ctx = await browser.newContext({ viewport: { width: W, height: H }, colorScheme: theme, serviceWorkers: "block", reducedMotion: "reduce" });
+  const ctx = await browser.newContext({ viewport: { width: W, height: H }, colorScheme: theme, serviceWorkers: "block", ...(process.env.STORAGE_STATE ? { storageState: process.env.STORAGE_STATE } : {}), reducedMotion: "reduce" });
   await ctx.addInitScript((t) => { try { localStorage.setItem("filearr.theme", t); } catch {} }, theme);
   const page = await ctx.newPage();
   for (const t of targets) {
@@ -86,10 +89,11 @@ for (const theme of ["light", "dark"]) {
     }
     // A node failing in several states counts once per route × theme.
     const uniq = new Map();
-    for (const [k, nodes] of checks) for (const n of nodes) if (!uniq.has(n.target)) uniq.set(n.target, { ...n, state: k });
-    results.push({ route: t, theme, darkClass: dark, nodes: uniq.size, states: checks.map(([k, n]) => `${k}:${n.length}`), list: [...uniq.values()] });
-    console.log(`${uniq.size ? "FAIL" : "pass"} ${theme.padEnd(5)} ${t.padEnd(22)} ${uniq.size} ${checks.map(([k, n]) => `${k}:${n.length}`).join(" ")}`);
-    for (const n of [...uniq.values()].slice(0, 6)) console.log(`     ${n.state}: ${n.target} ${n.fg} on ${n.bg} ${n.ratio}`);
+    for (const [k, nodes] of checks) for (const n of nodes) if (!uniq.has(n.rule + " " + n.target)) uniq.set(n.rule + " " + n.target, { ...n, state: k });
+    const title = await page.title();
+    results.push({ route: t, theme, title, darkClass: dark, nodes: uniq.size, states: checks.map(([k, n]) => `${k}:${n.length}`), list: [...uniq.values()] });
+    console.log(`${uniq.size ? "FAIL" : "pass"} ${theme.padEnd(5)} ${t.padEnd(22)} ${uniq.size} [${title}] ${checks.map(([k, n]) => `${k}:${n.length}`).join(" ")}`);
+    for (const n of [...uniq.values()].slice(0, 6)) console.log(`     ${n.state}: ${n.rule} ${n.target} ${n.rule === "color-contrast" ? `${n.fg} on ${n.bg} ${n.ratio}` : n.html.slice(0, 80)}`);
   }
   await ctx.close();
 }
