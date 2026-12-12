@@ -61,11 +61,12 @@
   import { buildTitle } from "./lib/about";
   import * as safeStorage from "./lib/safeStorage";
   import { safeHref } from "./lib/pathlinks";
-  import { theme, applyTheme, applyServerPreferences } from "./lib/theme.svelte";
-  import { shareFormat, setShareFormat, detectedPlatform } from "./lib/osFormat.svelte";
+  import { theme, applyTheme, applyServerPreferences, watchSystemTheme } from "./lib/theme.svelte";
+  import type { Mode } from "./lib/themeMode";
+  import { shareFormat, setShareFormat } from "./lib/osFormat.svelte";
   import type { FormatPref } from "./lib/osFormat";
   import { debounced, mergePreferences } from "./lib/preferences";
-  import { routeFromHash, pageTitle, subHash, hashQuery, SUBROUTES, SUB_LABELS } from "./lib/routes";
+  import { routeFromHash, pageTitle, subHash, hashQuery, subChange, SUBROUTES, SUB_LABELS, type SubSeen } from "./lib/routes";
   import { canOpenPage, canOpenSub, firstAllowedSub, NEEDS_ADMIN_MESSAGE } from "./lib/access";
   import { announcement, announce } from "./lib/announce.svelte";
   // Direct paths, not the ./lib/ui barrel: ToastHost has no bits-ui
@@ -74,17 +75,10 @@
   import { cancelAllConfirms, hasPendingConfirm } from "./lib/ui/confirm.svelte";
   import { toast } from "./lib/ui/toast.svelte";
   import StateBlock from "./lib/ui/StateBlock.svelte";
-
-  // UI-T15: human label for the detected OS, shown in the "Auto" option so the
-  // user knows which spelling Auto resolves to.
-  const platformLabel =
-    detectedPlatform === "windows"
-      ? "Windows"
-      : detectedPlatform === "mac"
-        ? "Mac"
-        : detectedPlatform === "linux"
-          ? "Linux"
-          : "other";
+  // The account menu is a kit Popover (bits-ui), so it is a lazy chunk like
+  // ConfirmHost: imported eagerly it tripled the entry chunk. Requested now, in
+  // parallel with the auth probe, so it is normally in before the header shows.
+  const accountMenu = import("./lib/ui/AccountMenu.svelte");
 
   const initialRoute = routeFromHash(location.hash);
   let page = $state<Page>(initialRoute.page);
@@ -187,6 +181,9 @@
 
   // Last hash that was a real route, so a stray `#main` can be undone.
   let lastRouteHash = location.hash;
+  // Bumped on every hash navigation. A section change with no navigation
+  // behind it (the principal changed) neither announces nor moves focus.
+  let navSeq = $state(0);
 
   // React to nav links, back/forward and manual hash edits. Guarded so it only
   // reassigns when the derived page actually changes (avoids redundant $state
@@ -199,18 +196,14 @@
       return;
     }
     lastRouteHash = location.hash;
+    navSeq++;
+    menuOpen = false;
     const next = routeFromHash(location.hash);
     if (next.page !== page) page = next.page;
     if (next.sub !== sub) sub = next.sub;
     if (next.browseLib !== browseLib) browseLib = next.browseLib;
     if (next.browsePath !== browsePath) browsePath = next.browsePath;
   }
-
-  // Mirrors applyTheme's resolution so the toggle reports the shown theme.
-  // matchMedia is not reactive, but toggleDark always sets an explicit mode.
-  const isDark = $derived(
-    theme.mode === "dark" || (theme.mode === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches),
-  );
 
   // Header Theme / Paths: local immediately, and (signed in) saved to the
   // account ~500 ms after the last change, so the server value that wins on the
@@ -235,8 +228,8 @@
   }
   const saveHeaderPrefsSoon = debounced(() => void saveHeaderPrefs(), 500);
 
-  function toggleDark() {
-    theme.mode = document.documentElement.classList.contains("dark") ? "light" : "dark";
+  function onTheme(mode: Mode) {
+    theme.mode = mode;
     applyTheme();
     saveHeaderPrefsSoon();
   }
@@ -319,25 +312,22 @@
   // resolved section of a page (a page change, or the normalising rewrite of
   // a bare page) is part of the page change above, so it neither focuses nor
   // announces.
-  let lastSub: { page: Page; sub: Sub } | null = null;
+  // The decision is routes.ts `subChange`: leaving for a page without
+  // sections makes coming back a page change; before the probe settles
+  // (authMode still defaults to "disabled") and behind the wall the section
+  // is provisional; a section that changes because `me` did (re-probe, role
+  // change) with no hash navigation stays silent.
+  let lastSub: SubSeen | null = null;
   $effect(() => {
-    const p = page;
-    const s = shownSub;
-    // Tracked, so the section shown when the app becomes ready is recorded.
+    // All tracked, so the section shown when the app becomes ready is
+    // recorded and every navigation is seen.
+    const next = { page, sub: shownSub, nav: navSeq };
     const ready = authState === "ready" && !gated;
     untrack(() => {
-      // Leaving for a page without sections makes coming back a page change.
-      // Before the probe settles (authMode still defaults to "disabled") and
-      // behind the wall, the section is provisional: the one resolved once
-      // the app is ready is the first, not a change.
-      if (s === null || !ready) {
-        lastSub = null;
-        return;
-      }
-      const changed = lastSub !== null && lastSub.page === p && lastSub.sub !== s;
-      lastSub = { page: p, sub: s };
-      if (!changed) return;
-      announce(SUB_LABELS[s]);
+      const r = subChange(lastSub, next, ready);
+      lastSub = r.seen;
+      if (!r.announce || next.sub === null) return;
+      announce(SUB_LABELS[next.sub]);
       void tick().then(() => {
         const heading = document.getElementById("sub-heading");
         (heading ?? mainEl)?.focus({ preventScroll: false });
@@ -358,8 +348,53 @@
     return "";
   }
 
+  // Phone nav ("Menu" disclosure, below `sm`). Closes on navigation
+  // (onHashChange), on a link click (the current page's link fires no
+  // hashchange), on Escape (focus back to the button) and on a press outside.
+  let menuOpen = $state(false);
+  let menuButton = $state<HTMLButtonElement | undefined>();
+  let menuPanel = $state<HTMLElement | undefined>();
+  $effect(() => {
+    if (!menuOpen) return;
+    const onPointer = (e: PointerEvent) => {
+      const t = e.target as Node | null;
+      if (t && (menuPanel?.contains(t) || menuButton?.contains(t))) return;
+      menuOpen = false;
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      menuOpen = false;
+      menuButton?.focus();
+    };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  });
+
+  // Signed in or auth disabled (the header only renders past the wall).
+  const navItems = $derived(
+    ([
+      { page: "search", label: "Search", show: true },
+      { page: "libraries", label: "Libraries", show: true },
+      { page: "admin", label: "Admin", show: canOpenPage("admin", me, authOff) },
+      { page: "jobs", label: "Jobs", show: true },
+      { page: "alerts", label: "Alerts", show: true },
+      { page: "timeline", label: "Timeline", show: true },
+      { page: "reports", label: "Reports", show: true },
+      { page: "agents", label: "Agents", show: agentsEnabled && canOpenPage("agents", me, authOff) },
+      { page: "filter-builder", label: "Filter builder", show: true },
+    ] satisfies { page: Page; label: string; show: boolean }[]).filter((i) => i.show),
+  );
+
+  let stopWatchingTheme: (() => void) | undefined;
   onMount(() => {
     applyTheme();
+    // System mode follows OS light/dark changes while the app is open.
+    stopWatchingTheme = watchSystemTheme();
     // Fetch the ConfirmHost chunk while idle so the first confirm() opens without a network wait.
     const warm = () => void import("./lib/ui/ConfirmHost.svelte").catch(() => {});
     "requestIdleCallback" in window ? requestIdleCallback(warm) : setTimeout(warm, 2000);
@@ -384,6 +419,7 @@
 
   onDestroy(() => {
     window.removeEventListener("hashchange", onHashChange);
+    stopWatchingTheme?.();
     saveHeaderPrefsSoon.cancel();
     setUnauthorizedHandler(null);
   });
@@ -417,58 +453,75 @@
        so on a 390 px screen the document was ~900 px wide, Safari zoomed out
        and every page panned sideways. Wrap instead: the nav flows onto extra
        lines and the utility controls sit on their own line under it. -->
+  <!-- P9 ruling 9: at `sm` and up the primary nav is the inline row it always
+       was; below it, the links fold into a "Menu" disclosure (full-width list
+       under the header row). Account, Paths, Theme and Sign out live in the
+       account menu at every width. -->
   <header class="flex flex-wrap items-center gap-x-3 gap-y-2 py-4">
     <h1 class="text-2xl font-bold text-accent-text">Filearr</h1>
     <!-- Real links (not buttons) so they can be opened in a new tab and the
          hash router does the navigation. aria-current + font weight mark the
          active page without relying on colour alone. -->
-    {#snippet navLink(p: Page, label: string)}
-      <a
-        href="#/{p}"
-        aria-current={page === p ? "page" : undefined}
-        class="rounded-lg px-3 py-1 text-sm {page === p ? 'bg-accent font-semibold text-accent-fg' : 'text-muted hover:text-accent-text'}">{label}</a>
-    {/snippet}
-    <nav aria-label="Primary" class="flex min-w-0 flex-wrap gap-1 sm:ml-4">
-      {@render navLink("search", "Search")}
-      {@render navLink("libraries", "Libraries")}
-      {#if canOpenPage("admin", me, authMode === "disabled")}
-        {@render navLink("admin", "Admin")}
-      {/if}
-      {@render navLink("jobs", "Jobs")}
-      {@render navLink("alerts", "Alerts")}
-      {@render navLink("timeline", "Timeline")}
-      {@render navLink("reports", "Reports")}
-      {#if agentsEnabled && canOpenPage("agents", me, authMode === "disabled")}
-        {@render navLink("agents", "Agents")}
-      {/if}
-      {@render navLink("filter-builder", "Filter builder")}
+    <nav aria-label="Primary" class="hidden min-w-0 flex-wrap gap-1 sm:ml-4 sm:flex">
+      {#each navItems as item (item.page)}
+        <a
+          href="#/{item.page}"
+          aria-current={page === item.page ? "page" : undefined}
+          class="rounded-lg px-3 py-1 text-sm {page === item.page ? 'bg-accent font-semibold text-accent-fg' : 'text-muted hover:text-accent-text'}">{item.label}</a>
+      {/each}
     </nav>
     <div class="grow"></div>
-    <div class="flex flex-wrap items-center gap-2">
-    {#if me}
-      <a class="rounded-lg px-2 py-1 text-xs {page === 'account' ? 'bg-accent text-accent-fg' : 'bg-surface-3 text-fg hover:text-accent-text'}"
-        href="#/account"
-        title={`${me.username} · ${me.global_role} — account settings`}>
-        {me.display_name || me.username}<span class="ml-1 {page === 'account' ? 'text-accent-fg' : 'text-muted'}">({me.global_role})</span>
-      </a>
-      <button class="rounded-lg border border-slate-300 px-3 py-1 text-sm dark:border-slate-700"
-        onclick={doLogout}>Sign out</button>
-    {/if}
-    <label class="flex items-center gap-1 text-xs text-muted" title="Which network-path spelling to show for Open/Copy actions. smb:// suits Linux/macOS; \\host\share (UNC) suits Windows.">
-      <span class="hidden sm:inline">Paths</span>
-      <select aria-label="Network path format"
-        class="rounded-control border border-border-strong bg-surface px-2 py-1 text-sm text-fg"
-        value={shareFormat.pref}
-        onchange={(e) => onPathFormat((e.currentTarget as HTMLSelectElement).value as FormatPref)}>
-        <option value="auto">Auto ({platformLabel})</option>
-        <option value="url">smb:// URL</option>
-        <option value="unc">Windows UNC</option>
-      </select>
-    </label>
-    <button class="rounded-lg border border-slate-300 px-3 py-1 text-sm dark:border-slate-700"
-      aria-pressed={isDark} aria-label="Toggle dark theme"
-      onclick={toggleDark}>Theme</button>
-    </div>
+    {#snippet accountPlaceholder()}
+      <!-- Same box as the trigger while its chunk loads, so the row does not
+           shift; hidden from assistive tech because it does nothing yet. -->
+      <span aria-hidden="true" class="inline-flex min-h-10 items-center gap-1.5 rounded-control border border-border-strong px-3 py-1.5 text-sm font-medium text-muted sm:min-h-8">
+        {#if me}{me.display_name || me.username}<span>({me.global_role})</span>{:else}Account{/if}<span>▾</span>
+      </span>
+    {/snippet}
+    {#await accountMenu}
+      {@render accountPlaceholder()}
+    {:then m}
+      <m.default
+        {me}
+        current={page === "account"}
+        mode={theme.mode}
+        pathFormat={shareFormat.pref}
+        {onTheme}
+        {onPathFormat}
+        onSignOut={doLogout}
+      />
+    {:catch}
+      <!-- Chunk failed (offline, or a deploy replaced it): the page chunks fail
+           the same way and offer the reload. -->
+      {@render accountPlaceholder()}
+    {/await}
+    <!-- Not a kit Popover: the panel is a full-width row of the header, which
+         anchored positioning would fight; a plain disclosure is all it needs. -->
+    <button
+      bind:this={menuButton}
+      type="button"
+      class="inline-flex min-h-10 items-center gap-1.5 rounded-control border border-border-strong px-3 text-sm font-medium text-fg hover:bg-surface-3 sm:hidden"
+      aria-expanded={menuOpen}
+      aria-controls="primary-menu"
+      onclick={() => (menuOpen = !menuOpen)}>Menu<span aria-hidden="true">{menuOpen ? "▴" : "▾"}</span></button>
+    <nav
+      bind:this={menuPanel}
+      id="primary-menu"
+      aria-label="Primary"
+      hidden={!menuOpen}
+      class="basis-full sm:hidden">
+      <ul class="flex flex-col gap-1 rounded-panel border border-border bg-surface-2 p-1">
+        {#each navItems as item (item.page)}
+          <li>
+            <a
+              href="#/{item.page}"
+              aria-current={page === item.page ? "page" : undefined}
+              onclick={() => (menuOpen = false)}
+              class="flex min-h-10 items-center rounded-control px-3 text-sm {page === item.page ? 'bg-accent font-semibold text-accent-fg' : 'text-fg hover:bg-surface-3'}">{item.label}</a>
+          </li>
+        {/each}
+      </ul>
+    </nav>
   </header>
 
   <!-- Each branch awaits its own page chunk (see pageLoaders); the branches
@@ -491,7 +544,7 @@
        programmatic focus is noise, not a cue. -->
   <main id="main" tabindex="-1" class="outline-none" bind:this={mainEl}>
   {#if page === "libraries"}
-    {#await loadPage("libraries")}{@render pageLoading()}{:then m}<m.default {me} authDisabled={authMode === "disabled"} />{:catch}{@render pageLoadFailed()}{/await}
+    {#await loadPage("libraries")}{@render pageLoading()}{:then m}<m.default />{:catch}{@render pageLoadFailed()}{/await}
   {:else if !canOpenPage(page, me, authMode === "disabled") || noSubAllowed}
     <StateBlock state="empty" message={NEEDS_ADMIN_MESSAGE} />
   {:else if page === "admin"}

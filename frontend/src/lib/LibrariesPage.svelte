@@ -29,16 +29,13 @@
   import { gotoBrowse } from "./routes";
   import { focusPanel, focusRowButton } from "./rowPanel";
   import { cachedPresets, invalidateLibraries } from "./configCache";
-  import type { AuthPrincipal } from "./api";
   import { Alert, Badge, Button, Checkbox, DataTable, Field, Input, Modal, StateBlock, confirm, toneForStatus, type Tone } from "./ui";
 
   // Libraries tab (split out of the Admin page 2026-08-19): everything about
   // the catalog's libraries — the list/scan controls, agent libraries, recent
   // scans and failed jobs. Users / roles / keys / sessions / audit, custom
   // fields and exclusion presets live on the Admin tab (P9 ruling 6).
-  // App passes every page the principal; nothing on this page is gated by it
-  // any more, but the props stay so App's mount is unchanged.
-  let { me = null, authDisabled = false }: { me?: AuthPrincipal | null; authDisabled?: boolean } = $props();
+  // Nothing on this page is gated by the principal, so it takes no props.
 
   let libraries = $state<Library[]>([]);
   // First-load flag: the libraries query joins scan/stat data and can take a

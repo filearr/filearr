@@ -13,6 +13,7 @@ import {
   hashQuery,
   SUBROUTES,
   SUB_LABELS,
+  subChange,
   type Page,
 } from "../src/lib/routes.ts";
 
@@ -154,4 +155,39 @@ test("pageTitle with a sub reads Sub · Page · Filearr", () => {
   // No sub (or an empty one) keeps the page-only title.
   assert.equal(pageTitle("admin"), "Admin · Filearr");
   assert.equal(pageTitle("admin", ""), "Admin · Filearr");
+});
+
+// subChange: whether a shown-section change announces and moves focus.
+test("subChange: the first section shown records it without announcing", () => {
+  const r = subChange(null, { page: "admin", sub: "users", nav: 1 }, true);
+  assert.equal(r.announce, false);
+  assert.deepEqual(r.seen, { page: "admin", sub: "users", nav: 1 });
+});
+
+test("subChange: a hash navigation to another section of the same page announces", () => {
+  const r = subChange({ page: "admin", sub: "users", nav: 1 }, { page: "admin", sub: "roles", nav: 2 }, true);
+  assert.equal(r.announce, true);
+  assert.deepEqual(r.seen, { page: "admin", sub: "roles", nav: 2 });
+});
+
+test("subChange: a section change without a navigation (me re-probed) is silent", () => {
+  const r = subChange({ page: "admin", sub: "users", nav: 3 }, { page: "admin", sub: "fields", nav: 3 }, true);
+  assert.equal(r.announce, false);
+  assert.deepEqual(r.seen, { page: "admin", sub: "fields", nav: 3 });
+});
+
+test("subChange: a page change is the page effect's, not a section change", () => {
+  const r = subChange({ page: "admin", sub: "users", nav: 1 }, { page: "jobs", sub: "queues", nav: 2 }, true);
+  assert.equal(r.announce, false);
+});
+
+test("subChange: same section after a navigation (query change) is silent", () => {
+  const r = subChange({ page: "admin", sub: "audit", nav: 1 }, { page: "admin", sub: "audit", nav: 2 }, true);
+  assert.equal(r.announce, false);
+});
+
+test("subChange: no section, or not ready, forgets the last one", () => {
+  const prev = { page: "admin", sub: "users", nav: 1 } as const;
+  assert.deepEqual(subChange(prev, { page: "search", sub: null, nav: 2 }, true), { seen: null, announce: false });
+  assert.deepEqual(subChange(prev, { page: "admin", sub: "roles", nav: 2 }, false), { seen: null, announce: false });
 });

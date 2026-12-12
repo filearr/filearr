@@ -31,7 +31,7 @@
   } from "./ui";
   import { contrastRatio } from "./color";
   import { SUBROUTES, SUB_LABELS, subHash } from "./routes";
-  import { theme } from "./theme.svelte";
+  import { theme, isDark } from "./theme.svelte";
 
   // Full literal class names (never assembled) so Tailwind's scanner sees them.
   const swatches: { token: string; cls: string }[] = [
@@ -56,7 +56,7 @@
   ];
 
   // accent-text contrast, read from the live computed tokens so the numbers
-  // follow the theme toggle and the account accent. Keyed on theme.mode/accent:
+  // follow the theme (including an OS change in System mode) and the account accent. Keyed on theme.mode/accent:
   // App sets those and calls applyTheme() synchronously, so by the time this
   // effect runs the new custom properties are in place.
   type Contrast = { token: string; cls: string; ratio: number | null };
@@ -65,6 +65,8 @@
   $effect(() => {
     void theme.mode;
     void theme.accent;
+    // System mode repaints on an OS change without touching theme.mode.
+    void isDark();
     const css = getComputedStyle(document.documentElement);
     const read = (name: string) => css.getPropertyValue(name).trim().toLowerCase();
     const hex = (v: string) => /^#[0-9a-f]{6}$/.test(v);
@@ -540,7 +542,7 @@
       <code>aria-current="page"</code>. Below the <code>sm</code> breakpoint the strip scrolls sideways with a fade
       edge instead of wrapping. These links open the Jobs sections.
     </p>
-    <SubNav label="Jobs" current="queues" items={subNavItems} />
+    <SubNav label="Jobs" current="queues" items={subNavItems} fade="surface-2" />
   </section>
 
   <section class="rounded-panel border border-border bg-surface-2 p-4" aria-labelledby="kit-popover">

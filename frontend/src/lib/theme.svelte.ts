@@ -3,25 +3,51 @@ import { setShareFormat } from "./osFormat.svelte";
 import type { FormatPref } from "./osFormat";
 import { DEFAULT_ACCENT, accentTextColor, normalizeAccent, onAccentColor } from "./color";
 import * as safeStorage from "./safeStorage";
+import { isMode, resolveTheme, themeColor, type Mode } from "./themeMode";
 
-export type Mode = "light" | "dark" | "system";
-const MODES: readonly Mode[] = ["light", "dark", "system"];
+export type { Mode };
 const FORMATS: readonly FormatPref[] = ["auto", "url", "unc"];
 
 const rawMode = safeStorage.get("theme");
-const stored: Mode = MODES.includes(rawMode as Mode) ? (rawMode as Mode) : "system";
+const stored: Mode = isMode(rawMode) ? rawMode : "system";
 // Defined in color.ts (DOM-free, so normalizeAccent is testable under Node);
 // re-exported because the account page imports it from here.
 export { DEFAULT_ACCENT };
 
 export const theme = $state({ mode: stored, accent: normalizeAccent(safeStorage.get("accent")) ?? DEFAULT_ACCENT });
 
+const DARK_QUERY = "(prefers-color-scheme: dark)";
+// The OS preference as state, so whatever reads isDark() re-runs when it
+// changes; kept current by watchSystemTheme().
+const os = $state({ dark: window.matchMedia(DARK_QUERY).matches });
+
+/** The theme shown right now (reactive: follows `theme.mode` and, in System
+ *  mode, the OS). */
+export function isDark(): boolean {
+  return resolveTheme(theme.mode, os.dark) === "dark";
+}
+
+/** Follow OS light/dark changes: in System mode the page repaints at once.
+ *  Returns the cleanup. */
+export function watchSystemTheme(): () => void {
+  const mq = window.matchMedia(DARK_QUERY);
+  const onChange = (e: MediaQueryListEvent) => {
+    os.dark = e.matches;
+    if (theme.mode === "system") renderTheme();
+  };
+  mq.addEventListener("change", onChange);
+  return () => mq.removeEventListener("change", onChange);
+}
+
 /** Paint the current `theme` state onto the document WITHOUT persisting it: a
  *  preview (the account page's pickers) must not outlive an unsaved choice. */
 export function renderTheme() {
-  const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-  const dark = theme.mode === "dark" || (theme.mode === "system" && prefersDark);
-  document.documentElement.classList.toggle("dark", dark);
+  // Read the OS live rather than from `os` (which only feeds reactivity), and
+  // without writing state: callers may be inside an effect.
+  const resolved = resolveTheme(theme.mode, window.matchMedia(DARK_QUERY).matches);
+  document.documentElement.classList.toggle("dark", resolved === "dark");
+  // Browser chrome (phone status/address bar) matches the page surface.
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", themeColor(resolved));
   document.documentElement.style.setProperty("--accent", theme.accent);
   // Text on the accent flips to dark when the chosen accent is too pale for white.
   document.documentElement.style.setProperty("--accent-fg", onAccentColor(theme.accent));
@@ -44,7 +70,7 @@ export function applyTheme() {
 /** Drop an unsaved preview: reload the persisted choice and repaint. */
 export function revertTheme() {
   const raw = safeStorage.get("theme");
-  theme.mode = MODES.includes(raw as Mode) ? (raw as Mode) : "system";
+  theme.mode = isMode(raw) ? raw : "system";
   theme.accent = normalizeAccent(safeStorage.get("accent")) ?? DEFAULT_ACCENT;
   renderTheme();
 }
@@ -60,8 +86,8 @@ export function applyServerPreferences(prefs: unknown): boolean {
   const t = p.theme;
   if (t && typeof t === "object") {
     const { mode, accent } = t as Record<string, unknown>;
-    if (typeof mode === "string" && MODES.includes(mode as Mode)) {
-      theme.mode = mode as Mode;
+    if (isMode(mode)) {
+      theme.mode = mode;
       touched = true;
     }
     const a = normalizeAccent(accent);

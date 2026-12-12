@@ -177,3 +177,24 @@ export function pageTitle(page: Page, sub?: Sub | ""): string {
   const base = `${PAGE_LABELS[page]} · Filearr`;
   return sub ? `${SUB_LABELS[sub]} · ${base}` : base;
 }
+
+/** The section last shown, and the hash navigation that showed it (App bumps
+ *  `nav` on every hashchange). */
+export type SubSeen = { page: Page; sub: Sub; nav: number };
+
+/** Whether a change of the shown section announces it and moves focus to its
+ *  heading. Only a hash navigation within the same page does: the first
+ *  section of a page belongs to the page change, and a section that changes
+ *  because the principal changed (re-probe, role change) with no navigation
+ *  is not something the person did. `seen` is what to remember for next time;
+ *  no section, or an app not ready (still probing, or behind the wall),
+ *  forgets it so the next one shown counts as the first. */
+export function subChange(
+  prev: SubSeen | null,
+  next: { page: Page; sub: Sub | null; nav: number },
+  ready: boolean,
+): { seen: SubSeen | null; announce: boolean } {
+  if (next.sub === null || !ready) return { seen: null, announce: false };
+  const announce = prev !== null && prev.page === next.page && prev.sub !== next.sub && prev.nav !== next.nav;
+  return { seen: { page: next.page, sub: next.sub, nav: next.nav }, announce };
+}
