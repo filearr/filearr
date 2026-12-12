@@ -26,6 +26,9 @@
     variant?: ButtonProps["variant"];
     size?: ButtonProps["size"];
     class?: string;
+    /** bits-ui's close focus hook: call `preventDefault()` to place focus
+     *  yourself (default: back to what had it when the panel opened). */
+    onCloseAutoFocus?: (e: Event) => void;
     children: Snippet;
   } & (
     | {
@@ -54,6 +57,7 @@
     ariaLabel,
     class: className = "",
     trigger,
+    onCloseAutoFocus,
     children,
   }: Props = $props();
 
@@ -84,6 +88,7 @@
       {align}
       sideOffset={6}
       collisionPadding={8}
+      {onCloseAutoFocus}
       role="dialog"
       aria-label={ariaLabel ?? label}
       class="z-50 max-w-[calc(100vw-1rem)] rounded-panel border border-border bg-surface-2 p-3 shadow-lg {className}"

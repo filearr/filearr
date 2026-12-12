@@ -157,6 +157,20 @@
   onDestroy(() => {
     if (previewed) revertTheme();
   });
+  // The header's account menu can change the theme and path format while this
+  // page is open: follow it, so the selects show what is in force and Save
+  // does not write back a stale pick. Not during an unsaved theme preview,
+  // which owns theme.mode until Save or leaving the page. The path format has
+  // no preview (it applies on change), so it always follows.
+  $effect(() => {
+    const m = theme.mode;
+    untrack(() => {
+      if (!previewed) mode = m;
+    });
+  });
+  $effect(() => {
+    fmt = shareFormat.pref;
+  });
 
   async function savePrefs() {
     prefBusy = true;

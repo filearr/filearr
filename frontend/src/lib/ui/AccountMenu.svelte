@@ -9,6 +9,7 @@
   once, the account ~500 ms later), so this only reports the picks.
 -->
 <script lang="ts">
+  import { onMount, untrack } from "svelte";
   import Popover from "./Popover.svelte";
   import Button from "./Button.svelte";
   import Field from "./Field.svelte";
@@ -21,6 +22,8 @@
   let {
     me,
     current = false,
+    initialOpen = false,
+    focusTrigger = false,
     mode,
     pathFormat,
     onTheme,
@@ -31,6 +34,10 @@
     me: AuthPrincipal | null;
     /** The account page is the one shown. */
     current?: boolean;
+    /** Mount opened: the trigger was activated while this chunk loaded. */
+    initialOpen?: boolean;
+    /** Mount with focus on the trigger: the stand-in trigger had it. */
+    focusTrigger?: boolean;
     mode: Mode;
     pathFormat: FormatPref;
     onTheme: (mode: Mode) => void;
@@ -38,7 +45,26 @@
     onSignOut: () => void;
   } = $props();
 
-  let open = $state(false);
+  // Read once: these describe how the menu mounts, not later state.
+  let open = $state(untrack(() => initialOpen));
+  const uid = $props.id();
+  // The panel is portalled, so the only button in here is the trigger. Found
+  // through the wrapper rather than an own id, which would replace the id
+  // bits-ui gives the trigger and uses to return focus to it.
+  let wrap = $state<HTMLElement | undefined>();
+  onMount(() => {
+    if (focusTrigger && !open) wrap?.querySelector("button")?.focus();
+  });
+  // bits-ui returns focus on close to what had it at open. A menu mounted
+  // open (initialOpen) was opened from App's stand-in trigger, which is gone,
+  // so focus would fall to <body>: the first close puts it on the trigger.
+  let fromStandIn = untrack(() => initialOpen);
+  function onCloseAutoFocus(e: Event) {
+    if (!fromStandIn) return;
+    fromStandIn = false;
+    e.preventDefault();
+    wrap?.querySelector("button")?.focus();
+  }
 
   // UI-T15: human label for the detected OS, shown in the "Auto" option so the
   // user knows which spelling Auto resolves to.
@@ -57,10 +83,11 @@
     { value: "system", label: "System" },
   ];
   // One name per menu instance, so two menus could never share a radio group.
-  const group = `theme-${Math.random().toString(36).slice(2, 8)}`;
+  const group = `${uid}-theme`;
 </script>
 
-<Popover bind:open ariaLabel="Account" align="end" class="w-64">
+<span bind:this={wrap} class="contents">
+<Popover bind:open {onCloseAutoFocus} ariaLabel="Account" align="end" class="w-64">
   {#snippet trigger({ props })}
     <!-- min-h-10 below sm: a 40 px tap target on phones. -->
     <Button
@@ -136,3 +163,4 @@
     {/if}
   </div>
 </Popover>
+</span>

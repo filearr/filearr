@@ -75,10 +75,23 @@
   import { cancelAllConfirms, hasPendingConfirm } from "./lib/ui/confirm.svelte";
   import { toast } from "./lib/ui/toast.svelte";
   import StateBlock from "./lib/ui/StateBlock.svelte";
+  import Button from "./lib/ui/Button.svelte";
   // The account menu is a kit Popover (bits-ui), so it is a lazy chunk like
   // ConfirmHost: imported eagerly it tripled the entry chunk. Requested now, in
   // parallel with the auth probe, so it is normally in before the header shows.
   const accountMenu = import("./lib/ui/AccountMenu.svelte");
+  // The stand-in trigger's state, handed to the real menu when it mounts.
+  let accountOpenPending = $state(false);
+  let accountTriggerFocused = $state(false);
+  let accountStandIn = $state<HTMLElement | undefined>();
+  // Read before the {#await} swaps branches (this handler was attached first):
+  // once the stand-in is removed, where focus was is gone.
+  accountMenu.then(
+    () => {
+      accountTriggerFocused = !!accountStandIn?.contains(document.activeElement);
+    },
+    () => {},
+  );
 
   const initialRoute = routeFromHash(location.hash);
   let page = $state<Page>(initialRoute.page);
@@ -362,7 +375,11 @@
       menuOpen = false;
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      // Only the menu's own Escape: one another widget handled (a bits-ui
+      // popover returning focus) or one pressed elsewhere is not ours.
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const at = document.activeElement;
+      if (!(at && (menuPanel?.contains(at) || menuButton?.contains(at)))) return;
       e.preventDefault();
       menuOpen = false;
       menuButton?.focus();
@@ -471,18 +488,25 @@
       {/each}
     </nav>
     <div class="grow"></div>
-    {#snippet accountPlaceholder()}
-      <!-- Same box as the trigger while its chunk loads, so the row does not
-           shift; hidden from assistive tech because it does nothing yet. -->
-      <span aria-hidden="true" class="inline-flex min-h-10 items-center gap-1.5 rounded-control border border-border-strong px-3 py-1.5 text-sm font-medium text-muted sm:min-h-8">
-        {#if me}{me.display_name || me.username}<span>({me.global_role})</span>{:else}Account{/if}<span>▾</span>
-      </span>
-    {/snippet}
     {#await accountMenu}
-      {@render accountPlaceholder()}
+      <!-- Stand-in trigger while the chunk loads: same label and box, a real
+           button in the Tab order. Activating it opens the menu as soon as the
+           chunk arrives; focus on it moves to the real trigger. -->
+      <span bind:this={accountStandIn} class="contents">
+        <Button
+          variant={page === "account" ? "primary" : "secondary"}
+          class="min-h-10 sm:min-h-8"
+          aria-haspopup="dialog"
+          aria-expanded="false"
+          onclick={() => (accountOpenPending = true)}>
+          {#if me}{me.display_name || me.username}<span class={page === "account" ? "text-accent-fg" : "text-muted"}>({me.global_role})</span>{:else}Account{/if}<span aria-hidden="true">▾</span>
+        </Button>
+      </span>
     {:then m}
       <m.default
         {me}
+        initialOpen={accountOpenPending}
+        focusTrigger={accountTriggerFocused}
         current={page === "account"}
         mode={theme.mode}
         pathFormat={shareFormat.pref}
@@ -491,9 +515,12 @@
         onSignOut={doLogout}
       />
     {:catch}
-      <!-- Chunk failed (offline, or a deploy replaced it): the page chunks fail
-           the same way and offer the reload. -->
-      {@render accountPlaceholder()}
+      <!-- Chunk failed (offline, or a deploy replaced it): offer the reload,
+           and keep a way to end the session without the menu. -->
+      <Button class="min-h-10 sm:min-h-8" onclick={() => location.reload()}>Reload</Button>
+      {#if me}
+        <Button class="min-h-10 sm:min-h-8" onclick={doLogout}>Sign out</Button>
+      {/if}
     {/await}
     <!-- Not a kit Popover: the panel is a full-width row of the header, which
          anchored positioning would fight; a plain disclosure is all it needs. -->
