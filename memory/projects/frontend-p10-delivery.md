@@ -190,6 +190,8 @@ Two read-only audits. Line numbers are from that audit; re-check them before edi
 - [ ] Full backend, frontend and agent suites.
 - [ ] Commit `docs(memory): P10 acceptance`. The controller then runs the whole-branch review, one fix wave and the status line.
 
+**Outcome (2026-12-13):** all tasks done on `claude/zealous-hypatia-yq43ut`; acceptance `review-2/p10-acceptance.md` (focus 8/8 after the fix wave). Status, parked items and the P11 checklist: `frontend-review-2.md` P10 status line.
+
 ## Backlog (not P10)
 - SearchPage file split.
 - Share-map admin UI (its API functions are removed here and would be re-added with the UI).
