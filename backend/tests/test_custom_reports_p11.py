@@ -14,6 +14,7 @@ Layers:
 from __future__ import annotations
 
 import re
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -428,9 +429,10 @@ async def test_run_csv_streams_and_guards_formula(env):
     resp = await client.get(f"/api/v1/custom-reports/{rid}/run?format=csv")
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/csv")
-    # P10-T1 (ruling 12): exact anchor-download filename.
+    # P10-T1 (ruling 12): exact anchor-download filename. P10-T6: it carries
+    # the report's name (ASCII slug), as the console's blob download did.
     assert re.fullmatch(
-        rf'attachment; filename="filearr-custom-{rid}-\d{{8}}\.csv"',
+        r'attachment; filename="filearr-csvrep-\d{8}\.csv"',
         resp.headers["content-disposition"],
     ), resp.headers["content-disposition"]
     body = resp.text
@@ -556,3 +558,73 @@ async def test_meta_wildcard_matches_any_key(env):
     # cf wildcard refused
     with pytest.raises(QueryTranslationError):
         ast_to_where(parse("cf.*:5"), {})
+
+
+# --------------------------------------------------------------------------- #
+# P10-T6 (ruling 12): HEAD probe — headers only, nothing executed, GET parity  #
+# --------------------------------------------------------------------------- #
+def _forbid_running(monkeypatch):
+    import filearr.api.custom_reports as capi
+    import filearr.api.reports as rapi
+    from filearr import diskguard
+
+    def _boom(*_a, **_kw):
+        raise AssertionError("HEAD must not run the report")
+
+    for mod in (capi, rapi):
+        for name in ("export_response", "xlsx_response", "_json_page"):
+            monkeypatch.setattr(mod, name, _boom)
+    for name in ("stream_report_rows", "render_rows", "render_xlsx_to_path"):
+        monkeypatch.setattr(rapi, name, _boom)
+    monkeypatch.setattr(diskguard, "guard_write", _boom)
+
+
+async def _mk_report(client, name="Big files / 2026") -> str:
+    r = await client.post("/api/v1/custom-reports", json={
+        "name": name, "query": "kind:video", "columns": ["rel_path", "size"]})
+    assert r.status_code in (200, 201), r.text
+    return r.json()["id"]
+
+
+@pytest.mark.parametrize("fmt", ["csv", "xlsx"])
+async def test_custom_report_head_answers_headers_without_running(env, monkeypatch, fmt):
+    client, _maker = env
+    rid = await _mk_report(client)
+    _forbid_running(monkeypatch)
+    r = await client.head(f"/api/v1/custom-reports/{rid}/run?format={fmt}")
+    assert r.status_code == 200, r.text
+    assert r.content == b""
+    assert "content-length" not in r.headers
+    assert re.fullmatch(
+        rf'attachment; filename="filearr-Big_files_2026-\d{{8}}\.{fmt}"',
+        r.headers["content-disposition"],
+    ), r.headers["content-disposition"]
+
+
+async def test_custom_report_download_name_is_a_slug_else_the_id(env):
+    client, _maker = env
+    rid = await _mk_report(client, name="Отчёт")
+    r = await client.get(f"/api/v1/custom-reports/{rid}/run?format=csv")
+    assert r.status_code == 200
+    assert re.fullmatch(
+        rf'attachment; filename="filearr-custom-{rid}-\d{{8}}\.csv"',
+        r.headers["content-disposition"],
+    ), r.headers["content-disposition"]
+
+
+async def test_custom_report_head_refuses_exactly_like_get(env, monkeypatch):
+    client, _maker = env
+    rid = await _mk_report(client)
+    _forbid_running(monkeypatch)  # refusals come before any run, GET included
+    for path in (
+        f"/api/v1/custom-reports/{uuid.uuid4()}/run?format=csv",
+        f"/api/v1/custom-reports/{rid}/run?format=bogus",
+        f"/api/v1/custom-reports/{rid}/run?format=csv&limit=0",
+        f"/api/v1/custom-reports/{rid}/run?format=csv&offset=-1",
+        "/api/v1/custom-reports/not-a-uuid/run?format=csv",
+    ):
+        g = await client.get(path)
+        assert 400 <= g.status_code < 500, (path, g.text)
+        h = await client.head(path)
+        assert h.status_code == g.status_code, path
+        assert h.content == b""

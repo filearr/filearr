@@ -878,3 +878,71 @@ async def test_library_health_digest(api):
     assert "1 unlinked sidecars" in b["status"] and b["unlinked_sidecars"] == 1
     assert "1 empty files" in b["status"] and b["empty_files"] == 1
     assert b["failed_scans_7d"] == 3
+
+
+# --------------------------------------------------------------------------- #
+# P10-T6 (ruling 12): HEAD probe — headers only, nothing executed, GET parity  #
+# --------------------------------------------------------------------------- #
+def _forbid_running(monkeypatch):
+    """Make every way a report run could start fail loudly."""
+    import filearr.api.reports as rapi
+    from filearr import diskguard
+
+    def _boom(*_a, **_kw):
+        raise AssertionError("HEAD must not run the report")
+
+    for name in ("export_response", "xlsx_response", "_json_page", "stream_report_rows",
+                 "render_rows", "render_xlsx_to_path"):
+        monkeypatch.setattr(rapi, name, _boom)
+    monkeypatch.setattr(diskguard, "guard_write", _boom)
+
+
+@pytest.mark.parametrize("fmt", ["csv", "ndjson", "xml", "xlsx"])
+async def test_report_head_answers_download_headers_without_running(api, monkeypatch, fmt):
+    client, _maker = api
+    _forbid_running(monkeypatch)
+    r = await client.head(f"/api/v1/reports/largest_files?format={fmt}&limit=5")
+    assert r.status_code == 200, r.text
+    assert r.content == b""
+    assert "content-length" not in r.headers
+    assert re.fullmatch(
+        rf'attachment; filename="filearr-largest_files-\d{{8}}\.{fmt}"',
+        r.headers["content-disposition"],
+    ), r.headers["content-disposition"]
+    expected_type = {
+        "csv": "text/csv", "ndjson": "application/x-ndjson", "xml": "application/xml",
+        "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    }[fmt]
+    assert r.headers["content-type"].startswith(expected_type)
+
+
+async def test_report_head_json_answers_without_query(api, monkeypatch):
+    client, _maker = api
+    _forbid_running(monkeypatch)
+    r = await client.head("/api/v1/reports/largest_files")
+    assert r.status_code == 200
+    assert r.content == b""
+    assert r.headers["content-type"].startswith("application/json")
+    assert "content-disposition" not in r.headers
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "/api/v1/reports/no_such_report?format=csv",
+        "/api/v1/reports/largest_files?format=bogus",
+        "/api/v1/reports/largest_files?format=csv&limit=0",
+        "/api/v1/reports/largest_files?format=csv&offset=-1",
+        "/api/v1/reports/largest_files?format=csv&threshold_days=30",
+        "/api/v1/reports/stale_files?format=csv&threshold_days=0",
+        "/api/v1/reports/largest_files?format=csv&library_id=not-a-uuid",
+    ],
+)
+async def test_report_head_refuses_exactly_like_get(api, monkeypatch, query):
+    client, _maker = api
+    _forbid_running(monkeypatch)  # refusals come before any run, GET included
+    g = await client.get(query)
+    assert 400 <= g.status_code < 500, g.text
+    h = await client.head(query)
+    assert h.status_code == g.status_code
+    assert h.content == b""
