@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { BACKOFF_AFTER, MAX_BACKOFF_MS, createPoller, effectiveInterval, jittered, type PollerDeps } from "../src/lib/polling.ts";
+import { BACKOFF_AFTER, MAX_BACKOFF_MS, createPoller, effectiveInterval, jittered, nextDelay, pollResult, type PollerDeps } from "../src/lib/polling.ts";
 
 // Fake clock + visibility: timers are stored with their delay; `tick()`
 // fires every pending timer once (a fired timer is gone; the poller re-arms);
@@ -274,7 +274,8 @@ test("backoff: failures grow the delay after the second, success resets it", asy
   let fail = true;
   createPoller(() => (fail ? Promise.reject(new Error("down")) : Promise.resolve()), 4000, f.deps);
   assert.equal(f.lastPeriod(), 4000);
-  const expect = [4000, 8000, 16000, 32000, 60000, 60000];
+  // At the cap the jitter only goes down: 60 s × (1 − 0.1 × 0.5).
+  const expect = [4000, 8000, 16000, 32000, 57000, 57000];
   for (const want of expect) {
     f.tick();
     await settle();
@@ -298,15 +299,84 @@ test("backoff: a synchronous throw counts as a failure and still re-arms", () =>
   assert.equal(f.lastPeriod(), 2000);
 });
 
-test("backoff: the capped delay stays ≤ 60 s even with maximal jitter", async () => {
-  const f = fakeDeps(() => 1 - 1e-9);
-  createPoller(() => Promise.reject(new Error("x")), 4000, f.deps);
-  for (let n = 0; n < 8; n++) {
+test("backoff: at the cap the jitter is downward only, so retries stay spread", async () => {
+  for (const r of [0, 0.25, 0.5, 1 - 1e-9]) {
+    const f = fakeDeps(() => r);
+    createPoller(() => Promise.reject(new Error("x")), 4000, f.deps);
+    for (let n = 0; n < 8; n++) {
+      f.tick();
+      await settle();
+    }
+    assert.equal(f.lastPeriod(), MAX_BACKOFF_MS * (1 - 0.1 * r), String(r));
+  }
+});
+
+test("nextDelay: ±jitter below the cap, downward-only at it, never above it", () => {
+  assert.equal(nextDelay(4000, 0, 0), 3600);
+  assert.equal(nextDelay(4000, 0, 0.999), 4000 * (1 + 0.1 * (2 * 0.999 - 1)));
+  // 7 s × 8 = 56 s: below the cap, but +10% would pass it → clamped.
+  assert.equal(nextDelay(7000, 4, 1 - 1e-9), 60_000);
+  assert.equal(nextDelay(7000, 4, 0), 56_000 * 0.9);
+  assert.equal(nextDelay(4000, 5, 0), 60_000);
+  assert.equal(nextDelay(4000, 5, 0.5), 57_000);
+  for (let i = 0; i < 500; i++) {
+    const d = nextDelay(4000, 9, Math.random());
+    assert.ok(d > 54_000 && d <= 60_000, String(d));
+  }
+  // Base above the cap: its own value is the ceiling.
+  assert.equal(nextDelay(90_000, 5, 0), 90_000);
+});
+
+test("an fn returning undefined is a skipped tick: it neither fails nor resets", async () => {
+  const f = fakeDeps();
+  let mode: "fail" | "skip" = "fail";
+  createPoller(() => (mode === "fail" ? Promise.reject(new Error("x")) : undefined), 1000, f.deps);
+  for (let n = 0; n < 3; n++) {
     f.tick();
     await settle();
   }
-  assert.ok(f.lastPeriod() <= MAX_BACKOFF_MS);
-  assert.ok(f.lastPeriod() >= MAX_BACKOFF_MS * 0.9);
+  assert.equal(f.lastPeriod(), 4000);
+  mode = "skip";
+  f.tick();
+  await settle();
+  assert.equal(f.lastPeriod(), 4000); // still backed off
+});
+
+test("pollResult: rejects when the load reports a failure, resolves otherwise", async () => {
+  let err = "";
+  await pollResult(Promise.resolve(), () => err);
+  err = "Network down";
+  await assert.rejects(pollResult(Promise.resolve(), () => err), /Network down/);
+  // Read after the load settles, not before.
+  let late = "";
+  const p = pollResult(
+    new Promise<void>((r) =>
+      setImmediate(() => {
+        late = "boom";
+        r();
+      }),
+    ),
+    () => late,
+  );
+  await assert.rejects(p, /boom/);
+  // A truthy non-string flag still fails, with a generic message.
+  await assert.rejects(pollResult(Promise.resolve(), () => true), /poll failed/);
+  // The load's own rejection passes through.
+  await assert.rejects(pollResult(Promise.reject(new Error("own")), () => ""), /own/);
+});
+
+test("a site wrapped with pollResult backs off while its load reports errors", async () => {
+  const f = fakeDeps();
+  let error = "";
+  const load = async () => {
+    error = "down";
+  };
+  createPoller(() => pollResult(load(), () => error), 1000, f.deps);
+  for (let n = 0; n < 3; n++) {
+    f.tick();
+    await settle();
+  }
+  assert.equal(f.lastPeriod(), 4000);
 });
 
 test("backoff: a successful return-refresh resets the count too", async () => {

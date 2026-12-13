@@ -1,7 +1,7 @@
 <script lang="ts">
   import { fmtBytes, fmtDateTime, fmtUtc, relTime } from "./format";
   import { onDestroy, onMount } from "svelte";
-  import { usePolling, type Poller } from "./polling";
+  import { pollResult, usePolling, type Poller } from "./polling";
   import { latest } from "./latest";
   import { connectSse } from "./sse";
   import {
@@ -807,7 +807,8 @@
       .then((t) => (taxonomyTree = t.tree))
       .catch(() => (taxonomyTree = []));
     // Light safety-net refresh (/libraries + running set); paused while hidden.
-    safety = usePolling(refresh, 30000);
+    // A failed refresh (inline loadError) rejects to the poller, which backs off.
+    safety = usePolling(() => pollResult(refresh(), () => loadError), 30000);
   });
   onDestroy(() => {
     destroyed = true;

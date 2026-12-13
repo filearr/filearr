@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { THUMB_CONCURRENCY, createThumbQueue, thumbQueue } from "../src/lib/thumbQueue.ts";
+import { THUMB_CONCURRENCY, createThumbQueue, createThumbSlot, thumbQueue } from "../src/lib/thumbQueue.ts";
 
 test("the module queue caps at 4", () => {
   assert.equal(THUMB_CONCURRENCY, 4);
@@ -123,5 +123,127 @@ test("a throwing grant callback does not leak or stall the queue", () => {
   assert.throws(() => hold.release(), /x/);
   // The throwing waiter's slot is given back; c is next.
   assert.deepEqual(got, ["c"]);
+  assert.equal(q.active(), 1);
+});
+
+test("ticket.granted() reflects the ticket's state", () => {
+  const q = createThumbQueue(1);
+  const a = q.request(() => {});
+  const b = q.request(() => {});
+  assert.equal(a.granted(), true);
+  assert.equal(b.granted(), false);
+  a.release();
+  assert.equal(a.granted(), false);
+  assert.equal(b.granted(), true);
+});
+
+// --- createThumbSlot: one Thumb's binding to the queue ------------------------
+
+function slotRig(max = 1) {
+  const q = createThumbQueue(max);
+  const granted: string[] = [];
+  const slot = createThumbSlot(q, (url) => granted.push(url));
+  return { q, slot, granted };
+}
+
+test("slot: requests only while near, and is granted for its url", () => {
+  const { q, slot, granted } = slotRig();
+  slot.want("A");
+  assert.equal(q.active() + q.waiting(), 0); // not near yet: nothing asked
+  slot.setNear(true);
+  assert.deepEqual(granted, ["A"]);
+  assert.equal(q.active(), 1);
+});
+
+test("slot: a load/error settles only its own url (a stale event is ignored)", () => {
+  const { q, slot, granted } = slotRig(2);
+  slot.setNear(true);
+  slot.want("A");
+  slot.want("B"); // the URL changed: A's ticket is released, B is granted
+  assert.deepEqual(granted, ["A", "B"]);
+  assert.equal(q.active(), 1);
+  assert.equal(slot.settle("A"), false); // late event of the replaced image
+  assert.equal(q.active(), 1); // B still holds its slot
+  assert.equal(slot.settle("B"), true);
+  assert.equal(q.active(), 0);
+});
+
+test("slot: A → B → A asks the queue again (no cap bypass)", () => {
+  const { q, slot, granted } = slotRig(1);
+  const other = q.request(() => {}); // the only slot is busy
+  slot.setNear(true);
+  slot.want("A");
+  slot.want("B");
+  slot.want("A");
+  assert.deepEqual(granted, []); // A never reuses an old grant
+  assert.equal(q.waiting(), 1);
+  other.release();
+  assert.deepEqual(granted, ["A"]);
+});
+
+test("slot: a waiting ticket is dropped when the tile leaves the margin, re-asked on return", () => {
+  const { q, slot, granted } = slotRig(1);
+  const other = q.request(() => {});
+  slot.setNear(true);
+  slot.want("A");
+  assert.equal(q.waiting(), 1);
+  slot.setNear(false); // scrolled past while queued
+  assert.equal(q.waiting(), 0);
+  // A later tile queued meanwhile is served first.
+  const later: string[] = [];
+  q.request(() => later.push("C"));
+  other.release();
+  assert.deepEqual(later, ["C"]);
+  slot.setNear(true); // back in view: queues again, at the end
+  assert.equal(q.waiting(), 1);
+  assert.deepEqual(granted, []);
+});
+
+test("slot: a granted ticket is kept when the tile leaves the margin", () => {
+  const { q, slot, granted } = slotRig(1);
+  slot.setNear(true);
+  slot.want("A");
+  slot.setNear(false);
+  assert.deepEqual(granted, ["A"]);
+  assert.equal(q.active(), 1); // the load is under way; it finishes
+});
+
+test("slot: once settled, near flips never ask again for the same url", () => {
+  const { q, slot, granted } = slotRig(1);
+  slot.setNear(true);
+  slot.want("A");
+  slot.settle("A");
+  slot.setNear(false);
+  slot.setNear(true);
+  assert.deepEqual(granted, ["A"]);
+  assert.equal(q.active() + q.waiting(), 0);
+  // A new url (the video retry) asks again.
+  slot.want("A?retry=1");
+  assert.deepEqual(granted, ["A", "A?retry=1"]);
+});
+
+test("slot: want(null) (removed tile / failed phase) releases, waiting or granted", () => {
+  const { q, slot } = slotRig(1);
+  slot.setNear(true);
+  slot.want("A");
+  assert.equal(q.active(), 1);
+  slot.want(null);
+  assert.equal(q.active(), 0);
+  const hold = q.request(() => {});
+  slot.want("B");
+  assert.equal(q.waiting(), 1);
+  slot.want(null);
+  assert.equal(q.waiting(), 0);
+  hold.release();
+});
+
+test("slot: a grant for a url that is no longer wanted is never delivered", () => {
+  const { q, slot, granted } = slotRig(1);
+  const hold = q.request(() => {});
+  slot.setNear(true);
+  slot.want("A");
+  slot.want("B");
+  hold.release();
+  assert.deepEqual(granted, ["B"]);
   assert.equal(q.active(), 1);
 });

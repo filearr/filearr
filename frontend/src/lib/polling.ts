@@ -50,6 +50,29 @@ export function jittered(ms: number, r: number): number {
   return ms * (1 + JITTER * (2 * r - 1));
 }
 
+/** The jittered delay after `failures` consecutive failures, `r` in [0, 1).
+ *  Below the cap: ±JITTER. At the cap: downward only (cap × (1 − JITTER·r)),
+ *  so clients retrying through a long outage stay spread out instead of all
+ *  sitting on exactly the cap. Never above the cap while backing off. */
+export function nextDelay(baseMs: number, failures: number, r: number): number {
+  const ms = effectiveInterval(baseMs, failures);
+  if (failures < BACKOFF_AFTER) return jittered(ms, r);
+  const cap = Math.max(MAX_BACKOFF_MS, baseMs);
+  if (ms >= cap) return cap * (1 - JITTER * r);
+  return Math.min(jittered(ms, r), cap);
+}
+
+/** For a poll site whose load handles its own errors (it shows an inline
+ *  error and never rejects): resolves when `load` settles, then rejects if
+ *  `failed()` reports an error, so the poller counts it towards its backoff.
+ *  The site's UI error handling is untouched. `failed` is read after `load`
+ *  settles: return the site's error message (or any truthy flag). */
+export async function pollResult(load: PromiseLike<unknown>, failed: () => unknown): Promise<void> {
+  await load;
+  const f = failed();
+  if (f) throw new Error(typeof f === "string" ? f : "poll failed");
+}
+
 // Design: a setTimeout chain rather than a fixed setInterval. Each delay is
 // computed when it is armed, so jitter varies per interval (a fixed interval
 // could only offset the phase), backoff takes effect on the very next tick,
@@ -73,7 +96,8 @@ export function createPoller(
   // until it settles, so a slow API never stacks overlapping requests.
   let inFlight = false;
 
-  // A call that throws or rejects is a failure; anything else a success.
+  // A call that throws or rejects is a failure; a resolved promise or a
+  // returned value other than `undefined` is a success.
   const outcome = (ok: boolean) => {
     failures = ok ? 0 : failures + 1;
   };
@@ -106,19 +130,16 @@ export function createPoller(
       );
       return p;
     }
-    outcome(true);
+    // `undefined` marks a skipped tick (the site chose not to load): it
+    // neither counts as a failure nor resets the backoff. Any other value is
+    // a synchronous success.
+    if (r !== undefined) outcome(true);
     return undefined;
   };
 
   const arm = () => {
     if (stopped) return;
-    let ms = base();
-    if (!fixedCadence) {
-      const backing = failures >= BACKOFF_AFTER;
-      ms = jittered(effectiveInterval(ms, failures), deps.random());
-      // Jitter never pushes a capped delay past the cap.
-      if (backing) ms = Math.min(ms, Math.max(MAX_BACKOFF_MS, base()));
-    }
+    const ms = fixedCadence ? base() : nextDelay(base(), failures, deps.random());
     timer = deps.setTimeout(tick, ms);
   };
   // The chain keeps running while hidden and just skips the call: cheaper

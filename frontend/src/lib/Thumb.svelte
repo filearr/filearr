@@ -15,15 +15,16 @@
   // asks for a slot only once its box is near the viewport (an
   // IntersectionObserver with a 200px margin stands in for native
   // `loading="lazy"`, which an <img> without a `src` cannot trigger), and sets
-  // the `src` only when granted. The slot is released on load or error, and
-  // on every abort path: the URL changes (the effect re-runs; a retry asks
-  // again) or the tile is removed, queued or loading. There is no `onabort`
-  // handler: after a `src` change a late abort of the old URL would release
-  // the new URL's slot.
+  // the `src` only when granted. The slot rules live in thumbQueue's
+  // createThumbSlot (Node-tested): released on load or error of the URL it
+  // was granted for (a late event from a replaced image is ignored), on every
+  // abort path (the URL changes — a retry asks again — or the tile is
+  // removed), and a ticket still waiting is dropped when the tile scrolls
+  // out of the margin and asked for again when it returns.
   import { onDestroy } from "svelte";
   import { thumbUrl } from "./api";
   import { RETRY_DELAY_MS, placeholderText, retryUrl, shouldRetry, thumbable } from "./thumbPolicy";
-  import { thumbQueue, type ThumbTicket } from "./thumbQueue";
+  import { createThumbSlot, thumbQueue } from "./thumbQueue";
 
   interface Props {
     id: string;
@@ -67,74 +68,69 @@
   let loadedSrc = $state("");
   const loaded = $derived(wanted && loadedSrc === src && (phase === "first" || phase === "retrying"));
 
-  // Near the viewport (sticky, like native lazy: once requested, kept). An
-  // environment without IntersectionObserver loads at once.
+  // Near the scroll root: within 200px of the nearest ancestor that actually
+  // scrolls vertically (the Search grid scrolls inside its own box, and a
+  // viewport root's margin would not reach past that box's edge), else the
+  // viewport. Tracked both ways while a load is pending, so a tile scrolled
+  // past while still queued gives up its place (thumbSlot). An environment
+  // without IntersectionObserver counts as near at once.
   let box = $state<HTMLElement | undefined>();
-  /** The nearest scrolling ancestor (null: the viewport). */
   function scrollRoot(el: HTMLElement): Element | null {
     for (let n = el.parentElement; n && n !== document.body; n = n.parentElement) {
-      if (/(auto|scroll)/.test(getComputedStyle(n).overflowY)) return n;
+      const oy = getComputedStyle(n).overflowY;
+      if ((oy === "auto" || oy === "scroll") && n.scrollHeight > n.clientHeight) return n;
     }
     return null;
   }
   let near = $state(false);
+  const pending = $derived(wanted && !loaded && phase !== "failed");
   $effect(() => {
-    if (!wanted || near || !box) return;
+    if (!pending || !box) return;
     if (typeof IntersectionObserver === "undefined") {
       near = true;
       return;
     }
-    // The margin must apply where the clipping happens: the Search grid
-    // scrolls inside its own box, and a viewport root's margin would not
-    // reach past that box's edge (tiles would load only once visible).
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          near = true;
-          io.disconnect();
-        }
-      },
-      { root: scrollRoot(box), rootMargin: "200px" },
-    );
+    const io = new IntersectionObserver((entries) => (near = entries[entries.length - 1].isIntersecting), {
+      root: scrollRoot(box),
+      rootMargin: "200px",
+    });
     io.observe(box);
     return () => io.disconnect();
   });
 
-  // The URL that holds a slot; the <img> renders only for it. One ticket per
-  // URL: the effect re-runs (releasing the old ticket) when `src` changes,
-  // the load leaves the first/retrying phase, or the tile goes away.
+  // The URL that holds a slot; the <img> renders only for it, keyed by it, so
+  // its load/error handlers are bound to the URL they were rendered for.
   let grantedSrc = $state("");
-  let ticket: ThumbTicket | undefined;
-  const loading = $derived(wanted && near && (phase === "first" || phase === "retrying"));
+  const slot = createThumbSlot(thumbQueue, (url) => {
+    if (!destroyed) grantedSrc = url;
+  });
+  const loading = $derived(wanted && (phase === "first" || phase === "retrying"));
   $effect(() => {
-    if (!loading) return;
-    const url = src;
-    const t = thumbQueue.request(() => {
-      if (!destroyed) grantedSrc = url;
-    });
-    ticket = t;
+    slot.setNear(near);
+  });
+  // One ticket per wanted URL: re-runs (releasing it, and forgetting the
+  // grant, so A → B → A queues again) when the URL changes, the load leaves
+  // the first/retrying phase, or the tile goes away.
+  $effect(() => {
+    slot.want(loading ? src : null);
     return () => {
-      t.release();
-      if (ticket === t) ticket = undefined;
+      slot.want(null);
+      grantedSrc = "";
     };
   });
-  function releaseSlot() {
-    ticket?.release();
-    ticket = undefined;
-  }
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   // An <img> being torn down (rows replaced by a new query) can still deliver
   // its load/error event after this component is destroyed; reading the
   // deriveds then is a Svelte derived_inert warning and the result is unused.
   let destroyed = false;
-  function onLoad() {
-    releaseSlot();
-    if (!destroyed) loadedSrc = src;
+  // Both ignore an event from an image that is no longer the wanted one.
+  function onLoad(url: string) {
+    if (!slot.settle(url) || destroyed) return;
+    loadedSrc = url;
   }
-  function onError() {
-    releaseSlot();
-    if (destroyed) return;
+  function onError(url: string) {
+    if (!slot.settle(url) || destroyed) return;
     const key = base;
     if (phase === "first" && shouldRetry(category)) {
       load = { key, phase: "waiting" };
@@ -167,13 +163,16 @@
     <span aria-hidden="true" class="text-2xs uppercase text-muted">{placeholderText(category)}</span>
   {/if}
   {#if loading && grantedSrc === src}
-    <img
-      {src}
-      alt=""
-      decoding="async"
-      class="absolute inset-0 h-full w-full {fit === 'contain' ? 'object-contain' : 'object-cover'} {rounded}"
-      onload={onLoad}
-      onerror={onError}
-    />
+    {#key grantedSrc}
+      {@const url = grantedSrc}
+      <img
+        src={url}
+        alt=""
+        decoding="async"
+        class="absolute inset-0 h-full w-full {fit === 'contain' ? 'object-contain' : 'object-cover'} {rounded}"
+        onload={() => onLoad(url)}
+        onerror={() => onError(url)}
+      />
+    {/key}
   {/if}
 </span>

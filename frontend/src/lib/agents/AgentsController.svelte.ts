@@ -21,7 +21,7 @@
 
 import { getContext, setContext } from "svelte";
 import type { AgentsSub } from "../routes";
-import { usePolling, type Poller } from "../polling";
+import { pollResult, usePolling, type Poller } from "../polling";
 import { refreshGate } from "../refreshGate";
 import {
   COMMAND_HISTORY_LIMIT,
@@ -339,7 +339,9 @@ export class AgentsController {
     // (status, last seen, online, update/suspend badges), the sweep badges and
     // the expanded row; rollouts (the engine promotes on central's own minute
     // tick) on Groups and Rollouts. A tick that lands mid-refresh joins it.
-    this.#poller = usePolling(() => this.#gatedRefresh(), 15000);
+    // A tick whose run failed (inline loadError) rejects to the poller so it
+    // backs off; the gate, its forced-full/poll kinds and the UI are unchanged.
+    this.#poller = usePolling(() => pollResult(this.#gatedRefresh(), () => this.loadError), 15000);
     this.#clock = setInterval(() => (this.now = Date.now()), 15000);
   }
 

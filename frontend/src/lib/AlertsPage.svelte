@@ -57,7 +57,7 @@
   import { fmtDateTime, fmtUtc } from "./format";
   import { HELP } from "./help";
   import Help from "./Help.svelte";
-  import { usePolling } from "./polling";
+  import { pollResult, usePolling } from "./polling";
   import { canSeePanel } from "./access";
   import { focusPanel, focusRowButton } from "./rowPanel";
   import { Alert, Badge, Button, Checkbox, DataTable, Field, Input, Select, StateBlock, confirm, toast, type SortState, type Tone } from "./ui";
@@ -111,12 +111,17 @@
 
   // The banner is supplementary: a failed summary keeps the last counts and
   // never displaces the page (the config load reports connectivity).
+  // `summaryFailed` (bookkeeping, not render state) only feeds the poller's
+  // backoff; the banner still keeps the last counts.
+  let summaryFailed = false;
   async function loadSummary() {
     try {
       const s = await summaryLoader.run();
       if (s !== undefined) summary = s;
+      summaryFailed = false;
     } catch {
       // keep the last summary
+      summaryFailed = true;
     }
   }
 
@@ -140,7 +145,9 @@
   }
   onMount(() => {
     void refresh();
-    summaryPoller = usePolling(loadSummary, SUMMARY_POLL_MS, { refreshOnReturn: true });
+    summaryPoller = usePolling(() => pollResult(loadSummary(), () => summaryFailed), SUMMARY_POLL_MS, {
+      refreshOnReturn: true,
+    });
   });
 
   // ---- channels -------------------------------------------------------- //

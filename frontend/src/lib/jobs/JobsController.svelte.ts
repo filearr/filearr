@@ -13,7 +13,7 @@
 // forced refresh after an action loads every part.
 
 import { getContext, setContext } from "svelte";
-import { usePolling, type Poller } from "../polling";
+import { pollResult, usePolling, type Poller } from "../polling";
 import { assessBackup, startTrack, type BackupFetch, type BackupTrack } from "../backupTrack";
 import { latest } from "../latest";
 import { refreshGate, type RefreshOpts } from "../refreshGate";
@@ -581,12 +581,14 @@ export class JobsController {
     }
   });
 
-  /** The poller's call: a refresh whose summary failed rejects, so the
-   *  poller counts it towards its error backoff (refresh() itself never
-   *  rejects; the page shows `error`). */
-  async #poll(): Promise<void> {
-    await this.refresh();
-    if (this.error) throw new Error(this.error);
+  /** The poller's call: a refresh in which any part failed that reports
+   *  through `error` (the summary, or the failures page: both throw inside
+   *  the gate's try) rejects, so the poller counts it towards its error
+   *  backoff. Maintenance is best-effort (swallowed, 30 s throttle) and
+   *  backups keep their own `backupsError`; neither counts. refresh() itself
+   *  never rejects; the page shows `error`. */
+  #poll(): Promise<void> {
+    return pollResult(this.refresh(), () => this.error);
   }
 
   refresh(opts: RefreshOpts = {}): Promise<void> {
