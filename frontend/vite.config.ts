@@ -146,7 +146,8 @@ export default defineConfig({
         globIgnores: ["swagger-ui/**"],
         // P10 ruling 7: precache only the shell (what the built index.html
         // loads, plus root files); see pwa/shell.ts. index.html is on disk by
-        // the time Workbox runs (closeBundle).
+        // the time Workbox runs (closeBundle). It relies on Vite's
+        // modulepreload links: keep build.modulePreload enabled.
         manifestTransforms: [
           (entries) => shellOnly(entries, readFileSync(resolve(HERE, "dist/index.html"), "utf8")),
         ],

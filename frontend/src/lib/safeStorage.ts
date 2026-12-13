@@ -19,14 +19,18 @@ export function get(key: string): string | null {
   }
 }
 
-export function set(key: string, value: string): void {
+/** Returns true when the value reached localStorage, false when it is only
+ *  in memory (lost on reload); most callers can ignore it. */
+export function set(key: string, value: string): boolean {
   try {
     const s = storage();
     if (!s) throw new Error("no localStorage");
     s.setItem(key, value);
     memory.delete(key);
+    return true;
   } catch {
     memory.set(key, value);
+    return false;
   }
 }
 

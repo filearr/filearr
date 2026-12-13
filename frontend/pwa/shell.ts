@@ -33,5 +33,12 @@ export function shellOnly<E extends Entry>(entries: E[], html: string): { manife
   const manifest = entries.filter(
     (e) => !e.url.startsWith("assets/") || shell.has(e.url) || ALWAYS.some((re) => re.test(e.url)),
   );
-  return { manifest, warnings: [] };
+  // The entry's static imports are found through Vite's modulepreload links.
+  // A shell of one JS file means those links are gone (build.modulePreload
+  // disabled), so its imports would be fetched, not precached.
+  const warnings =
+    [...shell].filter((u) => u.endsWith(".js")).length === 1
+      ? ["pwa/shell: only the entry chunk is in the shell; are modulepreload links off (build.modulePreload)?"]
+      : [];
+  return { manifest, warnings };
 }

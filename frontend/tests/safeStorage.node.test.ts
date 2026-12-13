@@ -79,3 +79,21 @@ test("a failed write (quota) is not shadowed by the stale stored value", () => {
   safeStorage.remove("t4");
   assert.equal(safeStorage.get("t4"), null);
 });
+
+test("set reports whether the value reached localStorage (survives a reload)", () => {
+  install(memoryStorage());
+  assert.equal(safeStorage.set("k", "v"), true);
+  install({
+    getItem: () => {
+      throw new Error("SecurityError");
+    },
+    setItem: () => {
+      throw new Error("SecurityError");
+    },
+    removeItem: () => {},
+  });
+  assert.equal(safeStorage.set("k", "w"), false);
+  install(undefined);
+  assert.equal(safeStorage.set("k", "x"), false);
+  safeStorage.remove("k");
+});

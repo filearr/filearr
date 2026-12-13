@@ -6,6 +6,12 @@
 // never has its code swapped underneath it). onNeedRefresh shows a persistent
 // toast; its Reload action tells the waiting SW to take over, and
 // virtual:pwa-register reloads the page once it controls it.
+//
+// Cross-tab, by design: accepting the update in one tab activates the new SW,
+// which (clientsClaim) takes over every open Filearr tab, and each tab that was
+// offered the update reloads on that controller change (prompt mode, plus the
+// listener armed in onNeedRefresh). So no tab keeps running old code under the
+// new SW.
 import { registerSW } from "virtual:pwa-register";
 import { toast } from "./ui/toast.svelte.ts";
 import { SW_CHECK_INTERVAL_MS, dueForUpdateCheck } from "./swUpdateCheck.ts";
@@ -20,20 +26,21 @@ export function startSwUpdates(): void {
   // open) is taken over by the same Reload, which activates the newest.
   let offered = false;
   let lastCheck: number | null = null;
-  // Reload once the new SW controls this page. virtual:pwa-register reloads
-  // only when this tab started under an SW (workbox-window's isUpdate), so a
-  // tab opened on a first visit would see Reload do nothing; listening here
-  // covers both (a second reload() in the same task is a no-op). With no
-  // waiting SW (another tab already took the update), a plain reload is all
-  // that is left to do.
+  // Reload once the new SW controls this page, whichever tab accepted it.
+  // virtual:pwa-register reloads only when this tab started under an SW
+  // (workbox-window's isUpdate), so a tab opened on a first visit would see
+  // Reload do nothing; listening here covers both (a second reload() in the
+  // same task is a no-op). Armed when the update is offered, so every offered
+  // tab follows (see the cross-tab note above).
+  let reloading = false;
+  const reload = () => {
+    if (reloading) return;
+    reloading = true;
+    location.reload();
+  };
+  // With no waiting SW (another tab already took the update), a plain reload
+  // is all that is left to do.
   async function activate(): Promise<void> {
-    let reloading = false;
-    const reload = () => {
-      if (reloading) return;
-      reloading = true;
-      location.reload();
-    };
-    navigator.serviceWorker.addEventListener("controllerchange", reload);
     const registration = await navigator.serviceWorker.getRegistration().catch(() => undefined);
     if (registration?.waiting) await updateSW(true);
     else reload();
@@ -42,6 +49,7 @@ export function startSwUpdates(): void {
     onNeedRefresh() {
       if (offered) return;
       offered = true;
+      navigator.serviceWorker.addEventListener("controllerchange", reload);
       // An action makes the toast persistent (kit rule): it stays until the
       // person reloads or dismisses it.
       toast(UPDATE_MESSAGE, { actionLabel: "Reload", onAction: () => void activate() });

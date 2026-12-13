@@ -71,3 +71,12 @@ test("shellOnly ignores external and non-asset references", () => {
   const html = `<script type="module" src="/assets/index-AAA.js"></script><link href="https://x.test/assets/evil.js"><link href="/assets/../sw.js">`;
   assert.deepEqual([...shellAssetUrls(html)], ["assets/index-AAA.js"]);
 });
+
+test("shellOnly warns when the shell holds only the entry chunk (modulepreload links missing)", () => {
+  const html = `<script type="module" src="/assets/index-AAA.js"></script><link rel="stylesheet" href="/assets/index-DDD.css">`;
+  const entries = [e("index.html"), e("assets/index-AAA.js"), e("assets/index-DDD.css"), e("assets/Button-BBB.js")];
+  const { manifest, warnings } = shellOnly(entries, html);
+  assert.deepEqual(manifest.map((m) => m.url), ["index.html", "assets/index-AAA.js", "assets/index-DDD.css"]);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /modulePreload/);
+});
