@@ -16,15 +16,20 @@
   // IntersectionObserver with a 200px margin stands in for native
   // `loading="lazy"`, which an <img> without a `src` cannot trigger), and sets
   // the `src` only when granted. The slot rules live in thumbQueue's
-  // createThumbSlot (Node-tested): released on load or error of the URL it
-  // was granted for (a late event from a replaced image is ignored), on every
-  // abort path (the URL changes — a retry asks again — or the tile is
-  // removed), and a ticket still waiting is dropped when the tile scrolls
-  // out of the margin and asked for again when it returns.
+  // createThumbSlot (Node-tested): released on load or error of the GRANT it
+  // belongs to (a late event from a replaced image, even one for the same URL
+  // after A → B → A, is ignored), on every abort path (the URL changes — a
+  // retry asks again — or the tile is removed), and a ticket still waiting is
+  // dropped when the tile scrolls out of the margin and asked for again when
+  // it returns. An abandoned image gives its slot back only once its request
+  // is cancelled: the <img>'s teardown clears its `src` (Chromium keeps a
+  // removed image downloading otherwise) and then tells the slot, so a
+  // list → grid switch never has more than 4 thumbnails on the wire.
   import { onDestroy } from "svelte";
+  import type { Attachment } from "svelte/attachments";
   import { thumbUrl } from "./api";
   import { RETRY_DELAY_MS, placeholderText, retryUrl, shouldRetry, thumbable } from "./thumbPolicy";
-  import { createThumbSlot, thumbQueue } from "./thumbQueue";
+  import { createThumbSlot, thumbQueue, type ThumbGrant } from "./thumbQueue";
 
   interface Props {
     id: string;
@@ -98,11 +103,12 @@
     return () => io.disconnect();
   });
 
-  // The URL that holds a slot; the <img> renders only for it, keyed by it, so
-  // its load/error handlers are bound to the URL they were rendered for.
-  let grantedSrc = $state("");
-  const slot = createThumbSlot(thumbQueue, (url) => {
-    if (!destroyed) grantedSrc = url;
+  // The grant that holds a slot; the <img> renders only for it, keyed by it,
+  // so its load/error handlers and its teardown are bound to that grant.
+  // $state.raw: grants are compared by identity (a proxy would not match).
+  let grant = $state.raw<ThumbGrant | null>(null);
+  const slot = createThumbSlot(thumbQueue, (g) => {
+    if (!destroyed) grant = g;
   });
   const loading = $derived(wanted && (phase === "first" || phase === "retrying"));
   $effect(() => {
@@ -115,7 +121,7 @@
     slot.want(loading ? src : null);
     return () => {
       slot.want(null);
-      grantedSrc = "";
+      grant = null;
     };
   });
 
@@ -124,13 +130,13 @@
   // its load/error event after this component is destroyed; reading the
   // deriveds then is a Svelte derived_inert warning and the result is unused.
   let destroyed = false;
-  // Both ignore an event from an image that is no longer the wanted one.
-  function onLoad(url: string) {
-    if (!slot.settle(url) || destroyed) return;
-    loadedSrc = url;
+  // Both ignore an event from an image that is no longer the current grant.
+  function onLoad(g: ThumbGrant) {
+    if (!slot.settle(g) || destroyed) return;
+    loadedSrc = g.url;
   }
-  function onError(url: string) {
-    if (!slot.settle(url) || destroyed) return;
+  function onError(g: ThumbGrant) {
+    if (!slot.settle(g) || destroyed) return;
     const key = base;
     if (phase === "first" && shouldRetry(category)) {
       load = { key, phase: "waiting" };
@@ -147,6 +153,18 @@
     clearTimeout(timer);
   });
 
+  // The image's request is on the wire from mount; on teardown, cancel it
+  // (clearing src aborts the fetch) BEFORE the slot is handed on.
+  function inFlight(g: ThumbGrant): Attachment<HTMLImageElement> {
+    return (img) => {
+      slot.started(g);
+      return () => {
+        img.removeAttribute("src");
+        slot.stopped(g);
+      };
+    };
+  }
+
   // Reported per URL (plain variable: bookkeeping, not render state).
   let failReported = "";
   $effect(() => {
@@ -162,16 +180,17 @@
   {#if !loaded}
     <span aria-hidden="true" class="text-2xs uppercase text-muted">{placeholderText(category)}</span>
   {/if}
-  {#if loading && grantedSrc === src}
-    {#key grantedSrc}
-      {@const url = grantedSrc}
+  {#if loading && grant !== null && grant.url === src}
+    {#key grant}
+      {@const g = grant}
       <img
-        src={url}
+        src={g.url}
+        {@attach inFlight(g)}
         alt=""
         decoding="async"
         class="absolute inset-0 h-full w-full {fit === 'contain' ? 'object-contain' : 'object-cover'} {rounded}"
-        onload={() => onLoad(url)}
-        onerror={() => onError(url)}
+        onload={() => onLoad(g)}
+        onerror={() => onError(g)}
       />
     {/key}
   {/if}
