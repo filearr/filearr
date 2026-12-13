@@ -1,0 +1,15 @@
+## FILEARR_CSP_MODE=report-only
+/: content-security-policy-report-only: default-src 'self'; script-src 'self'; style-src 'sel
+/api/v1/version: content-security-policy-report-only: default-src 'self'; script-src 'self'; style-src 'sel
+/api/docs: content-security-policy-report-only: default-src 'self'; script-src 'self' 'sha256-TsjSCX4
+/docs/: content-security-policy-report-only: default-src 'self'; script-src 'self' 'sha256-exqRXrW
+## FILEARR_CSP_MODE=off
+/: 
+/api/v1/version: 
+/api/docs: 
+/docs/: 
+## FILEARR_CSP_MODE=enforce
+/: content-security-policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-i
+/api/v1/version: content-security-policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-i
+/api/docs: content-security-policy: default-src 'self'; script-src 'self' 'sha256-TsjSCX4yUK50HmnZXTe
+/docs/: content-security-policy: default-src 'self'; script-src 'self' 'sha256-exqRXrW/0laiImCrTE8

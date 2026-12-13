@@ -1,0 +1,197 @@
+=== GET /
+HTTP/1.1 200 OK
+server: uvicorn
+content-type: text/html; charset=utf-8
+accept-ranges: bytes
+content-length: 2084
+last-modified: Sun, 13 Dec 2026 05:47:25 GMT
+etag: "74c949399f2bd63a08a9f21f47880801"
+x-content-type-options: nosniff
+referrer-policy: strict-origin-when-cross-origin
+x-frame-options: DENY
+permissions-policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+cross-origin-opener-policy: same-origin
+content-security-policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'
+cache-control: no-cache
+
+=== GET /index.html
+HTTP/1.1 200 OK
+server: uvicorn
+content-type: text/html; charset=utf-8
+accept-ranges: bytes
+content-length: 2084
+last-modified: Sun, 13 Dec 2026 05:47:25 GMT
+etag: "74c949399f2bd63a08a9f21f47880801"
+x-content-type-options: nosniff
+referrer-policy: strict-origin-when-cross-origin
+x-frame-options: DENY
+permissions-policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+cross-origin-opener-policy: same-origin
+content-security-policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'
+cache-control: no-cache
+
+=== GET /assets/AboutPage-DRXarW_-.js
+HTTP/1.1 200 OK
+server: uvicorn
+content-type: text/javascript; charset=utf-8
+accept-ranges: bytes
+content-length: 20757
+last-modified: Sun, 13 Dec 2026 05:47:25 GMT
+etag: "ee68671281d16323843f6fee63346a2f"
+x-content-type-options: nosniff
+referrer-policy: strict-origin-when-cross-origin
+x-frame-options: DENY
+permissions-policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+cross-origin-opener-policy: same-origin
+content-security-policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'
+cache-control: public, max-age=31536000, immutable
+
+=== GET /workbox-835c8c05.js
+HTTP/1.1 200 OK
+server: uvicorn
+content-type: text/javascript; charset=utf-8
+accept-ranges: bytes
+content-length: 21863
+last-modified: Sun, 13 Dec 2026 05:47:25 GMT
+etag: "db961c36484d280456eb3659a4787f44"
+x-content-type-options: nosniff
+referrer-policy: strict-origin-when-cross-origin
+x-frame-options: DENY
+permissions-policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+cross-origin-opener-policy: same-origin
+content-security-policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'
+cache-control: public, max-age=31536000, immutable
+
+=== GET /sw.js
+HTTP/1.1 200 OK
+server: uvicorn
+content-type: text/javascript; charset=utf-8
+accept-ranges: bytes
+content-length: 2258
+last-modified: Sun, 13 Dec 2026 05:47:25 GMT
+etag: "66095cec6ac40ccab257335461f1dcac"
+x-content-type-options: nosniff
+referrer-policy: strict-origin-when-cross-origin
+x-frame-options: DENY
+permissions-policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+cross-origin-opener-policy: same-origin
+content-security-policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'
+cache-control: no-cache
+
+=== GET /theme-boot.js
+HTTP/1.1 200 OK
+server: uvicorn
+content-type: text/javascript; charset=utf-8
+accept-ranges: bytes
+content-length: 1471
+last-modified: Sun, 13 Dec 2026 05:47:25 GMT
+etag: "c4a0142a550127a86b0d11b4e3ee6650"
+x-content-type-options: nosniff
+referrer-policy: strict-origin-when-cross-origin
+x-frame-options: DENY
+permissions-policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+cross-origin-opener-policy: same-origin
+content-security-policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'
+cache-control: no-cache
+
+=== GET /manifest.webmanifest
+HTTP/1.1 200 OK
+server: uvicorn
+content-type: application/manifest+json
+accept-ranges: bytes
+content-length: 460
+last-modified: Sun, 13 Dec 2026 05:47:25 GMT
+etag: "00c0748e83ed89baa9de8af0680ab901"
+x-content-type-options: nosniff
+referrer-policy: strict-origin-when-cross-origin
+x-frame-options: DENY
+permissions-policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+cross-origin-opener-policy: same-origin
+content-security-policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'
+cache-control: no-cache
+
+=== GET /icon-512.png
+HTTP/1.1 200 OK
+server: uvicorn
+content-type: image/png
+accept-ranges: bytes
+content-length: 16292
+last-modified: Sun, 13 Dec 2026 05:47:25 GMT
+etag: "77185e0058865dd93e4bf78dbcc3cf24"
+x-content-type-options: nosniff
+referrer-policy: strict-origin-when-cross-origin
+x-frame-options: DENY
+permissions-policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+cross-origin-opener-policy: same-origin
+content-security-policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'
+cache-control: no-cache
+
+=== GET /swagger-ui/swagger-ui.css
+HTTP/1.1 200 OK
+server: uvicorn
+content-type: text/css; charset=utf-8
+accept-ranges: bytes
+content-length: 185784
+last-modified: Sun, 13 Dec 2026 05:47:25 GMT
+etag: "c1d1fdb96ac41c112b8a74d6ff893557"
+x-content-type-options: nosniff
+referrer-policy: strict-origin-when-cross-origin
+x-frame-options: DENY
+permissions-policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+cross-origin-opener-policy: same-origin
+content-security-policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'
+cache-control: public, max-age=86400
+
+=== GET /api/v1/version
+HTTP/1.1 200 OK
+server: uvicorn
+content-length: 264
+content-type: application/json
+x-content-type-options: nosniff
+referrer-policy: strict-origin-when-cross-origin
+x-frame-options: DENY
+permissions-policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+cross-origin-opener-policy: same-origin
+content-security-policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'
+
+=== GET /api/docs
+HTTP/1.1 200 OK
+server: uvicorn
+content-length: 838
+content-type: text/html; charset=utf-8
+x-content-type-options: nosniff
+referrer-policy: strict-origin-when-cross-origin
+x-frame-options: DENY
+permissions-policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+cross-origin-opener-policy: same-origin
+content-security-policy: default-src 'self'; script-src 'self' 'sha256-TsjSCX4yUK50HmnZXTe4FVW3iPTz1cIqzuXQu1ozcFU=' 'sha256-PEy7qNbz/to1ZwN/9/l/9BEUu8nHhb13E+FXYF/WwsA='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'
+
+=== GET /docs/
+HTTP/1.1 200 OK
+server: uvicorn
+content-type: text/html; charset=utf-8
+accept-ranges: bytes
+content-length: 37088
+last-modified: Sun, 13 Dec 2026 05:47:06 GMT
+etag: "27d9f270349de9940e6fca92b3d1c330"
+x-content-type-options: nosniff
+referrer-policy: strict-origin-when-cross-origin
+x-frame-options: DENY
+permissions-policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+cross-origin-opener-policy: same-origin
+content-security-policy: default-src 'self'; script-src 'self' 'sha256-exqRXrW/0laiImCrTE8a70vxyyY10FJVIppytLf/dbY=' 'sha256-DrEMJJ29sL7vIloQzly+VUGMxKcBTMII+OfW7Y8AkG4=' 'sha256-/8wPdzX9q0NNJXyA5lzsLojXFpkeaXVxhbfkUOQaWy8=' 'sha256-/K9p2JtEqCycL2fSbEonMakkteWpAHv57x2wndLqMNo=' 'sha256-/nhm8p50KJxvwWLggwJ1OF8Xgq5W/b3iKECITLASfOg=' 'sha256-apoQPHefCNWjxbCm+HzVDOAW4CSVWhY7VylQjgOFyfk='; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; font-src 'self' https://fonts.gstatic.com; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'
+cache-control: no-cache
+
+=== GET /search
+HTTP/1.1 404 Not Found
+server: uvicorn
+content-length: 22
+content-type: application/json
+x-content-type-options: nosniff
+referrer-policy: strict-origin-when-cross-origin
+x-frame-options: DENY
+permissions-policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+cross-origin-opener-policy: same-origin
+content-security-policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'
+cache-control: no-cache
+

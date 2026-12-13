@@ -1,0 +1,27 @@
+# Local test variant of Caddyfile.acme's filearr handle: the stock caddy binary
+# has no layer4/cloudflare modules, so `tls internal` stands in for the DNS-01
+# wildcard and only the filearr.<domain> site + catch-all handle are kept.
+{
+	admin 127.0.0.1:2020
+	# never touch the host trust stores (without it caddy installs its root CA)
+	skip_install_trust
+	auto_https disable_redirects
+	servers {
+		protocols h1 h2
+	}
+}
+*.filearr.test:9443 {
+	bind 127.0.0.1
+	tls internal
+	@filearr host filearr.filearr.test
+	handle @filearr {
+		header Strict-Transport-Security "max-age=31536000"
+		encode zstd gzip
+		reverse_proxy {$FILEARR_APP_UPSTREAM:app:8000} {
+			header_up X-Filearr-Proxy-Trust {$FILEARR_PROXY_SHARED_SECRET}
+		}
+	}
+	handle {
+		respond "filearr: unknown host" 404
+	}
+}

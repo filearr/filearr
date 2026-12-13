@@ -38,7 +38,10 @@ const runAxe = async (all) => {
   return nodes;
 };
 const probe = async (page) => {
-  if (!(await page.evaluate(() => !!window.axe))) await page.addScriptTag({ path: axePath });
+  // P10: the app now sends an enforcing CSP (script-src 'self'), which blocks
+  // addScriptTag's inline <script>. Evaluate the source through the protocol
+  // instead (not subject to the page's CSP), so the page keeps its real policy.
+  if (!(await page.evaluate(() => !!window.axe))) await page.evaluate(fs.readFileSync(axePath, "utf8"));
   return page.evaluate(runAxe, allRules);
 };
 const click = (role, name) => async (p) => { await p.getByRole(role, { name, exact: true }).first().click({ timeout: 2000 }); };
