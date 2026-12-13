@@ -500,56 +500,70 @@ test("send expect headers: a 4xx still reads its (small) error body into ApiErro
   });
 });
 
-test("probeFile head: one HEAD, no body, cookie auth", async () => {
+test("probeFile: one HEAD, no body, cookie auth (every download target)", async () => {
   stub(() => new Response(null, { status: 200 }));
-  await probeFile({ path: "/exports/e1/download", filename: "f.csv", probe: "head" });
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, "/api/v1/exports/e1/download");
-  assert.equal(calls[0].init.method, "HEAD");
-  assert.equal(calls[0].init.credentials, "same-origin");
+  for (const path of ["/exports/e1/download", "/reports/x?format=csv", "/custom-reports/r/run?format=xlsx", "/system/backups/b"]) {
+    await probeFile({ path, filename: "f" });
+  }
+  assert.deepEqual(calls.map((c) => [c.init.method, c.url]), [
+    ["HEAD", "/api/v1/exports/e1/download"],
+    ["HEAD", "/api/v1/reports/x?format=csv"],
+    ["HEAD", "/api/v1/custom-reports/r/run?format=xlsx"],
+    ["HEAD", "/api/v1/system/backups/b"],
+  ]);
+  assert.ok(calls.every((c) => c.init.credentials === "same-origin"));
 });
 
-test("probeFile head: a failed HEAD (no body) is re-asked with a GET for the detail", async () => {
-  stub((_url, init) =>
-    init.method === "HEAD"
-      ? new Response(null, { status: 410 })
-      : jsonRes({ detail: "export artifact expired" }, 410),
-  );
-  await assert.rejects(
-    probeFile({ path: "/exports/e1/download", filename: "f.csv", probe: "head" }),
-    (e: unknown) => {
+for (const status of [403, 404, 409, 410, 422]) {
+  test(`probeFile: a HEAD ${status} (no body) is re-asked once with a GET for the detail`, async () => {
+    const timeouts: number[] = [];
+    AbortSignal.timeout = ((ms: number) => {
+      timeouts.push(ms);
+      return realTimeout.call(AbortSignal, ms);
+    }) as typeof AbortSignal.timeout;
+    stub((_url, init) =>
+      init.method === "HEAD" ? new Response(null, { status }) : jsonRes({ detail: "the server's detail" }, status),
+    );
+    await assert.rejects(probeFile({ path: "/reports/x?format=csv", filename: "f" }), (e: unknown) => {
       assert.ok(e instanceof ApiError);
-      assert.equal(errorMessage(e, { verb: "download this export" }), "export artifact expired");
+      assert.equal(e.status, status);
+      if (status !== 403 && status !== 404) assert.equal(errorMessage(e), "the server's detail");
       return true;
-    },
-  );
-  assert.deepEqual(calls.map((c) => c.init.method), ["HEAD", "GET"]);
-});
+    });
+    assert.deepEqual(calls.map((c) => c.init.method), ["HEAD", "GET"]);
+    assert.equal((calls[1].init.headers as Record<string, string>).Range, undefined);
+    assert.equal(timeouts[1], SLOW_TIMEOUT_MS);
+  });
+}
 
-test("probeFile head: a 401 is not re-asked (the session hook already ran)", async () => {
-  stub(() => new Response(null, { status: 401 }));
-  await assert.rejects(probeFile({ path: "/system/backups/b", filename: "b.dump", probe: "head" }), ApiError);
+for (const status of [401, 405, 500, 503]) {
+  test(`probeFile: a HEAD ${status} is surfaced as is (no second request)`, async () => {
+    stub(() => new Response(null, { status }));
+    await assert.rejects(probeFile({ path: "/exports/e1/download", filename: "f" }), (e: unknown) => {
+      assert.ok(e instanceof ApiError);
+      assert.equal(e.status, status);
+      return true;
+    });
+    assert.equal(calls.length, 1);
+  });
+}
+
+test("probeFile: a HEAD 429 keeps its Retry-After message, no second request", async () => {
+  stub(() => new Response(null, { status: 429, headers: { "retry-after": "7" } }));
+  await assert.rejects(probeFile({ path: "/exports/e1/download", filename: "f" }), (e: unknown) => {
+    assert.ok(e instanceof ApiError);
+    assert.match(errorMessage(e), /Try again in 7 s\./);
+    return true;
+  });
   assert.equal(calls.length, 1);
 });
 
-test("probeFile get-headers: one GET, no Range, slow timeout, caller's signal honoured", async () => {
-  const timeouts: number[] = [];
-  AbortSignal.timeout = ((ms: number) => {
-    timeouts.push(ms);
-    return realTimeout.call(AbortSignal, ms);
-  }) as typeof AbortSignal.timeout;
-  stub(() => new Response("a,b\n", { status: 200 }));
-  await probeFile({ path: "/reports/x?format=csv", filename: "x.csv", probe: "get-headers" });
-  assert.equal(calls[0].init.method, "GET");
-  assert.equal(calls[0].url, "/api/v1/reports/x?format=csv");
-  assert.equal((calls[0].init.headers as Record<string, string>).Range, undefined);
-  assert.deepEqual(timeouts, [SLOW_TIMEOUT_MS]);
-
+test("probeFile: the caller's signal cancels the probe", async () => {
   const ctl = new AbortController();
   ctl.abort();
   stub(hang);
   await assert.rejects(
-    probeFile({ path: "/reports/x?format=csv", filename: "x.csv", probe: "get-headers" }, ctl.signal),
+    probeFile({ path: "/reports/x?format=csv", filename: "f" }, ctl.signal),
     (e: unknown) => (e as Error).name === "AbortError",
   );
 });

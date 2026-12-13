@@ -3,33 +3,33 @@
 // ``<a download>`` (session cookie auth, no Blob, no object URL) after a probe
 // that surfaces an error inline. This module is the DOM-free part: the URL
 // (exactly the parameters the old blob request sent), the friendly filename,
-// and the probe each endpoint takes. Node-tested.
+// and which probe refusals are re-asked for their detail. Node-tested.
 //
-// Probe per endpoint (checked against the backend):
-//  - ``head``: the artifact endpoints (``/exports/{id}/download``,
-//    ``/system/backups/{name}``) serve a ``FileResponse`` and answer HEAD
-//    without auditing it (only a served body is a download). A failed HEAD has
-//    no body, so the caller re-asks with a GET for the error detail.
-//  - ``get-headers``: the report streams (``/reports/{id}``,
-//    ``/custom-reports/{id}/run``) generate their body and ignore Range; a GET
-//    whose body is cancelled as soon as the status line arrives. Every refusal
-//    (404/403/422) is raised before the stream starts, so the status is enough.
+// Probe: every one of these endpoints answers HEAD (backend P10-T6) with the
+// GET's dependencies and validation, and the download headers, without serving
+// the file, running the report or writing a download audit event. A HEAD error
+// has no body; ``shouldReaskForDetail`` picks the refusals worth one GET (whose
+// body is cancelled at the status line) to fetch the server's detail.
 
+import { API_BASE } from "./apiBase.ts";
 import { reportQuery, type ReportQueryMeta } from "./reportQuery.ts";
 
-/** Same base as api.ts ``API_BASE`` (kept literal: api.ts imports this module). */
-const API_BASE = "/api/v1";
 
 export type ExportFormat = "csv" | "ndjson" | "xml" | "xlsx";
-export type ProbeStrategy = "head" | "get-headers";
 
 export type DownloadTarget = {
   /** Path under ``API_BASE``, query included. */
   path: string;
   /** The ``download`` attribute: a fallback; the server's Content-Disposition wins. */
   filename: string;
-  probe: ProbeStrategy;
 };
+
+/** Refusals whose GET body carries a detail worth showing (state, expiry,
+ *  scope, validation): re-asked once. Not 401 (the session hook already ran),
+ *  429 (its Retry-After is on the HEAD), 5xx or 405: a second request there
+ *  adds load and, on a transient failure, could serve and audit a download. */
+const REASK = new Set([403, 404, 409, 410, 422]);
+export const shouldReaskForDetail = (status: number): boolean => REASK.has(status);
 
 /** The anchor's same-origin URL. */
 export const downloadUrl = (t: DownloadTarget): string => `${API_BASE}${t.path}`;
@@ -39,9 +39,12 @@ export function dayStamp(d: Date): string {
   return d.toISOString().slice(0, 10).replace(/-/g, "");
 }
 
-/** A report name made filesystem-safe for the fallback filename. */
-export function safeFileStem(name: string): string {
-  return name.replace(/[^\w.-]+/g, "_") || "report";
+/** A custom report's filename stem: an ASCII slug of its name, else
+ *  ``custom-<id>``. Same rule as the backend (``custom_reports.download_stem``),
+ *  whose Content-Disposition is what the browser actually uses. */
+export function safeFileStem(name: string, id: string): string {
+  const trim = (v: string) => v.replace(/^[._]+|[._]+$/g, "");
+  return trim(trim(name.replace(/[^A-Za-z0-9_.-]+/g, "_")).slice(0, 100)) || `custom-${id}`;
 }
 
 /** The query string shared by the JSON-page and download paths. */
@@ -64,12 +67,11 @@ export function exportDownload(ex: { id: string; format: string }): DownloadTarg
   return {
     path: `/exports/${ex.id}/download`,
     filename: `filearr-export-${ex.id}.${ex.format}`,
-    probe: "head",
   };
 }
 
 export function backupDownload(name: string): DownloadTarget {
-  return { path: `/system/backups/${encodeURIComponent(name)}`, filename: `${name}.dump`, probe: "head" };
+  return { path: `/system/backups/${encodeURIComponent(name)}`, filename: `${name}.dump` };
 }
 
 /** A canned report's streaming download. The query comes from ``reportQuery``
@@ -85,7 +87,6 @@ export function reportDownload(
   return {
     path: `/reports/${meta.id}${q}${q ? "&" : "?"}format=${format}`,
     filename: `filearr-${meta.id}-${dayStamp(today)}.${format}`,
-    probe: "get-headers",
   };
 }
 
@@ -93,7 +94,6 @@ export function reportDownload(
 export function customReportDownload(id: string, name: string, format: ExportFormat, today: Date): DownloadTarget {
   return {
     path: `/custom-reports/${id}/run?format=${format}`,
-    filename: `filearr-${safeFileStem(name)}-${dayStamp(today)}.${format}`,
-    probe: "get-headers",
+    filename: `filearr-${safeFileStem(name, id)}-${dayStamp(today)}.${format}`,
   };
 }

@@ -20,6 +20,7 @@ import type { About } from "./about";
 // dump are pure, so they are unit-tested on Node.
 import type { AgentAbout } from "./agentAbout";
 import { ApiError, NetworkError, parseRetryAfter } from "./apiErrors.ts";
+import { API_BASE } from "./apiBase.ts";
 import {
   backupDownload,
   customReportDownload,
@@ -27,6 +28,7 @@ import {
   exportDownload,
   reportDownload,
   reportQueryString,
+  shouldReaskForDetail,
   type DownloadTarget,
   type ExportFormat,
 } from "./downloads.ts";
@@ -72,7 +74,7 @@ export interface SearchResponse {
 }
 
 /** API base path (shared by fetch requests and the SSE EventSource URL). */
-export const API_BASE = "/api/v1";
+export { API_BASE };
 
 /** Immutable, content-addressed thumbnail URL for an item + tier (S12/P12).
  *  Used as an ``<img src>``; the session cookie authenticates it like any
@@ -512,21 +514,18 @@ export async function probeDownload(id: string): Promise<void> {
 
 /** P10 ruling 12: ask whether ``t`` is downloadable without downloading it, so
  *  a refusal surfaces as an ``ApiError`` (inline) instead of a failed browser
- *  download. ``head`` (artifact files): a HEAD, which the backend does not
- *  audit; a failed HEAD has no body, so it is re-asked once with a
- *  headers-only GET for the detail (not for a 401: the session hook ran).
- *  ``get-headers`` (generated report streams): a GET cancelled at the status
- *  line, with the report-run timeout. See ``downloads.ts``. */
+ *  download. A HEAD: the backend runs the GET's checks and answers the headers
+ *  without serving, running or auditing anything. A HEAD error has no body, so
+ *  a refusal that carries a useful detail (``shouldReaskForDetail``) is re-asked
+ *  once with a GET cancelled at the status line; anything else (401, 429 with
+ *  Retry-After, 5xx, 405) is surfaced as is. See ``downloads.ts``. */
 export async function probeFile(t: DownloadTarget, signal?: AbortSignal): Promise<void> {
-  if (t.probe === "head") {
-    try {
-      await send("HEAD", t.path, { expect: "headers", signal });
-      return;
-    } catch (e) {
-      if (!(e instanceof ApiError) || e.status === 401) throw e;
-    }
+  try {
+    await send("HEAD", t.path, { expect: "headers", signal });
+  } catch (e) {
+    if (!(e instanceof ApiError) || !shouldReaskForDetail(e.status)) throw e;
+    await send("GET", t.path, { expect: "headers", signal, timeoutMs: SLOW_TIMEOUT_MS });
   }
-  await send("GET", t.path, { expect: "headers", signal, timeoutMs: SLOW_TIMEOUT_MS });
 }
 
 /** Probe ``t``, then hand it to the browser: a same-origin ``<a download>``
