@@ -22,6 +22,7 @@ import {
   MAX_FRAME_CHARS,
   MAX_FRAMES,
   MAX_MESSAGE_CHARS,
+  MESSAGE_SCAN_CHARS,
   clientErrorsMarkdown,
   codeSpan,
   describeError,
@@ -49,7 +50,7 @@ test("redact strips URL query strings and keeps the frame position", () => {
 test("redact removes token-like substrings and Authorization values", () => {
   assert.equal(redact("bad token=abc123 here"), "bad token=[redacted] here");
   assert.equal(redact("api_key=XYZ;"), "api_key=[redacted];");
-  assert.equal(redact("access_token: abc.def"), "access_token: [redacted]");
+  assert.equal(redact("access_token=abc.def"), "access_token=[redacted]");
   assert.equal(redact("Authorization: Bearer abc.def.ghi"), "Authorization: [redacted]");
   assert.equal(redact("sent bearer eyJhbGciOi.x.y"), "sent Bearer [redacted]");
   assert.equal(redact("password=hunter2"), "password=[redacted]");
@@ -349,3 +350,60 @@ test("client error text stays literal: backticks cannot break out of the code", 
   assert.equal(md.match(/`{3,}/g)?.length, 2);
   assert.match(md, /at ` ` `evil` ` ` \(x\.js:1:1\)/);
 });
+
+test("redact: prose with a colon after a secret-looking word is left alone", () => {
+  for (const s of ["key: not found", "Unexpected token: <", "password: too short", "Missing secret: check the config"])
+    assert.equal(redact(s), s);
+});
+
+test("redact: Cookie / Set-Cookie headers", () => {
+  assert.equal(redact("Cookie: filearr_session=abc; theme=dark"), "Cookie: [redacted]");
+  assert.equal(redact("got Set-Cookie: s=1; HttpOnly"), "got Set-Cookie: [redacted]");
+});
+
+test("describeError flattens \\r\\n and bare \\r line breaks too", () => {
+  assert.equal(describeError("one\r\n  two\rthree \n four").message, "one two three four");
+});
+
+test("a secret just past the message cap is still redacted, not cut in half", () => {
+  const msg = "x".repeat(MAX_MESSAGE_CHARS - 10) + " token=abcdefghijklmnop";
+  assert.ok(msg.length < MESSAGE_SCAN_CHARS);
+  assert.ok(!describeError(msg).message.includes("abcdef"));
+});
+
+// Linear time: none of these may take more than a moment, however long the
+// thrown text. Each targets one pattern family with a 100k-char string that
+// a nested or unbounded quantifier would re-scan from every position.
+const ADVERSARIAL: [string, string][] = [
+  ["NAME prefix", "a-".repeat(50_000)],
+  ["NAME prefix, underscores", "a_".repeat(50_000) + "x"],
+  ["USERINFO scheme", "a.".repeat(50_000)],
+  ["USERINFO scheme + ://", "a.".repeat(50_000) + "://"],
+  ["USERINFO userinfo", "a://" + "b".repeat(100_000)],
+  ["BROWSE", "#/browse/" + "l".repeat(100_000)],
+  ["QUERY / FRAME_TAIL", "a?" + ":1".repeat(50_000)],
+  ["JSON secret", '"token":"'.repeat(11_000)],
+  ["header", "X-" + "a-".repeat(50_000)],
+  ["Authorization", "Authorization" + " ".repeat(100_000)],
+  ["whitespace", " ".repeat(100_000) + "x"],
+  ["line breaks", " \r\n".repeat(33_000)],
+];
+
+for (const [family, text] of ADVERSARIAL) {
+  test(`linear time (${family}): a 100k-char message is described in < 50 ms`, () => {
+    const e = new Error(text);
+    e.stack = `Error: x\n    at ${text}\n    at ${text}`;
+    describeError(e); // warm the regex compiler
+    const t0 = performance.now();
+    describeError(e);
+    describeError(text);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 50, `${family}: ${ms.toFixed(1)} ms`);
+  });
+  test(`linear time (${family}): redact() on the raw 100k chars stays bounded`, () => {
+    const t0 = performance.now();
+    redact(text);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 50, `${family}: ${ms.toFixed(1)} ms`);
+  });
+}
