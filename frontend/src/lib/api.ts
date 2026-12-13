@@ -20,7 +20,17 @@ import type { About } from "./about";
 // dump are pure, so they are unit-tested on Node.
 import type { AgentAbout } from "./agentAbout";
 import { ApiError, NetworkError, parseRetryAfter } from "./apiErrors.ts";
-import { reportQuery as buildReportQuery, type ReportQueryMeta } from "./reportQuery.ts";
+import {
+  backupDownload,
+  customReportDownload,
+  downloadUrl,
+  exportDownload,
+  reportDownload,
+  reportQueryString,
+  type DownloadTarget,
+  type ExportFormat,
+} from "./downloads.ts";
+import type { ReportQueryMeta } from "./reportQuery.ts";
 
 export type { About } from "./about";
 export type {
@@ -91,15 +101,15 @@ export type SendOpts = {
   headers?: Record<string, string>;
   signal?: AbortSignal;
   timeoutMs?: number;
-  expect?: "json" | "none" | "blob" | "text" | "response";
+  /** ``headers``: settle on the status line; a 2xx body is cancelled unread
+   *  (a non-2xx still reads its error body). Resolves like ``response``. */
+  expect?: "json" | "none" | "blob" | "text" | "response" | "headers";
 };
 
 /** What ``expect: "response"`` resolves: callers that need a status or a
  *  header (e.g. 200 vs 202, a count header) alongside the body. */
 export type SendResponse<T> = { status: number; headers: Headers; body: T | undefined };
 
-/** Downloads and exports stream large bodies; give them ten minutes. */
-const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
 /** Server-side heavy lifting (report runs, folder walks, live provider tests). */
 export const SLOW_TIMEOUT_MS = 120_000;
 
@@ -138,14 +148,14 @@ const isJsonType = (ct: string | null) => !!ct && /\bjson\b/i.test(ct);
 export async function send<T>(
   method: string,
   path: string,
-  opts: SendOpts & { expect: "response" },
+  opts: SendOpts & { expect: "response" | "headers" },
 ): Promise<SendResponse<T>>;
 // The fallback excludes "response" so a widened `expect` cannot slip a
 // SendResponse past the first overload typed as a bare T.
 export async function send<T>(
   method: string,
   path: string,
-  opts?: SendOpts & { expect?: Exclude<NonNullable<SendOpts["expect"]>, "response"> },
+  opts?: SendOpts & { expect?: Exclude<NonNullable<SendOpts["expect"]>, "response" | "headers"> },
 ): Promise<T>;
 export async function send<T>(method: string, path: string, opts: SendOpts = {}): Promise<T | SendResponse<T>> {
   const { body, signal, timeoutMs, expect = "json" } = opts;
@@ -159,7 +169,9 @@ export async function send<T>(method: string, path: string, opts: SendOpts = {})
       headers["Content-Type"] ??= "application/json";
     }
   }
-  const signals = [signal, AbortSignal.timeout(timeoutMs ?? 30_000)].filter(
+  // ``headers``: once the status line is in, this ends the body transfer.
+  const bodyCtl = expect === "headers" ? new AbortController() : undefined;
+  const signals = [signal, AbortSignal.timeout(timeoutMs ?? 30_000), bodyCtl?.signal].filter(
     (s): s is AbortSignal => s !== undefined,
   );
   let res: Response;
@@ -185,6 +197,12 @@ export async function send<T>(method: string, path: string, opts: SendOpts = {})
     }
     // Ruling 9: every non-2xx carries Retry-After (429 says when to retry).
     throw new ApiError(res.status, await res.text(), parseRetryAfter(res.headers.get("retry-after")));
+  }
+  if (bodyCtl) {
+    // Never read: the browser fetches the file itself (anchor download).
+    bodyCtl.abort();
+    void res.body?.cancel().catch(() => {});
+    return { status: res.status, headers: res.headers, body: undefined };
   }
   // Blob/text callers get the body as-is, even when it is empty.
   if (expect === "blob") return (await res.blob()) as T;
@@ -490,6 +508,40 @@ export async function probeDownload(id: string): Promise<void> {
     expect: "response",
     headers: { Range: "bytes=0-0" },
   });
+}
+
+/** P10 ruling 12: ask whether ``t`` is downloadable without downloading it, so
+ *  a refusal surfaces as an ``ApiError`` (inline) instead of a failed browser
+ *  download. ``head`` (artifact files): a HEAD, which the backend does not
+ *  audit; a failed HEAD has no body, so it is re-asked once with a
+ *  headers-only GET for the detail (not for a 401: the session hook ran).
+ *  ``get-headers`` (generated report streams): a GET cancelled at the status
+ *  line, with the report-run timeout. See ``downloads.ts``. */
+export async function probeFile(t: DownloadTarget, signal?: AbortSignal): Promise<void> {
+  if (t.probe === "head") {
+    try {
+      await send("HEAD", t.path, { expect: "headers", signal });
+      return;
+    } catch (e) {
+      if (!(e instanceof ApiError) || e.status === 401) throw e;
+    }
+  }
+  await send("GET", t.path, { expect: "headers", signal, timeoutMs: SLOW_TIMEOUT_MS });
+}
+
+/** Probe ``t``, then hand it to the browser: a same-origin ``<a download>``
+ *  (no ``target``) so the file streams to disk with the session cookie; no
+ *  Blob, no object URL. A cancel during the probe starts nothing. */
+async function streamDownload(t: DownloadTarget, signal?: AbortSignal): Promise<void> {
+  await probeFile(t, signal);
+  signal?.throwIfAborted();
+  const a = document.createElement("a");
+  a.href = downloadUrl(t);
+  a.download = t.filename;
+  a.rel = "noopener";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
 }
 
 // P3-T9 — related / near-duplicate items via the semantic vector. Returns 409
@@ -1679,11 +1731,10 @@ export const listBackups = () =>
     incomplete_note: string;
   }>("/system/backups");
 
-/** Download one bundle's Postgres dump (admin-scoped). Blob save, like
- *  `downloadExport`, so a failure surfaces as an error instead of a saved
- *  error page. */
+/** Download one bundle's Postgres dump (admin-scoped). Streamed to disk after
+ *  a probe, so a failure surfaces inline instead of as a saved error page. */
 export async function downloadBackup(name: string): Promise<void> {
-  await saveBlob(`/system/backups/${encodeURIComponent(name)}`, `${name}.dump`);
+  await streamDownload(backupDownload(name));
 }
 
 /** Override an editable task's schedule and/or toggle it (admin). Pass
@@ -2251,7 +2302,7 @@ export interface ReportMeta {
 
 /** The streaming machine-readable export formats (JSON stays the paginated
  *  envelope). Drives the Download dropdown + per-format file extension. */
-export type ExportFormat = "csv" | "ndjson" | "xml" | "xlsx";
+export type { ExportFormat };
 export const EXPORT_FORMATS: ExportFormat[] = ["csv", "ndjson", "xml", "xlsx"];
 
 export interface ReportPage {
@@ -2278,16 +2329,8 @@ export interface ReportRunOpts {
   thresholdDays?: number;
 }
 
-/** Build the query string shared by the JSON-page and CSV-download paths. */
-function reportQuery(opts: ReportRunOpts): string {
-  const qs = new URLSearchParams();
-  if (opts.limit != null) qs.set("limit", String(opts.limit));
-  if (opts.offset != null) qs.set("offset", String(opts.offset));
-  if (opts.libraryId) qs.set("library_id", opts.libraryId);
-  if (opts.thresholdDays != null) qs.set("threshold_days", String(opts.thresholdDays));
-  const s = qs.toString();
-  return s ? `?${s}` : "";
-}
+/** Build the query string shared by the JSON-page and download paths. */
+const reportQuery = reportQueryString;
 
 /** Run a canned report and return one JSON page. */
 export const runReport = (id: string, opts: ReportRunOpts = {}, signal?: AbortSignal) =>
@@ -2337,43 +2380,17 @@ export const folderTree = (
   });
 };
 
-/** Fetch ``path`` as a blob and save it as a download file. Central so every
- *  export goes send -> blob -> object URL -> synthetic click, with the long
- *  download timeout and an ``ApiError`` (not a saved error page) on failure. */
-async function saveBlob(path: string, filename: string, signal?: AbortSignal): Promise<void> {
-  const blob = await send<Blob>("GET", path, { expect: "blob", timeoutMs: DOWNLOAD_TIMEOUT_MS, signal });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
-}
-
-function stampToday(): string {
-  return new Date().toISOString().slice(0, 10).replace(/-/g, "");
-}
-
-/** Download a canned report in a chosen streaming format. Uses a blob fetch so
- *  the streamed body is saved, not rendered. The query comes from
- *  ``reportQuery`` (B2): ``limit`` only for a capped report, so an uncapped
- *  report's file holds the whole result, not one page. ``signal`` cancels a
- *  multi-minute stream. */
+/** Download a canned report in a chosen streaming format, streamed to disk
+ *  after a probe. The query comes from ``reportQuery`` (B2): ``limit`` only for
+ *  a capped report. ``signal`` cancels the probe (once the browser has the
+ *  download, its own download UI cancels it). */
 export async function downloadReport(
   meta: ReportQueryMeta & { id: string },
   format: ExportFormat,
   opts: { libraryId?: string; thresholdDays?: number | null } = {},
   signal?: AbortSignal,
 ): Promise<void> {
-  const q = reportQuery(buildReportQuery(meta, { ...opts, mode: "export" }));
-  const sep = q ? "&" : "?";
-  await saveBlob(
-    `/reports/${meta.id}${q}${sep}format=${format}`,
-    `filearr-${meta.id}-${stampToday()}.${format}`,
-    signal,
-  );
+  await streamDownload(reportDownload(meta, format, opts, new Date()), signal);
 }
 
 // --------------------------------------------------------------------------- //
@@ -2434,9 +2451,9 @@ export const listExports = (signal?: AbortSignal) =>
 
 export const getExport = (id: string) => request<ReportExport>(`/exports/${id}`);
 
-/** Fetch a finished export artifact and save it as a file. */
+/** Download a finished export artifact, streamed to disk after a probe. */
 export async function downloadExport(ex: ReportExport): Promise<void> {
-  await saveBlob(`/exports/${ex.id}/download`, `filearr-export-${ex.id}.${ex.format}`);
+  await streamDownload(exportDownload(ex));
 }
 
 // ---- Scheduled reports (P11-T9) ----
@@ -2889,10 +2906,9 @@ export async function downloadCustomReport(
   format: ExportFormat,
   signal?: AbortSignal,
 ): Promise<void> {
-  // The server sets a safe Content-Disposition filename; the client name is only
-  // a friendly default (sanitised for the filesystem).
-  const safe = name.replace(/[^\w.-]+/g, "_") || "report";
-  await saveBlob(`/custom-reports/${id}/run?format=${format}`, `filearr-${safe}-${stampToday()}.${format}`, signal);
+  // The server's Content-Disposition filename wins; the client name is only the
+  // anchor's fallback (sanitised for the filesystem).
+  await streamDownload(customReportDownload(id, name, format, new Date()), signal);
 }
 
 // --------------------------------------------------------------------------- //

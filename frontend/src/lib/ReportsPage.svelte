@@ -53,8 +53,8 @@
   let dlError = $state("");
   let loading = $state(false);
   let downloading = $state(false);
-  // The in-flight streaming download (B40): Cancel aborts it, and so does
-  // leaving the page.
+  // The download's probe in flight (B40; P10: the browser then streams the
+  // file itself): Cancel aborts it, and so does leaving the page.
   let downloadCtl: AbortController | null = null;
   let downloadOpen = $state(false);
   let showAllColumns = $state(false);

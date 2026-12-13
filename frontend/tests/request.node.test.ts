@@ -16,6 +16,7 @@ import {
   diagnoseLibrary,
   errorMessage,
   probeDownload,
+  probeFile,
   transferDownloadUrl,
   errorStatus,
   retryAllExtracts,
@@ -458,5 +459,97 @@ test("expect response: a non-2xx ApiError carries Retry-After too", async () => 
   await assert.rejects(
     send("POST", "/x", { expect: "response" }),
     (e: unknown) => e instanceof ApiError && e.status === 429 && e.retryAfter === 7,
+  );
+});
+
+// P10 ruling 12: `expect: "headers"` settles on the status line and never
+// reads the body; the abort that ends the body is internal.
+test("send expect headers: resolves status + headers, body cancelled unread", async () => {
+  let pulled = 0;
+  let cancelled = false;
+  let seen: AbortSignal | undefined;
+  stub((_url, init) => {
+    seen = init.signal ?? undefined;
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) {
+        pulled++;
+        c.enqueue(new Uint8Array(64 * 1024));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    }, { highWaterMark: 0 });
+    return new Response(body, { status: 200, headers: { "content-disposition": "attachment; filename=\"a.csv\"" } });
+  });
+  const r = await send("GET", "/reports/x?format=csv", { expect: "headers" });
+  assert.equal(r.status, 200);
+  assert.equal(r.body, undefined);
+  assert.equal(r.headers.get("content-disposition"), 'attachment; filename="a.csv"');
+  assert.ok(cancelled, "body stream cancelled");
+  assert.equal(pulled, 0, "no chunk read");
+  assert.equal(seen?.aborted, true, "request aborted once the headers arrived");
+});
+
+test("send expect headers: a 4xx still reads its (small) error body into ApiError", async () => {
+  stub(() => jsonRes({ detail: "format must be one of csv" }, 422));
+  await assert.rejects(send("GET", "/reports/x?format=nope", { expect: "headers" }), (e: unknown) => {
+    assert.ok(e instanceof ApiError);
+    assert.equal(e.status, 422);
+    assert.equal(errorMessage(e), "format must be one of csv");
+    return true;
+  });
+});
+
+test("probeFile head: one HEAD, no body, cookie auth", async () => {
+  stub(() => new Response(null, { status: 200 }));
+  await probeFile({ path: "/exports/e1/download", filename: "f.csv", probe: "head" });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "/api/v1/exports/e1/download");
+  assert.equal(calls[0].init.method, "HEAD");
+  assert.equal(calls[0].init.credentials, "same-origin");
+});
+
+test("probeFile head: a failed HEAD (no body) is re-asked with a GET for the detail", async () => {
+  stub((_url, init) =>
+    init.method === "HEAD"
+      ? new Response(null, { status: 410 })
+      : jsonRes({ detail: "export artifact expired" }, 410),
+  );
+  await assert.rejects(
+    probeFile({ path: "/exports/e1/download", filename: "f.csv", probe: "head" }),
+    (e: unknown) => {
+      assert.ok(e instanceof ApiError);
+      assert.equal(errorMessage(e, { verb: "download this export" }), "export artifact expired");
+      return true;
+    },
+  );
+  assert.deepEqual(calls.map((c) => c.init.method), ["HEAD", "GET"]);
+});
+
+test("probeFile head: a 401 is not re-asked (the session hook already ran)", async () => {
+  stub(() => new Response(null, { status: 401 }));
+  await assert.rejects(probeFile({ path: "/system/backups/b", filename: "b.dump", probe: "head" }), ApiError);
+  assert.equal(calls.length, 1);
+});
+
+test("probeFile get-headers: one GET, no Range, slow timeout, caller's signal honoured", async () => {
+  const timeouts: number[] = [];
+  AbortSignal.timeout = ((ms: number) => {
+    timeouts.push(ms);
+    return realTimeout.call(AbortSignal, ms);
+  }) as typeof AbortSignal.timeout;
+  stub(() => new Response("a,b\n", { status: 200 }));
+  await probeFile({ path: "/reports/x?format=csv", filename: "x.csv", probe: "get-headers" });
+  assert.equal(calls[0].init.method, "GET");
+  assert.equal(calls[0].url, "/api/v1/reports/x?format=csv");
+  assert.equal((calls[0].init.headers as Record<string, string>).Range, undefined);
+  assert.deepEqual(timeouts, [SLOW_TIMEOUT_MS]);
+
+  const ctl = new AbortController();
+  ctl.abort();
+  stub(hang);
+  await assert.rejects(
+    probeFile({ path: "/reports/x?format=csv", filename: "x.csv", probe: "get-headers" }, ctl.signal),
+    (e: unknown) => (e as Error).name === "AbortError",
   );
 });

@@ -303,8 +303,9 @@
     }
   }
 
-  // The streaming download in flight (one at a time across reports): Cancel
-  // aborts it, and so does leaving the page.
+  // The download's probe in flight (one at a time across reports; P10: the
+  // browser then streams the file itself): Cancel aborts it, and so does
+  // leaving the page.
   let downloadCtl: AbortController | null = null;
   let downloadingId = $state<string | null>(null);
   onDestroy(() => downloadCtl?.abort());
