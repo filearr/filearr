@@ -24,7 +24,10 @@ scripts, computed once at startup from the HTML the app actually serves:
 
 * the Swagger pages (``/api/docs``, ``/api/llm/v1/docs``) -- one init script;
 * the bundled mkdocs-material manual under ``/docs`` -- a handful of theme
-  bootstrap scripts, plus Google Fonts (material's default) for style/font.
+  bootstrap scripts, plus Google Fonts (material's default) for style/font,
+  and ``connect-src https://api.github.com`` for the theme's repository
+  widget (stars/forks/latest release). Mermaid is vendored into the site
+  (scripts/docs_mermaid.py), so no third-party script origin is allowed.
 """
 
 from __future__ import annotations
@@ -75,6 +78,8 @@ _BASE_DIRECTIVES: tuple[tuple[str, tuple[str, ...]], ...] = (
 SWAGGER_PAGES = frozenset({"/api/docs", "/api/llm/v1/docs"})
 _FONTS_CSS = "https://fonts.googleapis.com"
 _FONTS_FILES = "https://fonts.gstatic.com"
+#: mkdocs-material's repo widget (repo_url in mkdocs.yml) fetches from here.
+_GITHUB_API = "https://api.github.com"
 
 _WORKBOX_RE = re.compile(r"^/workbox-[A-Za-z0-9_-]+\.js$")
 
@@ -158,6 +163,7 @@ def csp_for(
                 "script-src": tuple(site_script_hashes),
                 "style-src": (_FONTS_CSS,),
                 "font-src": (_FONTS_FILES,),
+                "connect-src": (_GITHUB_API,),
             }
         )
     return MAIN_CSP

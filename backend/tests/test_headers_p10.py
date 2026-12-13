@@ -223,6 +223,25 @@ def test_docs_site_policy_hashes_and_material_fonts():
     assert "frame-ancestors 'none'" in csp
 
 
+def test_docs_site_policy_allows_github_api_and_no_third_party_script():
+    """P10 fix wave (I3): mermaid is vendored into the manual, so the docs
+    policy names no script CDN; only the repo widget's GitHub API is added,
+    and only on /docs."""
+    csp = security_headers("/docs/agents/", "enforce", [], site_script_hashes=["'sha256-s='"])[
+        "Content-Security-Policy"
+    ]
+    directives = {d.split()[0]: d.split()[1:] for d in csp.split("; ")}
+    assert directives["connect-src"] == ["'self'", "https://api.github.com"]
+    assert directives["script-src"] == ["'self'", "'sha256-s='"]
+    for host in ("unpkg", "jsdelivr", "cdnjs"):
+        assert host not in csp
+    for path in ("/", "/index.html", "/api/docs", "/assets/x.js", "/docsx"):
+        other = security_headers(
+            path, "enforce", ["'sha256-d='"], site_script_hashes=["'sha256-s='"]
+        )["Content-Security-Policy"]
+        assert "api.github.com" not in other, path
+
+
 def test_inline_script_hashes_skips_src_and_json_scripts():
     html = (
         '<script src="/x.js"></script>'
