@@ -1147,6 +1147,13 @@ async def backups_list() -> dict:
     "/system/backups/{name}",
     dependencies=[Depends(require_scope("admin"))],
 )
+# P10-T6 (ruling 12): the console probes with HEAD before its anchor download.
+# Same checks; FileResponse sends the headers only; not audited (no body).
+@router.head(
+    "/system/backups/{name}",
+    dependencies=[Depends(require_scope("admin"))],
+    include_in_schema=False,
+)
 async def backup_download(name: str, request: Request):
     """Stream one bundle's Postgres dump (admin).
 
@@ -1179,12 +1186,13 @@ async def backup_download(name: str, request: Request):
     if found is None:
         raise HTTPException(404, "backup not found")
     path, size = found
-    await audit.emit(
-        audit.BACKUP_DOWNLOADED,
-        request=request,
-        principal_id=audit.actor_id(request),
-        details={"bundle": name, "file_size_bytes": size},
-    )
+    if request.method != "HEAD":  # a HEAD probe serves no body: not a download
+        await audit.emit(
+            audit.BACKUP_DOWNLOADED,
+            request=request,
+            principal_id=audit.actor_id(request),
+            details={"bundle": name, "file_size_bytes": size},
+        )
     from filearr.headers import content_disposition
 
     return FileResponse(

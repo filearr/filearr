@@ -709,3 +709,58 @@ async def test_hygiene_reports_exportable_for_weekly_schedule(env):
         async with maker() as s:
             ex = await s.get(ReportExport, ex_id)
             assert ex.status == "complete" and ex.row_count is not None, key
+
+
+# --------------------------------------------------------------------------- #
+# P10-T6 (ruling 12): HEAD probe before the console's anchor download          #
+# --------------------------------------------------------------------------- #
+async def test_export_download_head_probes_without_body_or_audit(env, monkeypatch):
+    """The console probes with HEAD before handing the URL to an ``<a download>``.
+    HEAD runs every GET check (status, expiry, RBAC) and returns the download's
+    headers, but serves no body and so is not audited as a download."""
+    import uuid as _uuid
+
+    from filearr import audit
+
+    client, maker, settings = env
+    await _seed(maker, 3)
+
+    import filearr.tasks.reports as trep
+
+    async def _noop(_id):
+        return 1
+
+    monkeypatch.setattr(trep, "defer_export_job", _noop)
+    r = await client.post("/api/v1/reports/largest_files/export?format=csv")
+    export_id = r.json()["id"]
+
+    # Not ready yet: HEAD refuses exactly like GET (the console then re-asks
+    # with GET for the detail, since a HEAD error has no body).
+    r = await client.head(f"/api/v1/exports/{export_id}/download")
+    assert r.status_code == 409
+    assert r.content == b""
+
+    async with maker() as s:
+        await exports_mod.run_export(s, _uuid.UUID(export_id), settings)
+
+    emitted: list[str] = []
+    real_emit = audit.emit
+
+    async def _spy(event_type, *a, **kw):
+        emitted.append(event_type)
+        return await real_emit(event_type, *a, **kw)
+
+    monkeypatch.setattr(audit, "emit", _spy)
+
+    r = await client.head(f"/api/v1/exports/{export_id}/download")
+    assert r.status_code == 200
+    assert r.content == b""
+    assert r.headers["content-disposition"] == (
+        f'attachment; filename="filearr-export-{export_id}.csv"'
+    )
+    assert int(r.headers["content-length"]) > 0
+    assert emitted == []
+
+    r = await client.get(f"/api/v1/exports/{export_id}/download")
+    assert r.status_code == 200
+    assert emitted == [audit.REPORT_EXPORT_DOWNLOADED]

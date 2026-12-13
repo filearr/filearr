@@ -275,6 +275,39 @@ async def test_list_and_download_roundtrip(client):
     assert "filename*=" not in dl.headers["content-disposition"]
 
 
+async def test_head_probes_a_bundle_without_body_or_audit(client):
+    """P10-T6 (ruling 12): the console probes with HEAD before its anchor
+    download. Same checks and headers as GET, no body, and no
+    ``backup_downloaded`` event (nothing was downloaded)."""
+    from filearr import audit
+
+    c, maker, settings, monkeypatch, _ = client
+    _fake_exec(monkeypatch, payload=b"PGDMP-head")
+    async with maker() as session:
+        await backup.run_backup(session, settings)
+    name = (await c.get("/api/v1/system/backups")).json()["bundles"][0]["name"]
+
+    emitted: list[str] = []
+
+    async def _spy(event_type, *a, **kw):
+        emitted.append(event_type)
+
+    monkeypatch.setattr(audit, "emit", _spy)
+    r = await c.head(f"/api/v1/system/backups/{name}")
+    assert r.status_code == 200
+    assert r.content == b""
+    assert r.headers["content-length"] == str(len(b"PGDMP-head"))
+    assert r.headers["content-disposition"].endswith('.dump"')
+    assert emitted == []
+
+    r = await c.head("/api/v1/system/backups/filearr-20260101T000000Z")
+    assert r.status_code == 404
+
+    r = await c.get(f"/api/v1/system/backups/{name}")
+    assert r.status_code == 200
+    assert emitted == [audit.BACKUP_DOWNLOADED]
+
+
 async def test_download_404s_on_unknown_and_on_traversal(client):
     c, _maker, _settings, _mp, _tmp = client
     for name in ("filearr-20260101T000000Z", "..%2f..%2fetc%2fpasswd", "nonsense"):
