@@ -10,3 +10,5 @@ site/
 backend/__pycache__
 **/*.pyc
 archive/
+# Fetched and verified inside the docs stage, never copied from a checkout
+docs-site/assets/vendor/

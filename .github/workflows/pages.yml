@@ -6,6 +6,7 @@ on:
     paths:
       - "docs-site/**"
       - "mkdocs.yml"
+      - "scripts/docs_mermaid.py"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -37,8 +38,16 @@ jobs:
       - name: Install MkDocs Material
         run: pip install mkdocs-material
 
+      # Pinned, integrity-checked mermaid served from the site itself (no
+      # unpkg); see scripts/docs_mermaid.py. Same steps as the Dockerfile.
+      - name: Vendor mermaid
+        run: python scripts/docs_mermaid.py fetch
+
       - name: Build site (strict)
         run: mkdocs build --strict
+
+      - name: Check site loads only its own scripts
+        run: python scripts/docs_mermaid.py check site
 
       - name: Configure Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0

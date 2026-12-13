@@ -45,3 +45,6 @@ manifest.json.sig
 /agent/filearr-release
 /agent/filearr-release.exe
 debug.log
+
+# Vendored by scripts/docs_mermaid.py fetch at docs build time (pinned + integrity-checked)
+docs-site/assets/vendor/

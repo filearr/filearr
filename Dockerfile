@@ -55,7 +55,14 @@ WORKDIR /docs
 RUN pip install --no-cache-dir mkdocs-material
 COPY mkdocs.yml ./
 COPY docs-site/ ./docs-site/
-RUN python -m mkdocs build --strict
+# Mermaid is vendored, not loaded from unpkg (the /docs CSP allows no
+# third-party script): a pinned release, integrity-checked against the
+# committed sha512 (a mismatch fails the build), then the built site is checked
+# to load it and no external script.
+COPY scripts/docs_mermaid.py ./scripts/
+RUN python scripts/docs_mermaid.py fetch \
+ && python -m mkdocs build --strict \
+ && python scripts/docs_mermaid.py check site
 
 # ---- backend runtime ----
 # python:3.14.6-slim: every pinned C-extension dep ships cp314 wheels
