@@ -50,12 +50,29 @@ async def test_api_docs_serves_local_swagger_assets(app_factory):
         assert r.text == "// bundle"
 
 
-async def test_api_docs_cdn_fallback_without_static(app_factory):
+async def test_api_docs_cdn_fallback_without_static(app_factory, caplog):
     # bare cwd: no static/ dir at all — dev checkout behavior
-    async with _make_client(create_app()) as c:
+    import logging
+    import re
+
+    with caplog.at_level(logging.WARNING, logger="filearr.main"):
+        app = create_app()
+    assert any(
+        r.levelno == logging.WARNING and "CDN" in r.getMessage() for r in caplog.records
+    )
+    async with _make_client(app) as c:
         r = await c.get("/api/docs")
         assert r.status_code == 200, r.text
         assert "cdn.jsdelivr.net" in r.text
+        # P10-T1 hardening: the CSP admits only the exact package path the
+        # fallback page loads from, never the whole CDN host.
+        csp = r.headers["content-security-policy"]
+        cdn_sources = {t for t in re.split(r"[\s;]+", csp) if "jsdelivr" in t}
+        assert len(cdn_sources) == 1
+        (prefix,) = cdn_sources
+        assert re.fullmatch(r"https://cdn\.jsdelivr\.net/npm/swagger-ui-dist@[^/]+/", prefix)
+        for url in re.findall(r'(?:src|href)="(https://cdn\.jsdelivr\.net/[^"]+)"', r.text):
+            assert url.startswith(prefix), url
 
 
 async def test_bundled_docs_site_mount(app_factory):

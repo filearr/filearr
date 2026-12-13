@@ -7,6 +7,7 @@ create_app() with no DB (same wiring pattern as test_docs_serving.py).
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import re
@@ -107,6 +108,49 @@ def test_cache_control_304_keeps_the_class():
     assert cache_control_for("/assets/x-abc.js", 304) == IMMUTABLE
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/assets/../index.html",
+        "/assets/%2e%2e/index.html",
+        "/assets/%2E%2E/index.html",
+        "/swagger-ui/../sw.js",
+        "/workbox-1/../index.html",
+        "/api/../index.html",
+        "/api/v1/%2e%2e/%2e%2e/index.html",
+        "/docs/../index.html",
+        "/docs/%2e%2e/index.html",
+    ],
+)
+def test_dot_dot_paths_get_no_cache_and_the_main_csp(path):
+    # StaticFiles normalises the path, so /assets/../index.html serves the
+    # SHELL: it must never be classified by its raw prefix.
+    assert cache_control_for(path) == NO_CACHE
+    h = security_headers(path, "enforce", ["'sha256-d='"], site_script_hashes=["'sha256-s='"])
+    assert h["Content-Security-Policy"] == RULED_CSP
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("/assets/./index-abc.js", IMMUTABLE),
+        ("//assets/index-abc.js", IMMUTABLE),
+        ("/./sw.js", NO_CACHE),
+        ("//api/v1/version", None),
+        ("/api/./docs", None),
+    ],
+)
+def test_classification_uses_the_normalised_path(path, expected):
+    assert cache_control_for(path) == expected
+
+
+def test_normalised_docs_paths_keep_their_policy():
+    h = security_headers("//api/./docs", "enforce", ["'sha256-d='"])
+    assert "'sha256-d='" in h["Content-Security-Policy"]
+    h = security_headers("/docs/./x/", "enforce", [], site_script_hashes=["'sha256-s='"])
+    assert "'sha256-s='" in h["Content-Security-Policy"]
+
+
 # --------------------------------------------------------------------------- #
 # security_headers                                                             #
 # --------------------------------------------------------------------------- #
@@ -152,13 +196,20 @@ def test_swagger_pages_get_the_hash_policy(path):
     assert "'unsafe-inline'" not in csp.split("script-src", 1)[1].split(";", 1)[0]
 
 
-def test_swagger_cdn_fallback_allows_jsdelivr_only_on_the_docs_page():
-    csp = security_headers("/api/docs", "enforce", ["'sha256-x='"], swagger_cdn=True)[
+CDN_PREFIX = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/"
+
+
+def test_swagger_cdn_fallback_allows_only_the_package_path_on_the_docs_page():
+    csp = security_headers("/api/docs", "enforce", ["'sha256-x='"], swagger_cdn=CDN_PREFIX)[
         "Content-Security-Policy"
     ]
-    assert "script-src 'self' https://cdn.jsdelivr.net 'sha256-x='" in csp
-    assert "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net" in csp
-    main = security_headers("/", "enforce", ["'sha256-x='"], swagger_cdn=True)
+    assert f"script-src 'self' {CDN_PREFIX} 'sha256-x='" in csp
+    assert f"style-src 'self' 'unsafe-inline' {CDN_PREFIX}" in csp
+    # never the bare host: only that package path prefix
+    tokens = csp.replace(";", " ").split()
+    assert "https://cdn.jsdelivr.net" not in tokens
+    assert [t for t in tokens if "jsdelivr" in t] == [CDN_PREFIX, CDN_PREFIX]
+    main = security_headers("/", "enforce", ["'sha256-x='"], swagger_cdn=CDN_PREFIX)
     assert main["Content-Security-Policy"] == RULED_CSP
 
 
@@ -204,6 +255,13 @@ def test_content_disposition_non_ascii_has_fallback_and_rfc5987():
         'attachment; filename="Rapport ete _final_.csv"; '
         "filename*=UTF-8''Rapport%20%C3%A9t%C3%A9%20%22final%22.csv"
     )
+
+
+def test_content_disposition_validates_disposition():
+    assert content_disposition("a.pdf", "inline") == 'inline; filename="a.pdf"'
+    for bad in ("form-data", "attachment; x=1", "", "ATTACHMENT"):
+        with pytest.raises(ValueError):
+            content_disposition("a.pdf", bad)
 
 
 def test_content_disposition_strips_control_chars():
@@ -305,6 +363,75 @@ async def test_middleware_static_classes(site):
         assert r.status_code == 404
         assert r.headers["cache-control"] == NO_CACHE
         _assert_baseline(r)
+
+
+async def _raw_get(app, path: str) -> tuple[int, dict[bytes, list[bytes]], bytes]:
+    """Drive the app with a RAW scope path (httpx would normalise ``..`` away)."""
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "root_path": "",
+        "query_string": b"",
+        "headers": [(b"host", b"t")],
+        "client": ("127.0.0.1", 1),
+        "server": ("t", 80),
+    }
+    out: dict = {"headers": {}, "body": b""}
+    sent_request = False
+
+    async def receive():
+        # One request message, then block like a live connection (Starlette's
+        # disconnect listener would otherwise spin on repeated requests).
+        nonlocal sent_request
+        if not sent_request:
+            sent_request = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await asyncio.Event().wait()
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            out["status"] = message["status"]
+            for k, v in message["headers"]:
+                out["headers"].setdefault(k.lower(), []).append(v)
+        elif message["type"] == "http.response.body":
+            out["body"] += message.get("body", b"")
+
+    await app(scope, receive, send)
+    return out["status"], out["headers"], out["body"]
+
+
+@pytest.mark.parametrize("path", ["/assets/../index.html", "/docs/../index.html"])
+async def test_middleware_traversal_serving_the_shell_is_not_immutable(site, path):
+    status, headers, body = await _raw_get(create_app(), path)
+    if status == 200:
+        assert b"shell" in body  # StaticFiles really normalised it to the shell
+    assert headers[b"cache-control"] == [NO_CACHE.encode()]
+    assert headers[b"content-security-policy"] == [RULED_CSP.encode()]
+
+
+async def test_middleware_precomputes_policies(site, monkeypatch):
+    import filearr.headers as hdrs
+
+    app = create_app()
+
+    def _boom(*a, **k):
+        raise AssertionError("security_headers recomputed per request")
+
+    async with _client(app) as c:
+        # Starlette builds the middleware stack (and so the policies) on the
+        # first request; after that no policy is ever rebuilt.
+        await c.get("/")
+        monkeypatch.setattr(hdrs, "security_headers", _boom)
+        monkeypatch.setattr(hdrs, "csp_for", _boom)
+        monkeypatch.setattr(hdrs, "build_csp", _boom)
+        for p in ("/", "/api/docs", "/docs/", "/api/v1/version"):
+            r = await c.get(p)
+            assert "content-security-policy" in r.headers, p
 
 
 async def test_middleware_api_json_gets_security_but_no_cache_header(site):

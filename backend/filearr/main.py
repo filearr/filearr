@@ -104,6 +104,17 @@ async def lifespan(app: FastAPI):
     await proc_app.close_async()
 
 
+def swagger_cdn_prefix() -> str:
+    """The exact CDN directory FastAPI's default Swagger URLs load from (its
+    ``swagger_js_url`` default minus the file name, e.g.
+    ``https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/``), so the CSP fallback
+    follows FastAPI if it ever bumps the pinned major."""
+    import inspect
+
+    default = inspect.signature(get_swagger_ui_html).parameters["swagger_js_url"].default
+    return default.rsplit("/", 1)[0] + "/"
+
+
 def swagger_page(openapi_url: str, title: str, local_assets: bool) -> str:
     """The Swagger UI page HTML, rendered ONCE: the same text is served and
     hashed for the CSP (filearr.headers), so the hash always matches."""
@@ -143,6 +154,13 @@ def create_app() -> FastAPI:
     # back to FastAPI's default CDN URLs. Checked once — the image is
     # immutable.
     swagger_local = Path("static/swagger-ui/swagger-ui-bundle.js").is_file()
+    if not swagger_local:
+        logger.warning(
+            "Swagger UI assets are not bundled (static/swagger-ui/ missing): the API "
+            "docs pages load Swagger UI from the CDN %s, and their CSP allows that "
+            "path. Expected only in a dev checkout without a built frontend.",
+            swagger_cdn_prefix(),
+        )
     api_docs_page = swagger_page("/api/openapi.json", f"{app.title} - API docs", swagger_local)
 
     @app.get("/api/docs", include_in_schema=False)
@@ -197,7 +215,7 @@ def create_app() -> FastAPI:
         csp_mode=settings.csp_mode,
         docs_script_hashes=docs_hashes,
         site_script_hashes=site_script_hashes("docs-site-html"),
-        swagger_cdn=not swagger_local,
+        swagger_cdn=None if swagger_local else swagger_cdn_prefix(),
     )
     app.include_router(v1_router, prefix="/api/v1")
     # LLM tool facade: its OWN sub-app so /api/llm/v1/openapi.json is a trimmed

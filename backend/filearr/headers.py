@@ -32,11 +32,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
+import posixpath
 import re
 import unicodedata
 from collections.abc import Iterable, Sequence
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 IMMUTABLE = "public, max-age=31536000, immutable"
 NO_CACHE = "no-cache"
@@ -72,7 +73,6 @@ _BASE_DIRECTIVES: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 #: HTML pages rendered by FastAPI's Swagger helper (see main.swagger_page).
 SWAGGER_PAGES = frozenset({"/api/docs", "/api/llm/v1/docs"})
-_SWAGGER_CDN = "https://cdn.jsdelivr.net"
 _FONTS_CSS = "https://fonts.googleapis.com"
 _FONTS_FILES = "https://fonts.gstatic.com"
 
@@ -91,6 +91,23 @@ def build_csp(extra: dict[str, Sequence[str]] | None = None) -> str:
 MAIN_CSP = build_csp()
 
 
+def normalise_path(path: str) -> str | None:
+    """The path StaticFiles / the router will actually resolve, for header
+    classification: ``posixpath.normpath`` with exactly one leading ``/``
+    (``//assets/x`` and ``/assets/./x`` classify as ``/assets/x``).
+
+    ``None`` when any segment is ``..``, raw or percent-decoded: StaticFiles
+    normalises ``/assets/../index.html`` to the SHELL, so a traversal path must
+    never borrow the class of its raw prefix. Callers treat ``None`` as
+    ``no-cache`` + the main CSP."""
+    for candidate in (path, unquote(path)):
+        if ".." in candidate.replace("\\", "/").split("/"):
+            return None
+    norm = posixpath.normpath(path or "/")
+    norm = "/" + norm.lstrip("/")
+    return norm
+
+
 def _is_api(path: str) -> bool:
     return path == "/api" or path.startswith("/api/")
 
@@ -101,6 +118,10 @@ def _is_docs_site(path: str) -> bool:
 
 def cache_control_for(path: str, status: int = 200) -> str | None:
     """Cache-Control for a response to ``path`` (``None`` = leave it alone)."""
+    norm = normalise_path(path)
+    if norm is None:
+        return NO_CACHE
+    path = norm
     if _is_api(path):
         return None
     if status >= 300 and status != 304:
@@ -117,11 +138,19 @@ def csp_for(
     docs_script_hashes: Sequence[str],
     *,
     site_script_hashes: Sequence[str] = (),
-    swagger_cdn: bool = False,
+    swagger_cdn: str | None = None,
 ) -> str:
-    """The CSP value for ``path`` (independent of the enforce/report-only mode)."""
+    """The CSP value for ``path`` (independent of the enforce/report-only mode).
+
+    ``swagger_cdn``: the exact CDN path prefix the Swagger pages load from
+    when the vendored bundle is missing (dev fallback), e.g.
+    ``https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/``; ``None`` normally."""
+    norm = normalise_path(path)
+    if norm is None:
+        return MAIN_CSP
+    path = norm
     if path in SWAGGER_PAGES:
-        cdn = (_SWAGGER_CDN,) if swagger_cdn else ()
+        cdn = (swagger_cdn,) if swagger_cdn else ()
         return build_csp({"script-src": (*cdn, *docs_script_hashes), "style-src": cdn})
     if _is_docs_site(path):
         return build_csp(
@@ -140,7 +169,7 @@ def security_headers(
     docs_script_hashes: Sequence[str],
     *,
     site_script_hashes: Sequence[str] = (),
-    swagger_cdn: bool = False,
+    swagger_cdn: str | None = None,
 ) -> dict[str, str]:
     """Security headers for a response to ``path``.
 
@@ -222,7 +251,10 @@ def content_disposition(filename: str, disposition: str = "attachment") -> str:
     """``attachment; filename="<ascii>"`` plus, when the name is not plain ASCII,
     the RFC 5987 ``filename*=UTF-8''<pct-encoded>`` form. The quoted fallback
     keeps accented letters' base form and replaces anything else unsafe in a
-    quoted-string (non-ASCII, quotes, backslashes, control chars) with ``_``."""
+    quoted-string (non-ASCII, quotes, backslashes, control chars) with ``_``.
+    ``disposition`` must be ``attachment`` or ``inline`` (ValueError otherwise)."""
+    if disposition not in ("attachment", "inline"):
+        raise ValueError(f"disposition must be 'attachment' or 'inline', got {disposition!r}")
     folded = unicodedata.normalize("NFKD", filename)
     fallback = "".join(
         ch
@@ -256,39 +288,54 @@ class SecurityHeadersMiddleware:
         csp_mode: str = "enforce",
         docs_script_hashes: Iterable[str] = (),
         site_script_hashes: Iterable[str] = (),
-        swagger_cdn: bool = False,
+        swagger_cdn: str | None = None,
     ) -> None:
         self.app = app
-        self.csp_mode = csp_mode
-        self.docs_script_hashes = tuple(docs_script_hashes)
-        self.site_script_hashes = tuple(site_script_hashes)
-        self.swagger_cdn = swagger_cdn
+        # Every policy string is built ONCE here; a request only classifies its
+        # path and picks the precomputed header list. Representative paths:
+        # main, Swagger page, docs site.
+        docs = tuple(docs_script_hashes)
+        site = tuple(site_script_hashes)
+
+        def encoded(rep_path: str) -> tuple[tuple[bytes, bytes], ...]:
+            h = security_headers(
+                rep_path, csp_mode, docs, site_script_hashes=site, swagger_cdn=swagger_cdn
+            )
+            return tuple((k.lower().encode("latin-1"), v.encode("latin-1")) for k, v in h.items())
+
+        self._main = encoded("/")
+        self._swagger = encoded("/api/docs")
+        self._site = encoded("/docs/")
+
+    def _security_for(self, path: str) -> tuple[tuple[bytes, bytes], ...]:
+        norm = normalise_path(path)
+        if norm is None:
+            return self._main
+        if norm in SWAGGER_PAGES:
+            return self._swagger
+        if _is_docs_site(norm):
+            return self._site
+        return self._main
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
         path = scope.get("path") or "/"
+        security = self._security_for(path)
 
         async def send_wrapper(message) -> None:
             if message["type"] == "http.response.start":
                 headers = list(message.get("headers") or [])
                 present = {k.lower() for k, _v in headers}
-                wanted = security_headers(
-                    path,
-                    self.csp_mode,
-                    self.docs_script_hashes,
-                    site_script_hashes=self.site_script_hashes,
-                    swagger_cdn=self.swagger_cdn,
-                )
+                wanted = list(security)
                 cc = cache_control_for(path, message.get("status", 200))
                 if cc is not None:
-                    wanted["Cache-Control"] = cc
+                    wanted.append((b"cache-control", cc.encode("latin-1")))
                 added = False
-                for name, value in wanted.items():
-                    key = name.lower().encode("latin-1")
+                for key, value in wanted:
                     if key not in present:
-                        headers.append((key, value.encode("latin-1")))
+                        headers.append((key, value))
                         added = True
                 if added:
                     message = {**message, "headers": headers}
