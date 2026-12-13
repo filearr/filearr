@@ -13,7 +13,6 @@
 
 import type { BuildInfo } from "./api.ts";
 import { fmtBytes } from "./format.ts";
-import type { ErrorEntry } from "./errorLog.ts";
 
 export type AboutApplication = {
   app_version: string;
@@ -338,15 +337,9 @@ function link(text: string, url: string | null | undefined): string {
  * The whole stack as Markdown, for pasting into a bug report — which is the
  * realistic reason anyone opens this page and then reaches for the mouse.
  *
- * `now` is injectable so the output is deterministic under test. `errors` is
- * this tab's client error log (./errorLog, already redacted), oldest first.
+ * `now` is injectable so the output is deterministic under test.
  */
-export function aboutMarkdown(
-  a: About,
-  fe: FrontendStack | null,
-  now = new Date(),
-  errors: readonly ErrorEntry[] = [],
-): string {
+export function aboutMarkdown(a: About, fe: FrontendStack | null, now = new Date()): string {
   const app = a.application;
   const parts: string[] = [];
 
@@ -449,20 +442,5 @@ export function aboutMarkdown(
     ),
   );
 
-  parts.push("## Recent client errors");
-  parts.push(errors.length === 0 ? "None recorded in this tab." : clientErrorsMarkdown(errors));
-
   return parts.join("\n\n") + "\n";
-}
-
-/** One list item per entry: a header line, the message under it, and the
- *  stack frames indented far enough to render as a code block. */
-function clientErrorsMarkdown(errors: readonly ErrorEntry[]): string {
-  return errors
-    .flatMap((e) => [
-      `- ${e.at} · ${e.kind} · ${e.route}${e.count > 1 ? ` · ×${e.count}` : ""}`,
-      `  ${e.message}`,
-      ...e.stack.map((f) => `      ${f}`),
-    ])
-    .join("\n");
 }

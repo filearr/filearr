@@ -18,7 +18,17 @@ import {
   routeOf,
   type ErrorCapture,
 } from "../src/lib/errorCapture.ts";
-import { MAX_FRAME_CHARS, MAX_FRAMES, MAX_MESSAGE_CHARS, describeError, errorEntries, redact } from "../src/lib/errorLog.ts";
+import {
+  MAX_FRAME_CHARS,
+  MAX_FRAMES,
+  MAX_MESSAGE_CHARS,
+  clientErrorsMarkdown,
+  codeSpan,
+  describeError,
+  errorEntries,
+  redact,
+  type ErrorEntry,
+} from "../src/lib/errorLog.ts";
 
 // The capture buffer as About reads it: redacted entries.
 const entries = (log: ErrorCapture) => errorEntries(log.captured());
@@ -48,9 +58,57 @@ test("redact removes token-like substrings and Authorization values", () => {
 test("routeOf drops the query and the browse path", () => {
   assert.equal(routeOf({ pathname: "/", hash: "#/search?q=private" }), "/#/search");
   assert.equal(routeOf({ pathname: "/", hash: "#/admin/users" }), "/#/admin/users");
-  assert.equal(routeOf({ pathname: "/", hash: "" }), "/");
+  assert.equal(routeOf({ pathname: "/", hash: "" }), "/#/search");
   assert.equal(routeOf({ pathname: "/", hash: "#/browse/lib1/home%2Fme%2Ftaxes" }), "/#/browse/lib1/…");
   assert.equal(routeOf({ pathname: "/app/", hash: "#/jobs/queues?x=1" }), "/app/#/jobs/queues");
+  assert.equal(routeOf({ pathname: "/", hash: "#/browse/lib1/" }), "/#/browse/lib1/");
+});
+
+test("routeOf logs the page the app resolved, never an unknown first segment", () => {
+  // Anything typed after #/ that is not a page renders Search: log that.
+  assert.equal(routeOf({ pathname: "/", hash: "#/alice@example.com" }), "/#/search");
+  assert.equal(routeOf({ pathname: "/", hash: "#/my%20tax%20return" }), "/#/search");
+  // A page that takes no sub, with an extra segment, is an unknown route too.
+  assert.equal(routeOf({ pathname: "/", hash: "#/about/private-note" }), "/#/search");
+  // A sub-routed page with an unknown sub keeps only the page.
+  assert.equal(routeOf({ pathname: "/", hash: "#/admin/someone-typed-this" }), "/#/admin");
+});
+
+test("redact cuts a browse path inside text, encoded or not", () => {
+  assert.equal(redact("at #/browse/lib1/home%2Fme%2Ftaxes now"), "at #/browse/lib1/… now");
+  assert.equal(redact("http://h/#/browse/lib1/home/me/taxes.pdf failed"), "http://h/#/browse/lib1/… failed");
+  assert.equal(redact("(#/browse/lib1/a%2Fb)"), "(#/browse/lib1/…)");
+});
+
+test("redact: JSON-quoted secret keys", () => {
+  assert.equal(redact('{"api_key":"abc","x":1}'), '{"api_key":"[redacted]","x":1}');
+  assert.equal(redact('body {"token": "t.o.k"}'), 'body {"token": "[redacted]"}');
+  assert.equal(redact('{"password":"p\\"w"}'), '{"password":"[redacted]"}');
+});
+
+test("redact: hyphenated secret headers", () => {
+  assert.equal(redact("X-Api-Key: abc123"), "X-Api-Key: [redacted]");
+  assert.equal(redact("sent X-Auth-Token: zz.yy"), "sent X-Auth-Token: [redacted]");
+});
+
+test("redact: *_token= and *_key= suffixes", () => {
+  assert.equal(redact("csrf_token=abc"), "csrf_token=[redacted]");
+  assert.equal(redact("session_key=abc&x=1"), "session_key=[redacted]&x=1");
+  // A word that merely ends in "key" is not a secret name.
+  assert.equal(redact("monkey=banana"), "monkey=banana");
+});
+
+test("redact: password=, passwd=, secret=", () => {
+  assert.equal(redact("password=hunter2"), "password=[redacted]");
+  assert.equal(redact("passwd=hunter2"), "passwd=[redacted]");
+  assert.equal(redact("secret=s3"), "secret=[redacted]");
+});
+
+test("redact: URL userinfo", () => {
+  assert.equal(redact("GET https://bob:pa55@host.lan/x failed"), "GET https://[redacted]@host.lan/x failed");
+  assert.equal(redact("smb://user@nas/share"), "smb://[redacted]@nas/share");
+  // An address in a message without a scheme is left alone.
+  assert.equal(redact("mailto alice@example.com"), "mailto alice@example.com");
 });
 
 test("describeError: an Error keeps its name, a non-Error object keeps only its type", () => {
@@ -181,7 +239,7 @@ function fakeWindow() {
   };
 }
 
-test("installErrorLog records window errors, rejections and preload failures", () => {
+test("installErrorCapture records window errors, rejections and preload failures", () => {
   const win = fakeWindow();
   const log = createErrorCapture({ now: () => T0, route: () => "/#/about" });
   const off = installErrorCapture(win, log);
@@ -243,4 +301,51 @@ test("entries that differ only in what redaction removes merge, counts adding up
   assert.deepEqual(entries(log), [
     { at: new Date(T0 + 1000).toISOString(), route: "/#/search", kind: "rejection", message: "GET /api/v1/search failed", stack: [], count: 2 },
   ]);
+});
+
+// About's "Copy as Markdown" appends this section (P10 ruling 11).
+test("Recent client errors: 'None recorded' when the log is empty", () => {
+  assert.equal(clientErrorsMarkdown([]), "## Recent client errors\n\nNone recorded in this tab.\n");
+});
+
+test("Recent client errors lists time, kind, route, count, the message as code and frames fenced", () => {
+  const errors: ErrorEntry[] = [
+    {
+      at: "2026-08-10T11:59:00.000Z",
+      route: "/#/search",
+      kind: "render",
+      message: "TypeError: rows is not iterable",
+      stack: ["at SearchPage (http://h/assets/SearchPage-abc.js:1:2)", "at x (http://h/assets/x.js:3:4)"],
+      count: 3,
+    },
+    { at: "2026-08-10T11:59:30.000Z", route: "/#/jobs", kind: "rejection", message: "Error: a | b", stack: [], count: 1 },
+  ];
+  assert.equal(
+    clientErrorsMarkdown(errors),
+    [
+      "## Recent client errors",
+      "",
+      "- 2026-08-10T11:59:00.000Z · render · /#/search · ×3",
+      "  `TypeError: rows is not iterable`",
+      "  ```",
+      "  at SearchPage (http://h/assets/SearchPage-abc.js:1:2)",
+      "  at x (http://h/assets/x.js:3:4)",
+      "  ```",
+      "- 2026-08-10T11:59:30.000Z · rejection · /#/jobs",
+      "  `Error: a | b`",
+      "",
+    ].join("\n"),
+  );
+});
+
+test("client error text stays literal: backticks cannot break out of the code", () => {
+  assert.equal(codeSpan("plain *not bold*"), "`plain *not bold*`");
+  assert.equal(codeSpan("has `tick` and ``two``"), "``` has `tick` and ``two`` ```");
+  assert.equal(codeSpan("`edge"), "`` `edge ``");
+  const md = clientErrorsMarkdown([
+    { at: "2026-08-10T11:59:00.000Z", route: "/#/search", kind: "error", message: "m", stack: ["at ```evil``` (x.js:1:1)"], count: 1 },
+  ]);
+  // Only the opening and closing fences are runs of three backticks.
+  assert.equal(md.match(/`{3,}/g)?.length, 2);
+  assert.match(md, /at ` ` `evil` ` ` \(x\.js:1:1\)/);
 });

@@ -13,6 +13,8 @@
 //   * window "vite:preloadError" (kind "preload") — a lazy chunk that would
 //     not load (the reload itself is ./preloadGuard's job).
 
+import { routeFromHash } from "./routes.ts";
+
 export type ErrorKind = "error" | "rejection" | "render" | "preload";
 
 /** One captured occurrence (or a run of identical ones). `reason` is the raw
@@ -22,11 +24,17 @@ export type CapturedError = { at: number; route: string; kind: ErrorKind; reason
 
 export const ERROR_LOG_SIZE = 20;
 
-/** The route an error happened on: path plus hash, without the hash's query
- *  (search terms, filters), and with a browse route's folder path — a real
- *  file path — cut off. */
+/** The route an error happened on, as the app resolved it (./routes
+ *  routeFromHash): `#/<page>[/<sub>]`, so a hash's query (search terms,
+ *  filters) or an unknown first segment (anything typed after `#/`) is never
+ *  logged; a browse route keeps its library id and drops the folder path — a
+ *  real file path. */
 export function routeOf(loc: { pathname: string; hash: string }): string {
-  const hash = loc.hash.split("?")[0].replace(/^(#\/browse\/[^/]*\/).+$/, "$1…");
+  const r = routeFromHash(loc.hash);
+  const hash =
+    r.page === "browse"
+      ? `#/browse/${encodeURIComponent(r.browseLib)}/${r.browsePath ? "…" : ""}`
+      : `#/${r.page}${r.sub ? `/${r.sub}` : ""}`;
   return loc.pathname + hash;
 }
 

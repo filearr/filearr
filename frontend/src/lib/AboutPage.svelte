@@ -34,7 +34,7 @@
     type FrontendStack,
   } from "./about";
   import { errorCapture } from "./errorCapture";
-  import { errorEntries } from "./errorLog";
+  import { clientErrorsMarkdown, errorEntries } from "./errorLog";
 
   // BK-T1 key-fingerprint rows. Operator-facing names + the tooltip that
   // explains WHY a fingerprint of a secret is worth a row on this page at all.
@@ -78,7 +78,7 @@
 
   async function copyMarkdown() {
     if (!about) return;
-    const ok = await copyText(aboutMarkdown(about, frontend, new Date(), errorEntries(errorCapture.captured())));
+    const ok = await copyText(aboutMarkdown(about, frontend) + "\n" + clientErrorsMarkdown(errorEntries(errorCapture.captured())));
     copied = ok ? "Copied to the clipboard." : "Copy failed — select the text manually.";
     setTimeout(() => (copied = ""), 4000);
   }

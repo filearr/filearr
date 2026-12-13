@@ -1,5 +1,6 @@
 // Client error log (P10 ruling 11) — the redacted, bounded text About's
-// "Copy as Markdown" appends. Built on demand from ./errorCapture's raw
+// "Copy as Markdown" appends (clientErrorsMarkdown; kept here rather than in
+// ./about, whose module App.svelte pulls into the entry chunk). Built on demand from ./errorCapture's raw
 // buffer, so this module stays out of the entry chunk (only About loads it).
 //
 // The output is pasted into public bug reports, so each entry is deliberately
@@ -30,21 +31,37 @@ function cap(s: string, n: number): string {
   return s.length > n ? s.slice(0, n - 1) + "…" : s;
 }
 
+// A browse route inside text keeps its library id; the folder path after it
+// (encoded or not) is a real file path. Same cut as ./errorCapture.routeOf.
+const BROWSE = /(#\/browse\/[^/\s?#]*\/)[^\s)'"]+/g;
 // "?…" glued to something (a URL or a hash route), up to whitespace. A stack
 // frame's ":line:col)" after the query is kept, so the frame still points
 // somewhere. A sentence's "? " has nothing glued after it and survives.
 const QUERY = /(?<=\S)\?\S+/g;
 const FRAME_TAIL = /(?::\d+){1,2}\)?$|\)$/;
-const SECRET = /\b((?:access_token|refresh_token|api_key|apikey|token|password|secret)\s*[=:]\s*)[^\s&;,)'"]+/gi;
+// scheme://user:pass@host -> scheme://[redacted]@host
+const USERINFO = /\b([a-z][a-z\d+.-]*:\/\/)[^\s/@]+@/gi;
+// A secret-looking name: token, key, apikey, password, passwd, secret, alone
+// or as the last part of a longer name (csrf_token, session_key, X-Api-Key,
+// X-Auth-Token).
+const NAME = String.raw`(?:[\w-]*[_-])?(?:token|key|apikey|password|passwd|secret)`;
+// "api_key": "…" in a JSON body that ended up in a message.
+const JSON_SECRET = new RegExp(String.raw`("${NAME}"\s*:\s*)"(?:[^"\\]|\\.)*"`, "gi");
+// name=value, name: value (query fragments, headers, log lines).
+const SECRET = new RegExp(String.raw`\b(${NAME}\b\s*[=:]\s*)[^\s&;,)'"]+`, "gi");
 const AUTHORIZATION = /\bAuthorization\b\s*[:=]\s*(?:(?:Bearer|Basic|Token)\s+)?[^\s,;]+/gi;
 const BEARER = /\bBearer\s+[\w.~+/=-]+/gi;
 
-/** Remove URL query strings and token-like values from one line of text. */
+/** Remove browse paths, URL query strings, URL credentials and token-like
+ *  values from one line of text. */
 export function redact(text: string): string {
   return text
+    .replace(BROWSE, "$1…")
     .replace(QUERY, (q) => q.match(FRAME_TAIL)?.[0] ?? "")
+    .replace(USERINFO, "$1[redacted]@")
     .replace(AUTHORIZATION, "Authorization: [redacted]")
     .replace(BEARER, "Bearer [redacted]")
+    .replace(JSON_SECRET, '$1"[redacted]"')
     .replace(SECRET, "$1[redacted]");
 }
 
@@ -101,4 +118,28 @@ export function errorEntries(captured: readonly CapturedError[]): ErrorEntry[] {
     }
   }
   return out.slice(-ERROR_LOG_SIZE);
+}
+
+/** The "Recent client errors" section of About's Markdown dump, oldest first.
+ *  One list item per entry: a header line, the message as a code span, and
+ *  the stack frames in a fenced code block — all literal text, so nothing in
+ *  an error message renders as Markdown. Ends with a newline. */
+export function clientErrorsMarkdown(errors: readonly ErrorEntry[]): string {
+  const items = errors.flatMap((e) => [
+    `- ${e.at} · ${e.kind} · ${e.route}${e.count > 1 ? ` · ×${e.count}` : ""}`,
+    `  ${codeSpan(e.message)}`,
+    ...(e.stack.length
+      ? ["  ```", ...e.stack.map((f) => `  ${f.replace(/`{3,}/g, (m) => m.split("").join(" "))}`), "  ```"]
+      : []),
+  ]);
+  return `## Recent client errors\n\n${items.length ? items.join("\n") : "None recorded in this tab."}\n`;
+}
+
+/** `text` as a Markdown code span whose fence is longer than any backtick run
+ *  inside it (CommonMark), padded when the text starts or ends with one. */
+export function codeSpan(text: string): string {
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((r) => r.length));
+  const fence = "`".repeat(longest + 1);
+  const pad = text.startsWith("`") || text.endsWith("`") ? " " : "";
+  return `${fence}${pad}${text}${pad}${fence}`;
 }
