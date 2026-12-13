@@ -42,6 +42,7 @@
   import Select from "./Select.svelte";
   import RefreshCue from "./RefreshCue.svelte";
   import StateBlock from "./StateBlock.svelte";
+  import ScrollRegion from "./ScrollRegion.svelte";
   import { nextSort, sortRows, toggleDir, type SortState } from "./sort.ts";
 
   type Column = {
@@ -186,7 +187,11 @@
      regions, which would silence the loading/error StateBlock. -->
 <div class="relative {className}" aria-busy={refreshing}>
   <RefreshCue active={refreshing} />
-  <div class="hidden overflow-x-auto rounded-control border border-border {tableShown}">
+  <!-- A named, focusable scroll region (P10 fix wave, I2): a cell with
+       unbreakable content can still make the table wider than its box, and
+       keyboard users must be able to scroll it (axe
+       scrollable-region-focusable). Always on: harmless without overflow. -->
+  <ScrollRegion label="{caption} table" class="hidden rounded-control border border-border {tableShown}">
     <table class="w-full text-sm">
       <caption class={captionHidden ? "sr-only" : "px-3 py-2 text-left font-medium"}>{caption}</caption>
       <thead class="bg-surface-2 text-2xs uppercase tracking-wide text-muted">
@@ -243,7 +248,7 @@
         {/if}
       </tbody>
     </table>
-  </div>
+  </ScrollRegion>
 
   <!-- Below md (or lg, see stackBelow) the table would scroll sideways; each
        row becomes a card. The caption is hidden with the table, so it labels
