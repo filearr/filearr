@@ -10,6 +10,7 @@ Layers:
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -560,6 +561,11 @@ async def test_csv_formula_injection_guarded(api):
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("text/csv")
     assert "attachment" in r.headers["content-disposition"]
+    # P10-T1 (ruling 12): exact anchor-download filename.
+    assert re.fullmatch(
+        r'attachment; filename="filearr-largest_files-\d{8}\.csv"',
+        r.headers["content-disposition"],
+    ), r.headers["content-disposition"]
     body = r.text
     # the '=cmd...' path must be defanged with a leading single quote
     assert "'=cmd|calc.bin" in body

@@ -321,6 +321,11 @@ async def test_export_job_lifecycle_and_download(env):
     r = await client.get(f"/api/v1/exports/{export_id}/download")
     assert r.status_code == 200
     assert r.text.startswith("rel_path,library")
+    # P10-T1 (ruling 12): the browser downloads this via a plain anchor, so the
+    # filename rides Content-Disposition.
+    assert r.headers["content-disposition"] == (
+        f'attachment; filename="filearr-export-{export_id}.csv"'
+    )
 
     # list shows it
     r = await client.get("/api/v1/exports")

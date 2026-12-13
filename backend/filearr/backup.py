@@ -317,13 +317,14 @@ def build_manifest(
     read both, with ``complete: false`` and the explicit ``missing`` list that
     say what a container could not reach. The fingerprints are
     ``sha256(value)[:16]`` from :mod:`filearr.keyguard` — never values."""
-    from filearr import __version__, keyguard
+    from filearr import keyguard
+    from filearr.buildinfo import app_version
 
     return {
         "bundle_version": 1,
         "created_at": datetime.now(UTC).isoformat(),
         "created_by": "in-app (POST /system/backup)",
-        "app_version": __version__,
+        "app_version": app_version(),
         "alembic_head": alembic_head,
         "postgres_server_version": versions.get("server_version"),
         "pg_dump_version": versions.get("pg_dump_version"),

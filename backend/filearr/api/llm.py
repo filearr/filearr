@@ -17,6 +17,7 @@ import uuid as uuidlib
 from datetime import UTC, datetime
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import HTMLResponse
 from meilisearch_python_sdk.models.search import Hybrid
 from pydantic import BaseModel, Field
 from sqlalchemy import Select, and_, func, select
@@ -52,7 +53,23 @@ llm_app = FastAPI(
         "Role-gated tool facade for LLM clients. Authenticate with an LLM "
         "API key: 'Authorization: Bearer <key>'."
     ),
+    # P10-T1: FastAPI's default /docs + /redoc load from a CDN and run an
+    # inline script the CSP would block. /docs is served below from HTML that
+    # main.create_app() renders once (local Swagger assets) and hashes into the
+    # CSP; ReDoc is not served.
+    docs_url=None,
+    redoc_url=None,
 )
+
+#: Set by main.create_app() (see main.swagger_page); None until then.
+docs_page_html: str | None = None
+
+
+@llm_app.get("/docs", include_in_schema=False)
+async def llm_docs() -> HTMLResponse:
+    if docs_page_html is None:
+        raise HTTPException(404, "Not Found")
+    return HTMLResponse(docs_page_html)
 
 _SEARCH_ACTION = "search_metadata"
 

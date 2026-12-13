@@ -10,10 +10,11 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_swagger_ui_html
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from filearr import __version__
 from filearr.api import v1_router
+from filearr.buildinfo import app_version
 from filearr.config import get_settings
 from filearr.profiles import seed_profiles_to_db
 from filearr.search import ensure_index
@@ -103,6 +104,26 @@ async def lifespan(app: FastAPI):
     await proc_app.close_async()
 
 
+def swagger_page(openapi_url: str, title: str, local_assets: bool) -> str:
+    """The Swagger UI page HTML, rendered ONCE: the same text is served and
+    hashed for the CSP (filearr.headers), so the hash always matches."""
+    asset_kwargs = (
+        {
+            "swagger_js_url": "/swagger-ui/swagger-ui-bundle.js",
+            "swagger_css_url": "/swagger-ui/swagger-ui.css",
+            "swagger_favicon_url": "/favicon.ico",
+        }
+        if local_assets
+        else {}
+    )
+    return get_swagger_ui_html(
+        openapi_url=openapi_url,
+        title=title,
+        oauth2_redirect_url=None,
+        **asset_kwargs,
+    ).body.decode("utf-8")
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
     # docs_url/redoc_url are None because /api/docs is registered manually
@@ -111,7 +132,7 @@ def create_app() -> FastAPI:
     # documentation site mount.
     app = FastAPI(
         title="Filearr",
-        version=__version__,
+        version=app_version(),
         lifespan=lifespan,
         openapi_url="/api/openapi.json",
         docs_url=None,
@@ -122,24 +143,22 @@ def create_app() -> FastAPI:
     # back to FastAPI's default CDN URLs. Checked once — the image is
     # immutable.
     swagger_local = Path("static/swagger-ui/swagger-ui-bundle.js").is_file()
+    api_docs_page = swagger_page("/api/openapi.json", f"{app.title} - API docs", swagger_local)
 
     @app.get("/api/docs", include_in_schema=False)
     async def api_docs():
-        asset_kwargs = (
-            {
-                "swagger_js_url": "/swagger-ui/swagger-ui-bundle.js",
-                "swagger_css_url": "/swagger-ui/swagger-ui.css",
-                "swagger_favicon_url": "/favicon.ico",
-            }
-            if swagger_local
-            else {}
-        )
-        return get_swagger_ui_html(
-            openapi_url="/api/openapi.json",
-            title=f"{app.title} - API docs",
-            oauth2_redirect_url=None,
-            **asset_kwargs,
-        )
+        return HTMLResponse(api_docs_page)
+
+    # The LLM facade's own Swagger page (/api/llm/v1/docs), rendered the same
+    # way (local assets, hash-allowed init script) instead of FastAPI's CDN
+    # default. See filearr.api.llm.
+    from filearr.api import llm as llm_mod
+
+    llm_docs_page = swagger_page(
+        "/api/llm/v1/openapi.json", f"{llm_mod.llm_app.title} - API docs", swagger_local
+    )
+    llm_mod.docs_page_html = llm_docs_page
+
     # Rotated session cookies ride EVERY response (204s, downloads, SSE, error
     # responses) — pure ASGI, header-only, never buffers a body. See
     # security.SessionCookieMiddleware.
@@ -158,13 +177,33 @@ def create_app() -> FastAPI:
             allow_methods=["*"],
             allow_headers=["*"],
         )
+    # P10-T1: cache + security headers + CSP on EVERY response (API, SPA,
+    # docs, error responses), added last so it wraps the other middlewares
+    # too (an origin-check 403 carries them). The inline-script hashes are
+    # computed once here from the exact HTML the docs pages serve.
+    from filearr.headers import (
+        SecurityHeadersMiddleware,
+        inline_script_hashes,
+        site_script_hashes,
+    )
+
+    docs_hashes: list[str] = []
+    for page in (api_docs_page, llm_docs_page):
+        for h in inline_script_hashes(page):
+            if h not in docs_hashes:
+                docs_hashes.append(h)
+    app.add_middleware(
+        SecurityHeadersMiddleware,
+        csp_mode=settings.csp_mode,
+        docs_script_hashes=docs_hashes,
+        site_script_hashes=site_script_hashes("docs-site-html"),
+        swagger_cdn=not swagger_local,
+    )
     app.include_router(v1_router, prefix="/api/v1")
     # LLM tool facade: its OWN sub-app so /api/llm/v1/openapi.json is a trimmed
     # spec containing only the role-gated tools (OpenWebUI/mcpo import it
     # directly). See docs/research/llm-rag-integration.md.
-    from filearr.api.llm import llm_app
-
-    app.mount("/api/llm/v1", llm_app)
+    app.mount("/api/llm/v1", llm_mod.llm_app)
     # Bundled documentation site (mkdocs build baked into the image at
     # /app/docs-site-html) — the console Help links here so the manual works
     # offline / on-LAN. Must be mounted before the "/" SPA catch-all.

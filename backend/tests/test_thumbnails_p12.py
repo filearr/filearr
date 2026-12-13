@@ -536,6 +536,10 @@ async def test_serve_generates_grid_with_immutable_headers(env, tmp_path):
     assert r.headers["content-type"] == "image/webp"
     assert "immutable" in r.headers["cache-control"]
     assert r.headers["cache-control"].startswith("public, max-age=31536000")
+    # P10-T1: the headers middleware adds security headers but never overrides
+    # (or duplicates) the route's own Cache-Control.
+    assert r.headers.get_list("cache-control") == ["public, max-age=31536000, immutable"]
+    assert r.headers["x-content-type-options"] == "nosniff"
     assert r.headers["etag"].strip('"')  # ETag == cache_key, non-empty
     assert r.content[:4] == b"RIFF" and r.content[8:12] == b"WEBP"
 

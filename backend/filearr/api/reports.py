@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from filearr import db as _db
 from filearr.db import get_session
+from filearr.headers import content_disposition
 from filearr.models import Item, ItemStatus, Library
 from filearr.reports import (
     ALL_FORMATS,
@@ -450,7 +451,7 @@ def export_response(
     return StreamingResponse(
         body,
         media_type=FORMAT_CONTENT_TYPE[fmt],
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": content_disposition(filename)},
     )
 
 
@@ -510,7 +511,7 @@ def xlsx_response(
     return StreamingResponse(
         _body(),
         media_type=FORMAT_CONTENT_TYPE[XLSX_FORMAT],
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": content_disposition(filename)},
     )
 
 

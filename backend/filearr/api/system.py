@@ -8,8 +8,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from filearr import __version__, errors
-from filearr.buildinfo import build_info
+from filearr import errors
+from filearr.buildinfo import app_version, build_info
 from filearr.config import get_settings
 from filearr.db import get_session
 from filearr.embed_stats import semantic_snapshot
@@ -32,7 +32,7 @@ log = logging.getLogger("filearr.system")
 
 @router.get("/health")
 async def health() -> dict:
-    return {"status": "ok", "version": __version__}
+    return {"status": "ok", "version": app_version()}
 
 
 @router.get("/version")
@@ -47,7 +47,7 @@ async def version() -> dict:
     # without a frontend rebuild -- the Vite __SOURCE_URL__ is only the fallback.
     build = await run_in_threadpool(build_info)
     return {
-        "app_version": __version__,
+        "app_version": app_version(),
         "build": build,
         "source_url": get_settings().source_url,
         # P5-T1: whether the distributed-agent fleet surface is enabled (drives
@@ -1185,8 +1185,12 @@ async def backup_download(name: str, request: Request):
         principal_id=audit.actor_id(request),
         details={"bundle": name, "file_size_bytes": size},
     )
+    from filearr.headers import content_disposition
+
     return FileResponse(
-        path, media_type="application/octet-stream", filename=os.path.basename(path)
+        path,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": content_disposition(os.path.basename(path))},
     )
 
 

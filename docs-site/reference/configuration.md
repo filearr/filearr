@@ -60,6 +60,8 @@ to confirm a change actually reached the containers.
 | `FILEARR_CONFIG_DIR` | `/config` | Thumbnails, caches, models, exports, staging. |
 | `FILEARR_LOG_LEVEL` | `INFO` | Log verbosity. |
 | `FILEARR_SOURCE_URL` | GitHub repo URL | AGPL §13 "Source" link (point at your fork). |
+| `FILEARR_CSP_MODE` | `enforce` | Content-Security-Policy delivery: `enforce`, `report-only` (log violations, block nothing) or `off`. See [Security → Response headers](../security.md#response-headers). |
+| `FILEARR_VERSION` | *(set by the image)* | The version shown in the console and reported by `/api/v1/version`. Release images set it; when it is unset, the package version is used. |
 | `FILEARR_SECRET_KEY` | *(unset)* | Envelope key for alert-channel secret encryption (**required** for alerts; never auto-rotated). |
 | `FILEARR_PUBLIC_BASE_URL` | *(unset)* | Absolute prefix for export/report download links; blank = site-relative. Also counts as this instance's own origin for the [Origin check](../security.md#origin-check): set it when a reverse proxy rewrites `Host` or does not send `X-Forwarded-Proto`. |
 | `FILEARR_SHARE_MAP_PATH` | `/config/share-map.json` | Deploy-written share map for auto share locations. |

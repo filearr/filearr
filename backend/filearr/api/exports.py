@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from filearr import audit
 from filearr.config import get_settings
 from filearr.db import get_session
+from filearr.headers import content_disposition
 from filearr.models import ReportExport
 from filearr.reports import EXPORT_FORMATS, FORMAT_CONTENT_TYPE
 from filearr.security import PermissionContext, require_permission
@@ -227,4 +228,10 @@ async def download_export(
     )
     media = FORMAT_CONTENT_TYPE.get(ex.format, "application/octet-stream")
     filename = f"filearr-export-{ex.id}.{ex.format}"
-    return FileResponse(ex.artifact_path, media_type=media, filename=filename)
+    # Explicit header (filearr.headers.content_disposition): the console fetches
+    # this with a plain anchor download (P10 ruling 12), so the name rides here.
+    return FileResponse(
+        ex.artifact_path,
+        media_type=media,
+        headers={"Content-Disposition": content_disposition(filename)},
+    )

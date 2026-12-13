@@ -80,6 +80,33 @@ site's origin(s) in `FILEARR_ALLOWED_ORIGINS` (comma-separated
 `FILEARR_SESSION_COOKIE_SAMESITE=none`: every listed origin can make
 state-changing requests with a signed-in user's cookie.
 
+### Response headers and Content-Security-Policy {#response-headers}
+
+Filearr itself sets the security headers on every response, so they apply
+on the plain `:8484` port as well as behind Caddy:
+`X-Content-Type-Options: nosniff`,
+`Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: DENY`,
+a `Permissions-Policy` that turns off camera, microphone, geolocation,
+payment and USB, and `Cross-Origin-Opener-Policy: same-origin`. The bundled
+Caddy configurations add only `Strict-Transport-Security`, and only on their
+TLS sites.
+
+The console is also served with an enforcing `Content-Security-Policy`:
+scripts, styles, fonts, connections and workers come only from Filearr
+itself, and nothing may frame it. Images may also load from any `https:`
+host, so a custom map tile server works. The API docs page (`/api/docs`)
+and the bundled manual (`/docs`) allow only their own inline scripts, by
+hash.
+
+`FILEARR_CSP_MODE` switches the policy if a browser extension or a proxy
+that injects scripts breaks the console:
+
+| Value | Effect |
+|---|---|
+| `enforce` (default) | `Content-Security-Policy`: violations are blocked. |
+| `report-only` | `Content-Security-Policy-Report-Only`: violations are only logged in the browser console. Use it to find what is being blocked. |
+| `off` | No CSP header. The other headers are still sent. |
+
 ### Federated login (optional)
 
 - **OIDC SSO** — Authlib relying party (authorization-code + PKCE, JWKS ID-token

@@ -269,6 +269,10 @@ async def test_list_and_download_roundtrip(client):
     assert dl.status_code == 200
     assert dl.content == b"PGDMP-roundtrip"
     assert dl.headers["content-type"] == "application/octet-stream"
+    # P10-T1 (ruling 12): exact anchor-download filename (the dump's basename).
+    assert dl.headers["content-disposition"].startswith('attachment; filename="')
+    assert dl.headers["content-disposition"].endswith('.dump"')
+    assert "filename*=" not in dl.headers["content-disposition"]
 
 
 async def test_download_404s_on_unknown_and_on_traversal(client):

@@ -65,6 +65,14 @@ class Settings(BaseSettings):
     # __SOURCE_URL__ is only the fallback default). Override via FILEARR_SOURCE_URL.
     source_url: str = "https://github.com/filearr/filearr"
 
+    # P10-T1: Content-Security-Policy delivery (filearr.headers). ``enforce``
+    # sends ``Content-Security-Policy``; ``report-only`` sends the same policy
+    # as ``Content-Security-Policy-Report-Only`` (violations are logged in the
+    # browser console, nothing is blocked); ``off`` sends none. The escape hatch
+    # for a self-hoster whose browser extension or proxy injection trips the
+    # policy. The other security headers are sent in every mode.
+    csp_mode: str = "enforce"
+
     # --- Phase 6 identity/auth/RBAC (P6-T1) ----------------------------------
     # Interactive session cookie name + lifecycle. Postgres-backed sessions
     # (research §1.3), NOT stateless JWT, so revocation is O(1) (delete the row).
@@ -1437,6 +1445,15 @@ class Settings(BaseSettings):
                     f"FILEARR_{info.field_name.upper()}: {part!r} is not an IP address or CIDR"
                 ) from exc
         return v
+
+    @field_validator("csp_mode")
+    @classmethod
+    def _valid_csp_mode(cls, v: str) -> str:
+        allowed = ("enforce", "report-only", "off")
+        val = (v or "").strip().lower()
+        if val not in allowed:
+            raise ValueError(f"FILEARR_CSP_MODE must be one of {list(allowed)}, got {v!r}")
+        return val
 
     @field_validator("agent_auth_mode")
     @classmethod

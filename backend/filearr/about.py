@@ -50,8 +50,8 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from filearr import __version__, toolversions
-from filearr.buildinfo import build_info
+from filearr import toolversions
+from filearr.buildinfo import app_version, build_info
 from filearr.config import get_settings
 
 log = logging.getLogger(__name__)
@@ -74,7 +74,7 @@ def application_section(build: dict | None = None) -> dict:
     loop); both it and ``/version`` read the one cached ``build_info()``."""
     s = get_settings()
     return {
-        "app_version": __version__,
+        "app_version": app_version(),
         # Never-null identity of the running build (filearr.buildinfo).
         "build": build if build is not None else build_info(),
         "source_url": s.source_url,

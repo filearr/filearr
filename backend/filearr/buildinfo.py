@@ -112,12 +112,21 @@ def _fallback() -> dict:
     except OSError:
         built = None
     return {
-        "id": f"{__version__}+unidentified",
+        "id": f"{app_version()}+unidentified",
         "commit": None,
         "ref": None,
         "built_at": _iso(built),
         "source": "runtime",
     }
+
+
+def app_version() -> str:
+    """The version the running instance reports (``/version``, ``/health``,
+    About, backup manifests, the OpenAPI ``info.version``): the image's
+    ``FILEARR_VERSION`` (set by the Dockerfile from the release build arg) when
+    set and non-blank, else the package ``__version__``. Not cached: an env read
+    is cheap and tests flip it."""
+    return os.environ.get("FILEARR_VERSION", "").strip() or __version__
 
 
 @lru_cache(maxsize=1)

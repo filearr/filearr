@@ -13,6 +13,7 @@ Layers:
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -427,6 +428,11 @@ async def test_run_csv_streams_and_guards_formula(env):
     resp = await client.get(f"/api/v1/custom-reports/{rid}/run?format=csv")
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/csv")
+    # P10-T1 (ruling 12): exact anchor-download filename.
+    assert re.fullmatch(
+        rf'attachment; filename="filearr-custom-{rid}-\d{{8}}\.csv"',
+        resp.headers["content-disposition"],
+    ), resp.headers["content-disposition"]
     body = resp.text
     assert "rel_path,size" in body
     assert "'=danger.mkv" in body  # OWASP formula guard applied
