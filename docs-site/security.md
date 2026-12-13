@@ -88,8 +88,10 @@ on the plain `:8484` port as well as behind Caddy:
 `Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: DENY`,
 a `Permissions-Policy` that turns off camera, microphone, geolocation,
 payment and USB, and `Cross-Origin-Opener-Policy: same-origin`. The bundled
-Caddy configurations add only `Strict-Transport-Security`, and only on their
-TLS sites.
+Caddy adds only `Strict-Transport-Security`, and only on its real-certificate
+(`Caddyfile.acme`) sites. Which header comes from where, and what a reverse
+proxy of your own must not do: [Docker Compose → Security
+headers](deployment/docker-compose.md#security-headers).
 
 The console is also served with an enforcing `Content-Security-Policy`:
 scripts, styles, fonts, connections and workers come only from Filearr
@@ -106,6 +108,9 @@ that injects scripts breaks the console:
 | `enforce` (default) | `Content-Security-Policy`: violations are blocked. |
 | `report-only` | `Content-Security-Policy-Report-Only`: violations are only logged in the browser console. Use it to find what is being blocked. |
 | `off` | No CSP header. The other headers are still sent. |
+
+A custom map tile server must be on `https://` (or the same address as
+Filearr): a plain `http://` tile host is blocked by `enforce`.
 
 ### Federated login (optional)
 

@@ -192,6 +192,80 @@ headers. A proxy that rewrites `Host` to `app:8000`, or terminates TLS without
 `FILEARR_PUBLIC_BASE_URL=https://<the address you browse to>` instead. See
 [Security → Origin check](../security.md#origin-check).
 
+## Security headers {#security-headers}
+
+The **app** sets the browser security headers itself, on every response. So
+they are there on the plain `:8484` port as well as behind Caddy or your own
+proxy:
+
+| Header | Value | Set by |
+|---|---|---|
+| `X-Content-Type-Options` | `nosniff` | the app |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` | the app |
+| `X-Frame-Options` | `DENY` | the app |
+| `Permissions-Policy` | `camera=(), microphone=(), geolocation=(), payment=(), usb=()` | the app |
+| `Cross-Origin-Opener-Policy` | `same-origin` | the app |
+| `Content-Security-Policy` | see [`FILEARR_CSP_MODE`](#csp-mode) below | the app |
+| `Strict-Transport-Security` | `max-age=31536000` | Caddy, `Caddyfile.acme` only |
+
+The app also sets `Cache-Control` on the console's own files. Content-hashed
+`/assets/*` files are cached for a year. The page, the service worker and the
+manifest are revalidated on every load, so a new deploy is picked up.
+
+**HSTS comes only from Caddy, and only from the real-certificate
+(`Caddyfile.acme`) sites:** `filearr.<domain>` and `agents.<domain>`. It has
+no `includeSubDomains` or `preload`, because your other subdomains are not
+Filearr's to pin. The internal-CA site (`Caddyfile.internal`) does **not** send
+it, on purpose. A browser applies HSTS to a host name on every port. If it got
+HSTS from `https://tower:8443`, it would also force `http://tower:8484` and any
+other plain-HTTP service on `tower` to HTTPS for a year.
+
+### `FILEARR_CSP_MODE` {#csp-mode}
+
+The console ships with an **enforcing** Content-Security-Policy. Scripts,
+styles, fonts, connections and workers may come only from Filearr itself, and
+no other site may frame it. Set `FILEARR_CSP_MODE` in `.env` (the `app`
+service reads it; the worker serves no pages) and recreate the container with
+`docker compose up -d app`:
+
+| Value | Header sent | Use it when |
+|---|---|---|
+| `enforce` (default) | `Content-Security-Policy` | Always, unless something below applies. |
+| `report-only` | `Content-Security-Policy-Report-Only` | The console is blank or partly broken, or the map's background tiles do not appear. Nothing is blocked. Each violation is logged in the browser's developer console, so you can see what the policy would block. Fix the cause, then go back to `enforce`. |
+| `off` | none | Last resort only. The other headers above are still sent. |
+
+The usual causes of a violation are a browser extension that injects scripts
+into the page, or a reverse proxy that injects its own script or banner.
+
+!!! tip "Custom map tile servers must use HTTPS"
+    The policy's `img-src` allows `'self'`, `data:`, `blob:` and **any
+    `https:` host**. That is the one relaxed directive, so that you can point
+    the map's **Background tiles** at any tile server
+    ([details](../reference/api.md#map-view-in-the-console)). A tile URL on **plain `http://`** (a
+    LAN tile server, for example) is blocked. Serve the tiles over HTTPS, or
+    from the same address as Filearr, or set `FILEARR_CSP_MODE=report-only`
+    (or `off`).
+
+### Behind your own reverse proxy
+
+Do not **strip** these headers, and do not **add a second copy** of any of
+them. Many proxy templates offer a "security headers" option. Leave it off for
+the headers in the table above, because Filearr already sends them. Two
+`Content-Security-Policy` headers are both enforced, so the stricter one wins
+and can break the console. Two different `X-Frame-Options` values can make the
+browser ignore the header. Adding `Strict-Transport-Security` at your proxy is
+fine, because Filearr never sends it. Add it only on a host name that serves
+nothing but HTTPS.
+
+To check what reaches the browser:
+
+```bash
+curl -sI http://localhost:8484/ | grep -iE 'content-security|x-frame|nosniff|referrer|permissions|opener|cache-control'
+curl -sI https://filearr.example.com/ | grep -i strict-transport   # acme Caddy or your proxy only
+```
+
+See also [Security → Response headers](../security.md#response-headers).
+
 ## Verifying it works
 
 ```bash

@@ -50,4 +50,12 @@
 
 	# Give the poster/thumbnail and large-response paths room; homelab-scale.
 	encode zstd gzip
+
+	# P10: NO Strict-Transport-Security here, deliberately (Caddyfile.acme sends
+	# it on its dedicated filearr./agents. hostnames). HSTS pins a HOST, on every
+	# port: once a browser trusts this internal CA and sees HSTS for e.g.
+	# `tower`, it rewrites http://tower:8484 (the app's plain port, kept above)
+	# and every other plain-HTTP service on that LAN name to https:// for a year.
+	# The app sets all the other security headers itself (filearr/headers.py),
+	# so nothing else belongs here either -- never duplicate them.
 }

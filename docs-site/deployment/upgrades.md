@@ -138,6 +138,22 @@ account now syncs without credentials, and usually fails with a bind error
 in the sync results. Give each such endpoint its own `bind_dn` and
 `bind_password`.
 
+**The console now sends security headers and an enforcing
+Content-Security-Policy.** The app sets them itself, so the plain `:8484`
+port gets them too, and the `Caddyfile.acme` sites add
+`Strict-Transport-Security`. Two things can bite:
+
+- A map **Background tiles** URL on plain `http://` is now blocked. Move the
+  tile server to `https://`.
+- A browser extension or a reverse proxy that injects scripts into the page
+  can leave the console blank.
+
+**Action:** if the console misbehaves after the upgrade, set
+`FILEARR_CSP_MODE=report-only`, read the violations in the browser's
+developer console, fix the cause, and go back to `enforce`. If your own
+reverse proxy adds security headers, stop it adding the ones Filearr now
+sends. See [Docker Compose → Security headers](docker-compose.md#security-headers).
+
 Smaller API changes in the same release:
 
 - Publishing a config group while one of its rollouts is live is refused with

@@ -79,6 +79,12 @@
 
 	@filearr host filearr.{$FILEARR_TLS_DOMAIN}
 	handle @filearr {
+		# P10: HSTS is the ONE response header Caddy adds; the app sets every
+		# other security header itself (filearr/headers.py) so plain :8484 gets
+		# them too -- never duplicate those here. No includeSubDomains/preload:
+		# the operator's other subdomains are not ours to pin. Scoped to this
+		# handle so the unknown-host 404 below does not pin arbitrary names.
+		header Strict-Transport-Security "max-age=31536000"
 		encode zstd gzip
 		reverse_proxy {$FILEARR_APP_UPSTREAM:app:8000} {
 			# Proves to the backend this request transited our proxy, so it may
@@ -112,6 +118,10 @@ agents.{$FILEARR_TLS_DOMAIN} {
 			trust_pool file /step-root/certs/root_ca.crt
 		}
 	}
+
+	# P10: HSTS only (see the filearr handle above); agents are not browsers,
+	# but every TLS site that proxies the app sends it, for consistency.
+	header Strict-Transport-Security "max-age=31536000"
 
 	reverse_proxy {$FILEARR_APP_UPSTREAM:app:8000} {
 		header_up X-Filearr-Agent-Fp {http.request.tls.client.fingerprint}
