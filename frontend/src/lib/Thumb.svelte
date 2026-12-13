@@ -9,9 +9,21 @@
   // failure is final (thumbPolicy.shouldRetry). `onFail` fires once per item
   // when that placeholder is final (second failure, or not thumbable) so a
   // caller such as the detail preview can drop the box; rows keep it.
+  //
+  // P10 ruling 14: loads go through the app-wide thumbQueue (≤ 4 in flight),
+  // so a page of tiles never takes every HTTP/1.1 socket from the API. A Thumb
+  // asks for a slot only once its box is near the viewport (an
+  // IntersectionObserver with a 200px margin stands in for native
+  // `loading="lazy"`, which an <img> without a `src` cannot trigger), and sets
+  // the `src` only when granted. The slot is released on load or error, and
+  // on every abort path: the URL changes (the effect re-runs; a retry asks
+  // again) or the tile is removed, queued or loading. There is no `onabort`
+  // handler: after a `src` change a late abort of the old URL would release
+  // the new URL's slot.
   import { onDestroy } from "svelte";
   import { thumbUrl } from "./api";
   import { RETRY_DELAY_MS, placeholderText, retryUrl, shouldRetry, thumbable } from "./thumbPolicy";
+  import { thumbQueue, type ThumbTicket } from "./thumbQueue";
 
   interface Props {
     id: string;
@@ -55,15 +67,73 @@
   let loadedSrc = $state("");
   const loaded = $derived(wanted && loadedSrc === src && (phase === "first" || phase === "retrying"));
 
+  // Near the viewport (sticky, like native lazy: once requested, kept). An
+  // environment without IntersectionObserver loads at once.
+  let box = $state<HTMLElement | undefined>();
+  /** The nearest scrolling ancestor (null: the viewport). */
+  function scrollRoot(el: HTMLElement): Element | null {
+    for (let n = el.parentElement; n && n !== document.body; n = n.parentElement) {
+      if (/(auto|scroll)/.test(getComputedStyle(n).overflowY)) return n;
+    }
+    return null;
+  }
+  let near = $state(false);
+  $effect(() => {
+    if (!wanted || near || !box) return;
+    if (typeof IntersectionObserver === "undefined") {
+      near = true;
+      return;
+    }
+    // The margin must apply where the clipping happens: the Search grid
+    // scrolls inside its own box, and a viewport root's margin would not
+    // reach past that box's edge (tiles would load only once visible).
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          near = true;
+          io.disconnect();
+        }
+      },
+      { root: scrollRoot(box), rootMargin: "200px" },
+    );
+    io.observe(box);
+    return () => io.disconnect();
+  });
+
+  // The URL that holds a slot; the <img> renders only for it. One ticket per
+  // URL: the effect re-runs (releasing the old ticket) when `src` changes,
+  // the load leaves the first/retrying phase, or the tile goes away.
+  let grantedSrc = $state("");
+  let ticket: ThumbTicket | undefined;
+  const loading = $derived(wanted && near && (phase === "first" || phase === "retrying"));
+  $effect(() => {
+    if (!loading) return;
+    const url = src;
+    const t = thumbQueue.request(() => {
+      if (!destroyed) grantedSrc = url;
+    });
+    ticket = t;
+    return () => {
+      t.release();
+      if (ticket === t) ticket = undefined;
+    };
+  });
+  function releaseSlot() {
+    ticket?.release();
+    ticket = undefined;
+  }
+
   let timer: ReturnType<typeof setTimeout> | undefined;
   // An <img> being torn down (rows replaced by a new query) can still deliver
   // its load/error event after this component is destroyed; reading the
   // deriveds then is a Svelte derived_inert warning and the result is unused.
   let destroyed = false;
   function onLoad() {
+    releaseSlot();
     if (!destroyed) loadedSrc = src;
   }
   function onError() {
+    releaseSlot();
     if (destroyed) return;
     const key = base;
     if (phase === "first" && shouldRetry(category)) {
@@ -92,15 +162,14 @@
   });
 </script>
 
-<span class="relative flex shrink-0 items-center justify-center overflow-hidden bg-surface-3 {size} {rounded}">
+<span bind:this={box} class="relative flex shrink-0 items-center justify-center overflow-hidden bg-surface-3 {size} {rounded}">
   {#if !loaded}
     <span aria-hidden="true" class="text-2xs uppercase text-muted">{placeholderText(category)}</span>
   {/if}
-  {#if wanted && (phase === "first" || phase === "retrying")}
+  {#if loading && grantedSrc === src}
     <img
       {src}
       alt=""
-      loading="lazy"
       decoding="async"
       class="absolute inset-0 h-full w-full {fit === 'contain' ? 'object-contain' : 'object-cover'} {rounded}"
       onload={onLoad}
