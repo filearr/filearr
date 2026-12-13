@@ -8,6 +8,8 @@ import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, type Plugin } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
 
+import { shellOnly } from "./pwa/shell.ts";
+
 // Vite 8: Rolldown-based production builds by default.
 //
 // AGPL-3.0 §13: the running instance must offer users its Corresponding Source.
@@ -124,29 +126,59 @@ export default defineConfig({
     tailwindcss(),
     copySwaggerAssets(),
     VitePWA({
-      registerType: "autoUpdate",
+      // P10 ruling 5: updates are offered, not forced. src/lib/swUpdate.svelte.ts
+      // registers through virtual:pwa-register and shows the Reload toast; no
+      // bare registerSW.js is injected, and the SW waits until asked.
+      registerType: "prompt",
+      injectRegister: false,
       workbox: {
+        skipWaiting: false,
+        clientsClaim: true,
         // The SPA navigation fallback must never swallow server-rendered
         // surfaces: /api/** (REST + /api/docs + openapi.json + agent-dist)
         // and /docs/** (the bundled mkdocs manual). Without this denylist the
         // installed service worker answered /api/docs with the SPA shell.
+        navigateFallback: "index.html",
         navigateFallbackDenylist: [/^\/api(\/|$)/, /^\/docs(\/|$)/],
         // The vendored Swagger assets are copied after the bundle is written;
         // keep them out of the PWA precache (~1.5 MB, only needed on
         // /api/docs which the SW never handles anyway).
         globIgnores: ["swagger-ui/**"],
+        // P10 ruling 7: precache only the shell (what the built index.html
+        // loads, plus root files); see pwa/shell.ts. index.html is on disk by
+        // the time Workbox runs (closeBundle).
+        manifestTransforms: [
+          (entries) => shellOnly(entries, readFileSync(resolve(HERE, "dist/index.html"), "utf8")),
+        ],
+        // Every other hashed chunk is cached on first use. Hashed names never
+        // change content, so cache-first is safe; old ones age out.
+        runtimeCaching: [
+          {
+            urlPattern: ({ url, sameOrigin }) => sameOrigin && /^\/assets\/[^/]+\.(?:js|css)$/.test(url.pathname),
+            handler: "CacheFirst",
+            options: {
+              cacheName: "filearr-assets",
+              expiration: { maxEntries: 200, maxAgeSeconds: 30 * 24 * 60 * 60 },
+              // A missing chunk (404) or an error page is never stored.
+              cacheableResponse: { statuses: [200] },
+            },
+          },
+        ],
       },
       manifest: {
         name: "Filearr",
         short_name: "Filearr",
         description: "Unified media catalog & search",
-        theme_color: "#0f172a",
+        // The light theme's --surface (P10 ruling 9); the page's theme-color
+        // metas follow the painted theme.
+        theme_color: "#ffffff",
         display: "standalone",
         icons: [
-          { src: "/icon-192.png", sizes: "192x192", type: "image/png" },
-          { src: "/icon-512.png", sizes: "512x512", type: "image/png" },
+          { src: "/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
+          { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+          // P10 ruling 10: its own file, glyph inside the 80% safe zone.
           {
-            src: "/icon-512.png",
+            src: "/icon-maskable-512.png",
             sizes: "512x512",
             type: "image/png",
             purpose: "maskable",

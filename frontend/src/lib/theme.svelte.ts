@@ -45,9 +45,15 @@ export function renderTheme() {
   // Read the OS live rather than from `os` (which only feeds reactivity), and
   // without writing state: callers may be inside an effect.
   const resolved = resolveTheme(theme.mode, window.matchMedia(DARK_QUERY).matches);
+  // Same three writes as public/theme-boot.js (first paint), so taking over
+  // after mount changes nothing that is already right: no flicker.
   document.documentElement.classList.toggle("dark", resolved === "dark");
-  // Browser chrome (phone status/address bar) matches the page surface.
-  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", themeColor(resolved));
+  document.documentElement.style.colorScheme = resolved;
+  // Browser chrome (phone status/address bar) matches the page surface. Both
+  // media-paired metas get it: an explicit Light/Dark choice beats the OS.
+  for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
+    meta.setAttribute("content", themeColor(resolved));
+  }
   document.documentElement.style.setProperty("--accent", theme.accent);
   // Text on the accent flips to dark when the chosen accent is too pale for white.
   document.documentElement.style.setProperty("--accent-fg", onAccentColor(theme.accent));

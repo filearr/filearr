@@ -7,8 +7,16 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" href="/favicon.ico" sizes="48x48" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <!-- Browser chrome colour; theme.svelte.ts renderTheme() sets it per theme. -->
-    <meta name="theme-color" content="#ffffff" />
+    <!-- Native canvas/widgets follow the OS until theme-boot.js picks the
+         theme. Browser chrome colour per OS scheme (each theme's --surface);
+         theme-boot.js and theme.svelte.ts renderTheme() then set both to the
+         painted theme, so an explicit Light/Dark choice wins over the OS. -->
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#020617" media="(prefers-color-scheme: dark)" />
+    <!-- Blocking, before the CSS: first paint in the stored theme (P10 ruling
+         9). External (public/), never inline: the CSP is script-src 'self'. -->
+    <script src="/theme-boot.js"></script>
   </head>
   <body>
     <div id="app"></div>
