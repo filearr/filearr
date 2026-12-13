@@ -1306,7 +1306,7 @@
        on the table while it loads (dropped once the rows are in, so a short
        list leaves no gap). -->
   <DataTable
-    class="mt-3 {loaded ? '' : 'lg:min-h-64'}"
+    class="mt-3 {loaded || loadError ? '' : 'lg:min-h-64'}"
     caption="Libraries"
     captionHidden
     stackBelow="lg"

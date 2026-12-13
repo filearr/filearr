@@ -111,11 +111,6 @@ export const cachedProfile: SharedByKey<MetadataProfile | null> = sharedByKey((c
     }),
   );
 
-/** After a metadata profile changes (no in-app editor calls it yet). */
-export function invalidateProfiles(): void {
-  cachedProfile.reset();
-}
-
 /** GET /libraries, once per page load (Admin → Custom fields' library chips).
  *  LibrariesPage keeps its own polled list; this is for readers that only
  *  need names. */

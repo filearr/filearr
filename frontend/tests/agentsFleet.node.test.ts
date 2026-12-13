@@ -17,7 +17,12 @@ import {
   createEpochs,
   ALL_PARTS,
   createRefreshKinds,
-  runKind,
+  NO_PARTS,
+  partFailed,
+  partLoaded,
+  partsDismissed,
+  runParts,
+  sectionStatus,
   invalidated,
   lastPageStart,
   lastSeenText,
@@ -276,16 +281,96 @@ test("refreshKinds: a sub switch is taken once; a pending full refresh wins over
   assert.equal(k.take(), "poll");
 });
 
-test("runKind: every run is full until a full run has succeeded (P9 fix wave, 4b)", () => {
-  // Before the first successful full load, a poll or a sub switch must not
-  // stand in for it: only a full run may set `loaded`, so it loads every part.
-  assert.equal(runKind("poll", false), "full");
-  assert.equal(runKind("switch", false), "full");
-  assert.equal(runKind("full", false), "full");
-  // Once loaded, the kind passes through unchanged.
-  assert.equal(runKind("poll", true), "poll");
-  assert.equal(runKind("switch", true), "switch");
-  assert.equal(runKind("full", true), "full");
+// --- per-part loading (P10 ruling 15) ---------------------------------------
+// Each part tracks its own loaded flag and last error. A section renders once
+// ITS parts have loaded; a failing part errors only the sections that use it
+// and is retried on later runs — alone, beside the run's normal parts.
+
+/** A first full run in which every part but `failing` landed. */
+function firstLoad(failing: Partial<Record<string, string>>) {
+  let st = NO_PARTS;
+  for (const p of runParts("full", "fleet", st)) {
+    const msg = failing[p];
+    st = msg ? partFailed(st, p, msg) : partLoaded(st, p);
+  }
+  return st;
+}
+
+test("runParts: before anything has loaded, any run loads every part", () => {
+  // A poll or a sub switch must not stand in for the first load.
+  assert.deepEqual([...runParts("poll", "enroll", NO_PARTS)], [...ALL_PARTS]);
+  assert.deepEqual([...runParts("switch", "fleet", NO_PARTS)], [...ALL_PARTS]);
+  assert.deepEqual([...runParts("full", null, NO_PARTS)], [...ALL_PARTS]);
+});
+
+test("first load with one failing part: the other sections render", () => {
+  const st = firstLoad({ tokens: "Network error" });
+  assert.deepEqual(sectionStatus(st, "fleet"), { ready: true, error: "" });
+  assert.deepEqual(sectionStatus(st, "groups"), { ready: true, error: "" });
+  assert.deepEqual(sectionStatus(st, "rollouts"), { ready: true, error: "" });
+  // Only the section that reads tokens is held, with the part's error.
+  assert.deepEqual(sectionStatus(st, "enroll"), { ready: false, error: "Network error" });
+  assert.deepEqual(sectionStatus(st, null), { ready: true, error: "" });
+});
+
+test("a part shared by several sections errors each of them", () => {
+  const st = firstLoad({ groups: "HTTP 500" });
+  for (const sub of ["fleet", "enroll", "groups"] as const) {
+    assert.deepEqual(sectionStatus(st, sub), { ready: false, error: "HTTP 500" }, sub);
+  }
+  assert.deepEqual(sectionStatus(st, "rollouts"), { ready: true, error: "" });
+});
+
+test("one message per distinct error when several of a section's parts fail", () => {
+  const st = firstLoad({ tokens: "Network error", groups: "Network error" });
+  assert.equal(sectionStatus(st, "enroll").error, "Network error");
+  const st2 = firstLoad({ tokens: "Timed out", groups: "HTTP 500" });
+  assert.equal(sectionStatus(st2, "enroll").error, "Timed out · HTTP 500");
+});
+
+test("a poll requests only the failing part beyond the visible sub's parts", () => {
+  const st = firstLoad({ tokens: "Network error" });
+  assert.deepEqual([...runParts("poll", "fleet", st)], ["agents", "summary", "sweeps", "expanded", "tokens", "groups"]);
+  assert.deepEqual([...runParts("switch", "rollouts", st)], ["agents", "rollouts", "tokens"]);
+  assert.deepEqual([...runParts("poll", null, st)], ["tokens"]);
+  // A full run is still everything.
+  assert.deepEqual([...runParts("full", "fleet", st)], [...ALL_PARTS]);
+});
+
+test("no failure: the poll is exactly the sub's parts (no fan-out)", () => {
+  const st = firstLoad({});
+  for (const sub of ["fleet", "enroll", "groups", "rollouts", null] as const) {
+    assert.deepEqual([...runParts("poll", sub, st)], [...refreshParts("poll", sub)], String(sub));
+  }
+});
+
+test("recovery: the failing part lands, the section renders, the retry stops", () => {
+  let st = firstLoad({ tokens: "Network error" });
+  st = partLoaded(st, "tokens");
+  assert.deepEqual(sectionStatus(st, "enroll"), { ready: true, error: "" });
+  assert.deepEqual([...runParts("poll", "fleet", st)], [...refreshParts("poll", "fleet")]);
+});
+
+test("a later failure keeps the loaded data: the section stays ready with an error", () => {
+  let st = firstLoad({});
+  st = partFailed(st, "groups", "HTTP 503");
+  assert.deepEqual(sectionStatus(st, "groups"), { ready: true, error: "HTTP 503" });
+  // Retried by later polls, even from a sub that does not render it.
+  assert.equal(runParts("poll", "rollouts", st).has("groups"), true);
+  // Dismissing the sub's Alert clears its parts' errors (retries on its own poll).
+  st = partsDismissed(st, "groups");
+  assert.deepEqual(sectionStatus(st, "groups"), { ready: true, error: "" });
+});
+
+test("part updates are immutable (the controller stores them in $state)", () => {
+  const a = NO_PARTS;
+  const b = partLoaded(a, "agents");
+  assert.notEqual(a, b);
+  assert.deepEqual(a, NO_PARTS);
+  assert.equal(partLoaded(b, "agents"), b, "no change → same object");
+  // A failure after a load keeps the part loaded (its last good copy shows).
+  const c = partLoaded(partFailed(b, "agents", "x"), "rollouts");
+  assert.deepEqual(sectionStatus(c, "rollouts"), { ready: true, error: "x" });
 });
 
 test("lastPageStart: the offset of the final page, 0 for an empty list", () => {

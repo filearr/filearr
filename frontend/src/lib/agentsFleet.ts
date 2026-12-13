@@ -9,7 +9,8 @@
 //  - the purge cascade is offered on the `agent_owns_data` code (M22);
 //  - per-agent command history rows and the keyset head merge (I21);
 //  - the agents-table paging offsets and the id-list checkbox edits (P9 4a);
-//  - what a refresh loads per sub: partsForSub / refreshParts (P9 4b).
+//  - what a refresh loads per sub: partsForSub / refreshParts (P9 4b), and
+//    per-part loaded/error state: runParts / sectionStatus (P10 ruling 15).
 
 import type { AgentCommandOut, AgentStatus } from "./api";
 import type { AgentsSub } from "./routes";
@@ -252,12 +253,61 @@ export function createRefreshKinds() {
   };
 }
 
-/** The kind a run actually loads. Until a FULL run has succeeded (`loaded`),
- *  every run is full: a poll or a sub switch loads only the visible sub's
- *  parts, so it must not stand in for the first load — only a full run sets
- *  `loaded`, which the other subs read as "my data is here". */
-export function runKind(kind: RefreshKind, loaded: boolean): RefreshKind {
-  return loaded ? kind : "full";
+// --- per-part loading (P10 ruling 15) ---------------------------------------
+
+/** What has loaded, per part: `loaded` = the part has landed at least once
+ *  (its data is on screen); `errors` = the part's last load failed (a later
+ *  success clears it). Immutable — the controller keeps it in `$state`. */
+export type PartState = {
+  readonly loaded: readonly RefreshPart[];
+  readonly errors: Readonly<Partial<Record<RefreshPart, string>>>;
+};
+
+export const NO_PARTS: PartState = { loaded: [], errors: {} };
+
+const needsRetry = (st: PartState, p: RefreshPart) => !st.loaded.includes(p) || p in st.errors;
+
+/** The parts one run loads, in ALL_PARTS order: the kind's own parts
+ *  (`refreshParts`) plus every part that has not loaded yet or whose last
+ *  load failed. Before anything has loaded that is every part, so a poll or
+ *  a sub switch never stands in for the first load; afterwards a failing part
+ *  is retried alone, beside the normal parts — no fan-out. */
+export function runParts(kind: RefreshKind, sub: AgentsSub | null, st: PartState): ReadonlySet<RefreshPart> {
+  const base = refreshParts(kind, sub);
+  return new Set(ALL_PARTS.filter((p) => base.has(p) || needsRetry(st, p)));
+}
+
+/** `st` with `part` landed: loaded, and its error cleared. */
+export function partLoaded(st: PartState, part: RefreshPart): PartState {
+  if (st.loaded.includes(part) && !(part in st.errors)) return st;
+  const { [part]: _drop, ...errors } = st.errors;
+  return { loaded: st.loaded.includes(part) ? st.loaded : [...st.loaded, part], errors };
+}
+
+/** `st` with `part`'s load failed: its error set; a part that loaded before
+ *  stays loaded (its last good copy is still shown). */
+export function partFailed(st: PartState, part: RefreshPart, message: string): PartState {
+  return { loaded: st.loaded, errors: { ...st.errors, [part]: message } };
+}
+
+/** `st` without the errors of `sub`'s parts (its Alert was dismissed). A
+ *  part that never loaded keeps its error: its section has nothing else to
+ *  show. */
+export function partsDismissed(st: PartState, sub: AgentsSub | null): PartState {
+  const errors = { ...st.errors };
+  for (const p of partsForSub(sub)) if (st.loaded.includes(p)) delete errors[p];
+  return { loaded: st.loaded, errors };
+}
+
+/** A section's state: `ready` once every part it renders has loaded; `error`
+ *  = its parts' distinct error messages (empty when none failed). The page
+ *  shows the section while `ready || !error` (its own loading states cover
+ *  the first load), an error block with Retry in its place while `!ready &&
+ *  error`, and an Alert over the kept data while `ready && error`. */
+export function sectionStatus(st: PartState, sub: AgentsSub | null): { ready: boolean; error: string } {
+  const parts = partsForSub(sub);
+  const msgs = [...new Set(parts.map((p) => st.errors[p]).filter((m): m is string => !!m))];
+  return { ready: parts.every((p) => st.loaded.includes(p)), error: msgs.join(" · ") };
 }
 
 // --- paging and id-list editing (P9 Task 4a: moved verbatim from the page) ----

@@ -11,7 +11,7 @@
   } from "./api";
   import { encodeSearchHash } from "./searchparams";
   import { bucketLabel, compactCount, fillTimeline } from "./timelineFill";
-  import { Alert, Select, StateBlock } from "./ui";
+  import { Alert, RefreshCue, Select, StateBlock } from "./ui";
 
   // ------------------------------------------------------------------ //
   // P3-T14 — timeline browsing. A date histogram over item mtime (month //
@@ -166,8 +166,9 @@
          height is proportional to its item count; labels sit beneath. A
          refresh keeps the old bars on screen, marked busy. -->
     <div
-      class="relative mt-3 overflow-x-auto rounded-control border border-border p-4 {loading ? 'opacity-60' : ''}"
+      class="relative mt-3 overflow-x-auto rounded-control border border-border p-4"
       aria-busy={loading}>
+      <RefreshCue active={loading} />
       <div class="flex items-end gap-1" style="min-height: 200px;">
         {#each filled.buckets as b (b.start_epoch)}
           {#if b.count}

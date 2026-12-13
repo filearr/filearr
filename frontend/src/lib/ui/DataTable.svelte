@@ -40,6 +40,7 @@
   import type { Snippet } from "svelte";
   import Button from "./Button.svelte";
   import Select from "./Select.svelte";
+  import RefreshCue from "./RefreshCue.svelte";
   import StateBlock from "./StateBlock.svelte";
   import { nextSort, sortRows, toggleDir, type SortState } from "./sort.ts";
 
@@ -184,11 +185,7 @@
 <!-- aria-busy only while stale rows are shown: a busy subtree mutes live
      regions, which would silence the loading/error StateBlock. -->
 <div class="relative {className}" aria-busy={refreshing}>
-  <!-- Refresh cue: overlaid (absolute) so it never moves the layout, and a bar
-       rather than an opacity dim so the rows keep their text contrast. -->
-  {#if refreshing}
-    <div aria-hidden="true" class="pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 rounded-full bg-accent motion-safe:animate-pulse"></div>
-  {/if}
+  <RefreshCue active={refreshing} />
   <div class="hidden overflow-x-auto rounded-control border border-border {tableShown}">
     <table class="w-full text-sm">
       <caption class={captionHidden ? "sr-only" : "px-3 py-2 text-left font-medium"}>{caption}</caption>

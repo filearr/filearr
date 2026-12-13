@@ -553,34 +553,6 @@ export interface SimilarResponse {
 export const similarItems = (id: string, limit = 10) =>
   request<SimilarResponse>(`/items/${id}/similar?limit=${limit}`);
 
-// P3-T8 — the /stats semantic coverage section (present but disabled=false when
-// FILEARR_SEMANTIC_ENABLED is off). Since 2026-11-02 the counts come from a
-// server-side stale-while-revalidate cache: they are `null` until the first
-// background count finishes (`pending_refresh: true` while it runs) — render
-// that as "computing…", never as 0 — and `computed_at` says how old they are
-// (`stale: true` past the 5-minute TTL or after a failed refresh).
-export interface SemanticStats {
-  enabled: boolean;
-  model: string;
-  embedded_count: number | null;
-  pending: number | null;
-  fp_mismatches: number | null;
-  /** ISO-8601 UTC time the counts were taken; null before the first count. */
-  computed_at: string | null;
-  stale: boolean;
-  pending_refresh: boolean;
-  /** Sanitized reason the last background refresh failed (counts kept). */
-  refresh_error?: string;
-}
-export const semanticStats = async (): Promise<SemanticStats | null> => {
-  try {
-    const r = (await stats()) as { semantic?: SemanticStats };
-    return r.semantic ?? null;
-  } catch {
-    return null;
-  }
-};
-
 // ---- admin ----
 export type HashPolicy = "auto" | "full" | "quick_only";
 
@@ -3417,65 +3389,6 @@ export const listAgentCommands = (
 
 export const cancelAgentCommand = (id: string) =>
   request<AgentCommandOut>(`/agent-commands/${id}/cancel`, { method: "POST" });
-
-// --------------------------------------------------------------------------- //
-// P10-T12 — central agent share-maps (admin CRUD, user-mandated). Define how a  //
-// path on an agent maps to a network share so an agent-hosted file still gets a  //
-// network-open link when the agent can't self-report one (P10-T11). Longest-     //
-// local_prefix-wins resolution; an agent-scoped rule outranks a global one.      //
-// All behind the agents feature gate; mutations require admin scope.             //
-// --------------------------------------------------------------------------- //
-export interface ShareLocationOut {
-  url: string | null;
-  unc: string | null;
-}
-
-export interface AgentShareMapOut {
-  id: string;
-  agent_id: string | null; // null = any agent (global fallback)
-  library_id: string | null;
-  local_prefix: string;
-  share_prefix: string;
-  unc: string | null;
-  storage_type: string | null;
-  host: string | null;
-  created_at: string;
-  updated_at: string;
-  location: ShareLocationOut; // both-format preview of local_prefix itself
-}
-
-export interface AgentShareMapCreate {
-  library_id?: string | null;
-  local_prefix: string;
-  share_prefix: string;
-  unc?: string | null;
-  storage_type?: string | null;
-  host?: string | null;
-}
-
-export const listAgentShareMaps = (agentId?: string) =>
-  request<AgentShareMapOut[]>(
-    `/agent-share-maps?${new URLSearchParams(agentId ? { agent_id: agentId } : {})}`,
-  );
-
-export const createAgentShareMap = (agentId: string, body: AgentShareMapCreate) =>
-  request<AgentShareMapOut>(`/agents/${agentId}/share-maps`, {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
-
-export const updateAgentShareMap = (
-  id: string,
-  patch: Partial<AgentShareMapCreate>,
-) =>
-  request<AgentShareMapOut>(`/agent-share-maps/${id}`, {
-    method: "PATCH",
-    body: JSON.stringify(patch),
-  });
-
-export async function deleteAgentShareMap(id: string): Promise<void> {
-  await send("DELETE", `/agent-share-maps/${id}`, { expect: "none" });
-}
 
 // --------------------------------------------------------------------------- //
 // W6-D4 — agent management page: fleet summary tallies, config-group CRUD +     //

@@ -82,20 +82,22 @@
     <Button size="sm" onclick={c.refresh}>Refresh</Button>
   </div>
 
-  {#if !c.loaded && c.loadError}
-    <!-- The first load failed: nothing on this page is trustworthy yet. -->
-    <StateBlock state="error" message={c.loadError} onRetry={c.refresh} />
-  {:else if c.loadError}
-    <!-- A later refresh failed: the data below is the last good copy. -->
-    <Alert tone="danger" class="mt-3" onDismiss={() => (c.loadError = "")}>{c.loadError}</Alert>
-  {/if}
-
   <SubNav class="mt-4" label="Agents" current={shown ?? ""} items={navItems} />
 
   {#if shown}
+    {@const st = c.section(shown)}
     <section class="mt-6" aria-labelledby="sub-heading">
       <h2 id="sub-heading" tabindex="-1" class="text-lg font-semibold outline-none">{SUB_LABELS[shown]}</h2>
-      {#if c.loaded || !c.loadError}
+      <!-- Per section (P10 ruling 15): a part this sub renders that never
+           loaded and failed puts an error block with Retry in its place; one
+           that loaded and failed later leaves an Alert over the last good
+           copy. A failing part of another sub never holds this one. -->
+      {#if !st.ready && st.error}
+        <StateBlock state="error" message={st.error} onRetry={c.refresh} />
+      {:else}
+        {#if st.error}
+          <Alert tone="danger" class="mt-3" onDismiss={() => c.dismissLoadError(shown)}>{st.error}</Alert>
+        {/if}
         {#if shown === "fleet"}
           <FleetSection />
         {:else if shown === "enroll"}
