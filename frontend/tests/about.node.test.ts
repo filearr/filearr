@@ -13,6 +13,7 @@ import { test } from "node:test";
 import {
   aboutMarkdown,
   buildTitle,
+  displayVersion,
   embeddingSummary,
   formatBytes,
   formatWhen,
@@ -362,4 +363,28 @@ test("aboutMarkdown omits host rows a non-admin never received (no 'undefined')"
   assert.ok(!out.includes("undefined"));
   assert.ok(!out.includes("| Platform |"));
   assert.ok(!out.includes("| Architecture |"));
+});
+
+// P10 ruling 8: the footer names the version the SERVER reports (/version
+// app_version, from the image's FILEARR_VERSION), falling back to the version
+// compiled into the bundle until that loads — never a blank.
+test("displayVersion prefers the runtime app_version", () => {
+  assert.equal(displayVersion("v1.4.0", "dev"), "v1.4.0");
+  assert.equal(displayVersion("v1.4.0", "v1.3.9"), "v1.4.0");
+  assert.equal(displayVersion("  v1.4.0 ", "dev"), "v1.4.0");
+});
+
+test("displayVersion falls back to the compiled version for an absent, blank or 'dev' runtime", () => {
+  assert.equal(displayVersion(null, "v1.4.0"), "v1.4.0");
+  assert.equal(displayVersion(undefined, "v1.4.0"), "v1.4.0");
+  assert.equal(displayVersion("", "v1.4.0"), "v1.4.0");
+  assert.equal(displayVersion("   ", "v1.4.0"), "v1.4.0");
+  assert.equal(displayVersion("dev", "v1.4.0"), "v1.4.0");
+});
+
+test("displayVersion says 'dev' when neither side knows", () => {
+  assert.equal(displayVersion(null, ""), "dev");
+  assert.equal(displayVersion("", "  "), "dev");
+  assert.equal(displayVersion("dev", "dev"), "dev");
+  assert.equal(displayVersion(undefined, undefined), "dev");
 });

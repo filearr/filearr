@@ -114,7 +114,9 @@ function readFrontendStack(): { node: string; built_at: string; packages: StackE
 export default defineConfig({
   define: {
     __SOURCE_URL__: JSON.stringify(SOURCE_URL),
-    __APP_VERSION__: JSON.stringify(process.env.FILEARR_VERSION ?? "dev"),
+    // The Dockerfile passes its FILEARR_VERSION build arg, which is "" on a
+    // bare `docker build` — so a blank counts as unset (as in buildinfo.py).
+    __APP_VERSION__: JSON.stringify(process.env.FILEARR_VERSION?.trim() || "dev"),
     __FRONTEND_STACK__: JSON.stringify(readFrontendStack()),
   },
   plugins: [

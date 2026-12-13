@@ -84,6 +84,16 @@ jobs:
       # orderable, and disagreeing with every other build path.
       - id: agentver
         run: echo "version=$(tr -d ' \r\n' < agent/VERSION)" >> "$GITHUB_OUTPUT"
+      # Release version of the app itself (P10 ruling 8): the tag on a v* tag
+      # push (v1.4.0), else <ref>-<sha7> (main-1a2b3c4) -- the same URL-safe
+      # token shape as the agentdist stamp. Baked into the frontend bundle and
+      # the image ENV FILEARR_VERSION, so the footer and /version name it.
+      # Read from the runner's env, never interpolated into the script.
+      - id: appver
+        run: |
+          ref="$(printf '%s' "$GITHUB_REF_NAME" | tr -c 'A-Za-z0-9._-' '-')"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then v="$ref"; else v="$ref-${GITHUB_SHA:0:7}"; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         id: push
         with:
@@ -94,9 +104,11 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           # VERSION stamps the agentdist stage's cross-compiled first-install
           # binaries (served by /api/v1/agent-dist) — same scheme as agent-image.
-          # BUILD_* become the runtime /version build identity (buildinfo.py).
+          # BUILD_* become the runtime /version build identity (buildinfo.py);
+          # FILEARR_VERSION is the app version (footer, /version app_version).
           build-args: |
             VERSION=${{ steps.agentver.outputs.version }}@${{ github.sha }}
+            FILEARR_VERSION=${{ steps.appver.outputs.version }}
             BUILD_COMMIT=${{ github.sha }}
             BUILD_REF=${{ github.ref_name }}
             BUILD_DATE=${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.created'] }}

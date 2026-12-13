@@ -1,10 +1,17 @@
 # ---- frontend build ----
 FROM node:24-slim AS frontend
 WORKDIR /build
-COPY frontend/package.json frontend/package-lock.json* ./
-RUN npm install
+# The lockfile is REQUIRED (no glob): `npm ci` installs exactly what it pins
+# and fails if it is missing or out of step with package.json.
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
 COPY frontend/ .
-RUN npm run build
+# Release version (build.yml passes the tag, or <branch>-<sha7>); vite bakes it
+# into __APP_VERSION__, the footer's fallback until /version answers. Empty on a
+# bare `docker build` -> vite.config.ts treats blank as "dev". Declared after the
+# dependency layers so a new version only re-runs the build itself.
+ARG FILEARR_VERSION=
+RUN FILEARR_VERSION="$FILEARR_VERSION" npm run build
 
 # ---- agent distribution build ----
 # Cross-compile the Go agent for every supported install target so central can
@@ -124,6 +131,11 @@ ARG BUILD_COMMIT=
 ARG BUILD_REF=
 ARG BUILD_DATE=
 ENV FILEARR_BUILD_COMMIT=$BUILD_COMMIT FILEARR_BUILD_REF=$BUILD_REF FILEARR_BUILD_DATE=$BUILD_DATE
+# Same release version as the frontend stage, reported by /version app_version
+# (buildinfo.app_version). An empty value is treated as unset there, so a bare
+# `docker build` still reports the package __version__.
+ARG FILEARR_VERSION=
+ENV FILEARR_VERSION=$FILEARR_VERSION
 EXPOSE 8000
 # Entrypoint auto-runs the idempotent scripts/init_db.py bootstrap for the APP
 # command only (waits for Postgres; FILEARR_AUTO_INIT_DB=false opts out) — an

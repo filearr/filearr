@@ -180,6 +180,22 @@ export function buildTitle(b: BuildInfo): string {
   return `${b.id} (${parts.join(", ")})`;
 }
 
+/** The version the footer names (P10 ruling 8). The server's `app_version`
+ *  (from the image's FILEARR_VERSION) wins: it is what is actually running,
+ *  even when a stale cached bundle is on screen. Until /version answers — or
+ *  when it reports nothing useful — the version compiled into the bundle
+ *  (`__APP_VERSION__`) stands in; "dev" when neither knows. */
+export function displayVersion(
+  runtime: string | null | undefined,
+  compiled: string | null | undefined,
+): string {
+  for (const v of [runtime, compiled]) {
+    const t = (v ?? "").trim();
+    if (t && t !== "dev") return t;
+  }
+  return "dev";
+}
+
 /** ISO timestamp -> local, readable. Invalid/absent input stays honest. */
 export function formatWhen(iso: string | null | undefined): string {
   if (!iso) return "unknown";

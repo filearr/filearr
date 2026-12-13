@@ -58,7 +58,7 @@
     type AuthPrincipal,
     type BuildInfo,
   } from "./lib/api";
-  import { buildTitle } from "./lib/about";
+  import { buildTitle, displayVersion } from "./lib/about";
   import * as safeStorage from "./lib/safeStorage";
   import { safeHref } from "./lib/pathlinks";
   import { theme, applyTheme, applyServerPreferences, watchSystemTheme } from "./lib/theme.svelte";
@@ -105,6 +105,11 @@
   // Running-build stamp (deploy-injected). Lets anyone check at a glance that
   // the page/backend match a specific deploy — pairs with the deploy verifier.
   let build = $state<BuildInfo | null>(null);
+  // P10 ruling 8: the server's app_version (the image's FILEARR_VERSION) is
+  // what is running; the bundle's compiled __APP_VERSION__ stands in until
+  // /version answers.
+  let runtimeVersion = $state<string | null>(null);
+  const footerVersion = $derived(displayVersion(runtimeVersion, __APP_VERSION__));
   // AGPL §13 Source link target. Prefer the runtime value from /version
   // (FILEARR_SOURCE_URL) so a fork can point users at its modified source without
   // a frontend rebuild; fall back to the Vite build-time default.
@@ -117,6 +122,7 @@
   getVersion()
     .then((v) => {
       build = v.build;
+      runtimeVersion = v.app_version;
       if (v.source_url) sourceUrl = v.source_url;
       agentsEnabled = !!v.agents_enabled;
     })
@@ -635,7 +641,7 @@
 
   <footer class="mt-12 border-t border-border py-4 text-xs text-muted">
     <span title={build ? buildTitle(build) : undefined}>
-      Filearr {__APP_VERSION__}{#if build}
+      Filearr {footerVersion}{#if build}
         <span class="font-mono text-muted"> · build {build.id.slice(0, 16)}</span>
       {/if}
     </span>
