@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: superpowers:subagent-driven-development. Steps use checkbox (`- [ ]`) syntax.
 
-**Date:** 2026-12-12 · **Rulings:** proposed, awaiting owner acceptance · **Spec:** `memory/projects/frontend-review-2.md` §"P10 — Performance, PWA, delivery" + the **P10 checklist** and **Parked/backlog** in its P9 status line · findings D3/D4/D5/D7/D17/D18/D19/D24 in `review-2/D-cross-cutting.md`.
+**Date:** 2026-12-12 · **Rulings:** owner-accepted 2026-12-13 (all fifteen as proposed) · **Spec:** `memory/projects/frontend-review-2.md` §"P10 — Performance, PWA, delivery" + the **P10 checklist** and **Parked/backlog** in its P9 status line · findings D3/D4/D5/D7/D17/D18/D19/D24 in `review-2/D-cross-cutting.md`.
 **Branch:** `claude/zealous-hypatia-yq43ut` (session-designated), off `main` 8e6e9bc.
 **Goal:** A deploy is picked up predictably: the shell is never stale, hashed assets are cached forever, a new version is offered rather than forced, and a missing chunk recovers. Responses carry security headers, including an enforcing CSP that the app passes on every route. The release image says which version it is. The first paint is in the right theme. A render error shows a recoverable message and lands in About's diagnostics. Large downloads stream to disk. Polling and thumbnails stay off the API's critical path. P9's parked items are closed.
 
@@ -52,7 +52,7 @@ Two read-only audits. Line numbers are from that audit; re-check them before edi
   - SearchPage is 2,508 lines.
 - **Dead code** (P8 said remove in P10): `semanticStats()`, `invalidateProfiles()`, `list/create/update/deleteAgentShareMap` and their types. All have no callers.
 
-## Rulings (orchestrator — proposed)
+## Rulings (orchestrator; owner-accepted 2026-12-13)
 1. **Backend owns the baseline headers.** One pure-ASGI middleware (same pattern as `SessionCookieMiddleware`) sets cache and security headers on every response, because `:8484` bypasses Caddy. Caddy adds only HSTS on its TLS sites and duplicates nothing else.
 2. **Cache-Control:**
    - `/assets/*` and root `workbox-*.js` (content-hashed): `public, max-age=31536000, immutable`.
