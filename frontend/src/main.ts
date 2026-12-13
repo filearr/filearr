@@ -4,6 +4,7 @@ import "./app.css";
 import { PRELOAD_RELOAD_KEY, handlePreloadError, windowNameChannel } from "./lib/preloadGuard";
 import * as safeStorage from "./lib/safeStorage";
 import { errorCapture, installErrorCapture } from "./lib/errorCapture";
+import { recoverFromStaleBuild } from "./lib/swRecover";
 
 // Window errors, unhandled rejections and chunk-load failures land in the
 // tab's error log, which About's "Copy as Markdown" appends (P10 ruling 11).
@@ -16,13 +17,15 @@ installErrorCapture(window, errorCapture);
 // resolves the import to undefined, which `{:then m}<m.default />` would
 // render as a TypeError. Left alone, the import rejects into the page's
 // {:catch} block, which shows for the moment before the reload (or for good
-// when the guard declines to reload again).
+// when the guard declines to reload again). The reload goes through
+// recoverFromStaleBuild: under the OLD service worker a plain reload would
+// land on the old precached shell again, so a waiting SW is activated first.
 const preloadMarks = [
   { read: () => safeStorage.get(PRELOAD_RELOAD_KEY), write: (v: string) => safeStorage.set(PRELOAD_RELOAD_KEY, v) },
   windowNameChannel(window),
 ];
 window.addEventListener("vite:preloadError", () => {
-  handlePreloadError({ channels: preloadMarks, now: Date.now, reload: () => location.reload() });
+  handlePreloadError({ channels: preloadMarks, now: Date.now, reload: () => void recoverFromStaleBuild() });
 });
 
 const app = mount(App, { target: document.getElementById("app")! });

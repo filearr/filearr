@@ -10,11 +10,19 @@
 // Cross-tab, by design: accepting the update in one tab activates the new SW,
 // which (clientsClaim) takes over every open Filearr tab, and each tab that was
 // offered the update reloads on that controller change (prompt mode, plus the
-// listener armed in onNeedRefresh). So no tab keeps running old code under the
-// new SW.
+// listener armed in onNeedRefresh). Not a guarantee for every tab: one that
+// was never offered the update (its onNeedRefresh had not fired yet, or its
+// swUpdate chunk never loaded) keeps running the old code it already has,
+// now under the new SW, until it reloads or a missing chunk sends it through
+// recoverFromStaleBuild.
+//
+// The toast's Reload, the preload guard and the in-page Reload buttons share
+// one path, lib/swRecover.ts (entry chunk): activate the waiting SW if there
+// is one, else reload.
 import { registerSW } from "virtual:pwa-register";
 import { toast } from "./ui/toast.svelte.ts";
 import { SW_CHECK_INTERVAL_MS, dueForUpdateCheck } from "./swUpdateCheck.ts";
+import { recoverFromStaleBuild } from "./swRecover.ts";
 
 export const UPDATE_MESSAGE = "A new version of Filearr is available";
 
@@ -38,21 +46,18 @@ export function startSwUpdates(): void {
     reloading = true;
     location.reload();
   };
-  // With no waiting SW (another tab already took the update), a plain reload
-  // is all that is left to do.
-  async function activate(): Promise<void> {
-    const registration = await navigator.serviceWorker.getRegistration().catch(() => undefined);
-    if (registration?.waiting) await updateSW(true);
-    else reload();
-  }
-  const updateSW = registerSW({
+  // Accepting goes through the shared recover path: SKIP_WAITING to the
+  // waiting SW (the message updateSW(true) sends), reload on the controller
+  // change; with no waiting SW (another tab already took the update), a plain
+  // reload is all that is left to do.
+  registerSW({
     onNeedRefresh() {
       if (offered) return;
       offered = true;
       navigator.serviceWorker.addEventListener("controllerchange", reload);
       // An action makes the toast persistent (kit rule): it stays until the
       // person reloads or dismisses it.
-      toast(UPDATE_MESSAGE, { actionLabel: "Reload", onAction: () => void activate() });
+      toast(UPDATE_MESSAGE, { actionLabel: "Reload", onAction: () => void recoverFromStaleBuild() });
     },
     onRegisteredSW(_url, registration) {
       if (!registration) return;

@@ -78,6 +78,7 @@
   import Skeleton from "./lib/ui/Skeleton.svelte";
   import Button from "./lib/ui/Button.svelte";
   import { errorCapture } from "./lib/errorCapture";
+  import { recoverFromStaleBuild } from "./lib/swRecover";
   // The account menu is a kit Popover (bits-ui), so it is a lazy chunk like
   // ConfirmHost: imported eagerly it tripled the entry chunk. Requested now, in
   // parallel with the auth probe, so it is normally in before the header shows.
@@ -551,7 +552,7 @@
     {:catch}
       <!-- Chunk failed (offline, or a deploy replaced it): offer the reload,
            and keep a way to end the session without the menu. -->
-      <Button class="min-h-10 sm:min-h-8" onclick={() => location.reload()}>Reload</Button>
+      <Button class="min-h-10 sm:min-h-8" onclick={() => void recoverFromStaleBuild()}>Reload</Button>
       {#if me}
         <Button class="min-h-10 sm:min-h-8" onclick={doLogout}>Sign out</Button>
       {/if}
@@ -602,11 +603,13 @@
   {/snippet}
   {#snippet pageLoadFailed()}
     <!-- Realistic cause: a deploy replaced the hashed chunk this tab still
-         references. A reload picks up the new index.html and its chunk names. -->
+         references. Recovering activates the waiting service worker first (a
+         plain reload would get the old SW's old index.html again), then
+         reloads onto the new index.html and its chunk names. -->
     <div class="py-8 text-sm text-muted">
       <p>This page failed to load — Filearr may have been updated since this tab was opened.</p>
       <button class="mt-2 rounded-lg border border-border-strong px-3 py-1 text-sm"
-        onclick={() => location.reload()}>Reload</button>
+        onclick={() => void recoverFromStaleBuild()}>Reload</button>
     </div>
   {/snippet}
 
@@ -624,7 +627,7 @@
     <StateBlock state="error" message="Something went wrong on this page.">
       {#snippet actions()}
         <Button variant="secondary" size="sm" onclick={() => retryPage(reset)}>Try again</Button>
-        <Button variant="secondary" size="sm" onclick={() => location.reload()}>Reload</Button>
+        <Button variant="secondary" size="sm" onclick={() => void recoverFromStaleBuild()}>Reload</Button>
       {/snippet}
     </StateBlock>
   {/snippet}
