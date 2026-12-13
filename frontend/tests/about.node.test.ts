@@ -29,6 +29,7 @@ import {
   type AboutTool,
   type FrontendStack,
 } from "../src/lib/about.ts";
+import type { ErrorEntry } from "../src/lib/errorLog.ts";
 
 /** A neutral host-tool row. Each test overrides only the fields it is about,
  *  which keeps the verdict assertions readable. */
@@ -387,4 +388,41 @@ test("displayVersion says 'dev' when neither side knows", () => {
   assert.equal(displayVersion("", "  "), "dev");
   assert.equal(displayVersion("dev", "dev"), "dev");
   assert.equal(displayVersion(undefined, undefined), "dev");
+});
+
+// P10 ruling 11: the bug-report paste carries the tab's recent client errors.
+test("Markdown ends with Recent client errors: 'None recorded' when the log is empty", () => {
+  const md = aboutMarkdown(ABOUT, STACK, FIXED_NOW);
+  assert.match(md, /## Recent client errors\n\nNone recorded in this tab\.\n$/);
+  assert.equal(md, aboutMarkdown(ABOUT, STACK, FIXED_NOW, []));
+});
+
+test("Markdown lists each client error with time, kind, route, count and indented frames", () => {
+  const errors: ErrorEntry[] = [
+    {
+      at: "2026-08-10T11:59:00.000Z",
+      route: "/#/search",
+      kind: "render",
+      message: "TypeError: rows is not iterable",
+      stack: ["at SearchPage (http://h/assets/SearchPage-abc.js:1:2)", "at x (http://h/assets/x.js:3:4)"],
+      count: 3,
+    },
+    { at: "2026-08-10T11:59:30.000Z", route: "/#/jobs", kind: "rejection", message: "Error: a | b", stack: [], count: 1 },
+  ];
+  const md = aboutMarkdown(ABOUT, STACK, FIXED_NOW, errors);
+  const section = md.slice(md.indexOf("## Recent client errors"));
+  assert.equal(
+    section,
+    [
+      "## Recent client errors",
+      "",
+      "- 2026-08-10T11:59:00.000Z · render · /#/search · ×3",
+      "  TypeError: rows is not iterable",
+      "      at SearchPage (http://h/assets/SearchPage-abc.js:1:2)",
+      "      at x (http://h/assets/x.js:3:4)",
+      "- 2026-08-10T11:59:30.000Z · rejection · /#/jobs",
+      "  Error: a | b",
+      "",
+    ].join("\n"),
+  );
 });

@@ -33,6 +33,8 @@
     type Cell,
     type FrontendStack,
   } from "./about";
+  import { errorCapture } from "./errorCapture";
+  import { errorEntries } from "./errorLog";
 
   // BK-T1 key-fingerprint rows. Operator-facing names + the tooltip that
   // explains WHY a fingerprint of a secret is worth a row on this page at all.
@@ -76,7 +78,7 @@
 
   async function copyMarkdown() {
     if (!about) return;
-    const ok = await copyText(aboutMarkdown(about, frontend));
+    const ok = await copyText(aboutMarkdown(about, frontend, new Date(), errorEntries(errorCapture.captured())));
     copied = ok ? "Copied to the clipboard." : "Copy failed — select the text manually.";
     setTimeout(() => (copied = ""), 4000);
   }
@@ -115,7 +117,7 @@
       size="sm"
       disabled={!about}
       onclick={copyMarkdown}
-      title="Copy the whole stack as a Markdown table — paste it straight into a bug report.">
+      title="Copy the whole stack, and this tab's recent errors, as Markdown — paste it straight into a bug report.">
       Copy as Markdown
     </Button>
   </header>

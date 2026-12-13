@@ -3,6 +3,12 @@ import App from "./App.svelte";
 import "./app.css";
 import { PRELOAD_RELOAD_KEY, handlePreloadError, windowNameChannel } from "./lib/preloadGuard";
 import * as safeStorage from "./lib/safeStorage";
+import { errorCapture, installErrorCapture } from "./lib/errorCapture";
+
+// Window errors, unhandled rejections and chunk-load failures land in the
+// tab's error log, which About's "Copy as Markdown" appends (P10 ruling 11).
+// First, so it hears a preload failure before the guard below reloads.
+installErrorCapture(window, errorCapture);
 
 // A lazy chunk that will not load (a deploy replaced it) earns one automatic
 // reload; a repeat within 60 s falls through to the page's "reload Filearr"

@@ -77,6 +77,7 @@
   import StateBlock from "./lib/ui/StateBlock.svelte";
   import Skeleton from "./lib/ui/Skeleton.svelte";
   import Button from "./lib/ui/Button.svelte";
+  import { errorCapture } from "./lib/errorCapture";
   // The account menu is a kit Popover (bits-ui), so it is a lazy chunk like
   // ConfirmHost: imported eagerly it tripled the entry chunk. Requested now, in
   // parallel with the auth probe, so it is normally in before the header shows.
@@ -368,6 +369,32 @@
     return "";
   }
 
+  // Page error boundary (P10 ruling 11). A page that throws while rendering
+  // or in one of its effects is replaced by a recoverable block; the header,
+  // nav and footer stay usable. Errors in event handlers, timers and promise
+  // callbacks never reach a boundary: main.ts's window listeners log those.
+  // Navigating anywhere resets a failed boundary, so the next page (or sub,
+  // or folder) renders afresh — without the {#key} that would also remount
+  // a healthy page on every sub change.
+  let resetPage: (() => void) | null = null;
+  function onPageError(error: unknown, reset: () => void) {
+    errorCapture.record("render", error);
+    console.error(error);
+    resetPage = reset;
+  }
+  function retryPage(reset: () => void) {
+    resetPage = null;
+    reset();
+  }
+  $effect(() => {
+    void [page, shownSub, browseLib, browsePath, navSeq];
+    untrack(() => {
+      const reset = resetPage;
+      resetPage = null;
+      reset?.();
+    });
+  });
+
   // Phone nav ("Menu" disclosure, below `sm`). Closes on navigation
   // (onHashChange), on a link click (the current page's link fires no
   // hashchange), on Escape (focus back to the button) and on a press outside.
@@ -592,6 +619,15 @@
        pages growing as their data arrives never push it across the screen
        (P9 ruling 11, CLS budget). -->
   <main id="main" tabindex="-1" class="flow-root min-h-svh outline-none" bind:this={mainEl}>
+  <svelte:boundary onerror={onPageError}>
+  {#snippet failed(_error, reset)}
+    <StateBlock state="error" message="Something went wrong on this page.">
+      {#snippet actions()}
+        <Button variant="secondary" size="sm" onclick={() => retryPage(reset)}>Try again</Button>
+        <Button variant="secondary" size="sm" onclick={() => location.reload()}>Reload</Button>
+      {/snippet}
+    </StateBlock>
+  {/snippet}
   {#if page === "libraries"}
     {#await loadPage("libraries")}{@render pageLoading()}{:then m}<m.default />{:catch}{@render pageLoadFailed()}{/await}
   {:else if !canOpenPage(page, me, authMode === "disabled") || noSubAllowed}
@@ -629,6 +665,7 @@
   {:else}
     {#await loadPage("search")}{@render pageLoading()}{:then m}<m.default />{:catch}{@render pageLoadFailed()}{/await}
   {/if}
+  </svelte:boundary>
   </main>
 
   <!-- confirm() / toast() render here; both portal or position themselves

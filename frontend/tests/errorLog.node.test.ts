@@ -1,0 +1,246 @@
+// Client error log (P10 ruling 11): the capture buffer (../src/lib/errorCapture,
+// entry chunk) and the redacted entries built from it (../src/lib/errorLog,
+// About's chunk) behind About's "Recent client errors". DOM-free; the window,
+// clock and location are injected.
+//
+// What these defend: the log goes into bug reports people paste in public, so
+// it must never carry a query string (search terms, filters), a token, a file
+// path from a browse route, or an unbounded stack — and a render loop must not
+// flood it.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+  ERROR_LOG_SIZE,
+  createErrorCapture,
+  installErrorCapture,
+  routeOf,
+  type ErrorCapture,
+} from "../src/lib/errorCapture.ts";
+import { MAX_FRAME_CHARS, MAX_FRAMES, MAX_MESSAGE_CHARS, describeError, errorEntries, redact } from "../src/lib/errorLog.ts";
+
+// The capture buffer as About reads it: redacted entries.
+const entries = (log: ErrorCapture) => errorEntries(log.captured());
+
+const T0 = Date.parse("2026-12-13T10:00:00.000Z");
+
+test("redact strips URL query strings and keeps the frame position", () => {
+  assert.equal(redact("GET /api/v1/search?q=secret&page=2 failed"), "GET /api/v1/search failed");
+  assert.equal(
+    redact("at load (http://127.0.0.1:8484/assets/x.js?v=abc:10:5)"),
+    "at load (http://127.0.0.1:8484/assets/x.js:10:5)",
+  );
+  assert.equal(redact("open #/search?q=tax%20return now"), "open #/search now");
+  // A question mark that ends a sentence is not a query string.
+  assert.equal(redact("Did it work? No."), "Did it work? No.");
+});
+
+test("redact removes token-like substrings and Authorization values", () => {
+  assert.equal(redact("bad token=abc123 here"), "bad token=[redacted] here");
+  assert.equal(redact("api_key=XYZ;"), "api_key=[redacted];");
+  assert.equal(redact("access_token: abc.def"), "access_token: [redacted]");
+  assert.equal(redact("Authorization: Bearer abc.def.ghi"), "Authorization: [redacted]");
+  assert.equal(redact("sent bearer eyJhbGciOi.x.y"), "sent Bearer [redacted]");
+  assert.equal(redact("password=hunter2"), "password=[redacted]");
+});
+
+test("routeOf drops the query and the browse path", () => {
+  assert.equal(routeOf({ pathname: "/", hash: "#/search?q=private" }), "/#/search");
+  assert.equal(routeOf({ pathname: "/", hash: "#/admin/users" }), "/#/admin/users");
+  assert.equal(routeOf({ pathname: "/", hash: "" }), "/");
+  assert.equal(routeOf({ pathname: "/", hash: "#/browse/lib1/home%2Fme%2Ftaxes" }), "/#/browse/lib1/…");
+  assert.equal(routeOf({ pathname: "/app/", hash: "#/jobs/queues?x=1" }), "/app/#/jobs/queues");
+});
+
+test("describeError: an Error keeps its name, a non-Error object keeps only its type", () => {
+  const e = new TypeError("x is not a function");
+  e.stack = "TypeError: x is not a function\n    at a (http://h/assets/a.js:1:2)\n    at b (http://h/assets/b.js:3:4)";
+  const d = describeError(e);
+  assert.equal(d.message, "TypeError: x is not a function");
+  assert.deepEqual(d.stack, ["at a (http://h/assets/a.js:1:2)", "at b (http://h/assets/b.js:3:4)"]);
+
+  assert.deepEqual(describeError("plain string"), { message: "plain string", stack: [] });
+  // An object may be an API payload: never serialise it.
+  assert.deepEqual(describeError({ name: "user@example.com", rows: [1] }), {
+    message: "Non-Error value thrown (object)",
+    stack: [],
+  });
+  assert.deepEqual(describeError(undefined), { message: "Non-Error value thrown (undefined)", stack: [] });
+});
+
+test("describeError caps the message, the frame count and each frame", () => {
+  const e = new Error("m".repeat(1000));
+  const frames = Array.from({ length: 12 }, (_, i) => `    at f${i} (http://h/${"p".repeat(400)}.js?q=1:1:1)`);
+  e.stack = [`Error: ${"m".repeat(1000)}`, ...frames].join("\n");
+  const d = describeError(e);
+  assert.ok(d.message.length <= MAX_MESSAGE_CHARS, `message ${d.message.length}`);
+  assert.ok(d.message.endsWith("…"));
+  assert.equal(d.stack.length, MAX_FRAMES);
+  for (const f of d.stack) {
+    assert.ok(f.length <= MAX_FRAME_CHARS, `frame ${f.length}`);
+    assert.ok(!f.includes("?q="));
+  }
+  assert.ok(d.stack[0].startsWith("at f0 "));
+});
+
+test("describeError strips a query string before truncating the stack frame", () => {
+  const e = new Error("boom");
+  e.stack = "Error: boom\n    at x (http://h/assets/x.js?token=abc:1:1)";
+  assert.deepEqual(describeError(e).stack, ["at x (http://h/assets/x.js:1:1)"]);
+});
+
+test("Firefox-style stacks (no message line) keep their first frame", () => {
+  const e = new Error("boom");
+  e.stack = "f@http://h/assets/a.js:1:2\ng@http://h/assets/b.js:3:4\n";
+  assert.deepEqual(describeError(e).stack, ["f@http://h/assets/a.js:1:2", "g@http://h/assets/b.js:3:4"]);
+});
+
+test("the log keeps the last 20 entries, oldest dropped first", () => {
+  let t = T0;
+  const log = createErrorCapture({ now: () => t, route: () => "/#/search" });
+  for (let i = 0; i < ERROR_LOG_SIZE + 5; i++) {
+    t += 1000;
+    log.record("error", new Error(`e${i}`));
+  }
+  const all = entries(log);
+  assert.equal(all.length, ERROR_LOG_SIZE);
+  assert.equal(all[0].message, "Error: e5");
+  assert.equal(all.at(-1)!.message, `Error: e${ERROR_LOG_SIZE + 4}`);
+});
+
+test("an entry carries time, route, kind, redacted message, count", () => {
+  const log = createErrorCapture({ now: () => T0, route: () => routeOf({ pathname: "/", hash: "#/search?q=x" }) });
+  log.record("render", "failed at /api/v1/files?path=/home/me");
+  assert.deepEqual(entries(log), [
+    {
+      at: "2026-12-13T10:00:00.000Z",
+      route: "/#/search",
+      kind: "render",
+      message: "failed at /api/v1/files",
+      stack: [],
+      count: 1,
+    },
+  ]);
+});
+
+test("identical consecutive entries collapse into a count; a different one breaks the run", () => {
+  let t = T0;
+  const log = createErrorCapture({ now: () => t, route: () => "/#/jobs" });
+  const boom = () => {
+    const e = new Error("boom");
+    e.stack = "Error: boom\n    at a (http://h/a.js:1:1)";
+    return e;
+  };
+  log.record("render", boom());
+  t += 5000;
+  log.record("render", boom());
+  log.record("render", boom());
+  assert.equal(entries(log).length, 1);
+  assert.equal(entries(log)[0].count, 3);
+  // The latest occurrence's time.
+  assert.equal(entries(log)[0].at, new Date(T0 + 5000).toISOString());
+  log.record("error", boom()); // different kind
+  log.record("render", boom());
+  assert.deepEqual(
+    entries(log).map((e) => [e.kind, e.count]),
+    [["render", 3], ["error", 1], ["render", 1]],
+  );
+});
+
+test("captured() is a snapshot; clear() empties", () => {
+  const log = createErrorCapture({ now: () => T0, route: () => "/" });
+  log.record("error", "a");
+  const snap = log.captured();
+  log.record("error", "b");
+  assert.equal(snap.length, 1);
+  log.clear();
+  assert.equal(entries(log).length, 0);
+});
+
+test("a route that cannot be read never breaks recording", () => {
+  const log = createErrorCapture({ now: () => T0, route: () => { throw new Error("no location"); } });
+  log.record("error", "x");
+  assert.equal(entries(log)[0].route, "unknown");
+});
+
+// A fake window: just enough of addEventListener to fire events at.
+function fakeWindow() {
+  const handlers = new Map<string, ((e: unknown) => void)[]>();
+  return {
+    addEventListener(type: string, fn: (e: unknown) => void) {
+      handlers.set(type, [...(handlers.get(type) ?? []), fn]);
+    },
+    removeEventListener(type: string, fn: (e: unknown) => void) {
+      handlers.set(type, (handlers.get(type) ?? []).filter((f) => f !== fn));
+    },
+    fire(type: string, e: unknown) {
+      for (const fn of handlers.get(type) ?? []) fn(e);
+    },
+    count: (type: string) => (handlers.get(type) ?? []).length,
+  };
+}
+
+test("installErrorLog records window errors, rejections and preload failures", () => {
+  const win = fakeWindow();
+  const log = createErrorCapture({ now: () => T0, route: () => "/#/about" });
+  const off = installErrorCapture(win, log);
+
+  win.fire("error", { error: new RangeError("bad"), message: "Uncaught RangeError: bad" });
+  win.fire("unhandledrejection", { reason: new Error("nope") });
+  win.fire("vite:preloadError", { payload: new Error("Failed to fetch dynamically imported module: http://h/assets/P.js?x=1") });
+  assert.deepEqual(
+    entries(log).map((e) => [e.kind, e.message]),
+    [
+      ["error", "RangeError: bad"],
+      ["rejection", "Error: nope"],
+      ["preload", "Error: Failed to fetch dynamically imported module: http://h/assets/P.js"],
+    ],
+  );
+
+  off();
+  assert.equal(win.count("error") + win.count("unhandledrejection") + win.count("vite:preloadError"), 0);
+});
+
+test("a resource-load error (no error object, no message) is ignored", () => {
+  const win = fakeWindow();
+  const log = createErrorCapture({ now: () => T0, route: () => "/" });
+  installErrorCapture(win, log);
+  win.fire("error", { target: { tagName: "IMG" } });
+  assert.equal(entries(log).length, 0);
+  // A cross-origin "Script error." has a message but no error object: kept.
+  win.fire("error", { message: "Script error." });
+  assert.equal(entries(log)[0].message, "Script error.");
+});
+
+test("a render loop of fresh-but-identical errors keeps earlier errors in the log", () => {
+  let t = T0;
+  const log = createErrorCapture({ now: () => t, route: () => "/#/search" });
+  log.record("error", new Error("first"));
+  const loop = () => {
+    const e = new Error("again");
+    e.stack = "Error: again\n    at a (http://h/a.js:1:1)";
+    return e;
+  };
+  for (let i = 0; i < 100; i++) {
+    t += 10;
+    log.record("render", loop());
+  }
+  assert.equal(log.captured().length, 2);
+  assert.deepEqual(
+    entries(log).map((e) => [e.kind, e.message, e.count]),
+    [["error", "Error: first", 1], ["render", "Error: again", 100]],
+  );
+});
+
+test("entries that differ only in what redaction removes merge, counts adding up", () => {
+  let t = T0;
+  const log = createErrorCapture({ now: () => t, route: () => "/#/search" });
+  log.record("rejection", "GET /api/v1/search?q=a failed");
+  t += 1000;
+  log.record("rejection", "GET /api/v1/search?q=b failed");
+  assert.equal(log.captured().length, 2);
+  assert.deepEqual(entries(log), [
+    { at: new Date(T0 + 1000).toISOString(), route: "/#/search", kind: "rejection", message: "GET /api/v1/search failed", stack: [], count: 2 },
+  ]);
+});
