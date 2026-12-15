@@ -154,8 +154,9 @@ _GROUPS: tuple[FileGroup, ...] = (
     FileGroup(
         "video", "Video",
         "Moving-image containers and streams (movies, clips, recordings).",
-        notes="``ts``/``mts`` are MPEG transport streams here, not TypeScript — "
-        "``tsx``/``cts`` still classify as source code. CCTV/NVR/dashcam recorder "
+        notes="``ts``/``mts`` are MPEG transport streams by extension; a file that "
+        "turns out to be text (TypeScript) is moved to source code when it is "
+        "extracted. ``tsx``/``cts`` always classify as source code. CCTV/NVR/dashcam recorder "
         "containers (``bvr``, ``g64``/``g64x``, ``dvr``, ``rcd``, …) are video too, but "
         "most cannot be probed — see the unsupported gate in ``tasks/extract.py``. "
         "Pelco's ``pef`` is deliberately NOT claimed here (Pentax RAW already owns that "

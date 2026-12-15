@@ -210,11 +210,15 @@ func decodeGuarded(r io.ReadSeeker) image.Image {
 	if _, err := r.Seek(0, io.SeekStart); err != nil {
 		return nil
 	}
+	orientation := readOrientation(r)
+	if _, err := r.Seek(0, io.SeekStart); err != nil {
+		return nil
+	}
 	img, _, err := image.Decode(r)
 	if err != nil {
 		return nil
 	}
-	return img
+	return oriented(img, orientation)
 }
 
 // encodeCapped downscales img to spec.MaxEdge longest edge (never upscaling) then
@@ -245,6 +249,11 @@ func encodeCapped(img image.Image, spec TierSpec) *ThumbBytes {
 // aspect ratio and never upscaling. Transparency is flattened over WHITE (JPEG
 // has no alpha channel; a black default would make transparent posters ugly).
 func downscale(img image.Image, maxEdge int) image.Image {
+	// Scale first, then turn the small result: the scaler is several times slower
+	// on an image type it does not know.
+	if o, ok := img.(*orientedImage); ok {
+		return flattenWhite(oriented(downscale(o.src, maxEdge), o.orientation))
+	}
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
 	if maxEdge <= 0 || (w <= maxEdge && h <= maxEdge) {

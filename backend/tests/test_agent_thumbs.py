@@ -142,7 +142,7 @@ def _url(agent_id):
 async def test_upload_creates_then_noop(client):
     c, maker, settings = client
     agent_id, item_id, fp, ref = await _seed(maker)
-    key = th.cache_key("ch123", settings.thumbnail_generator_version, th.TIER_GRID)
+    key = th.cache_key("ch123", th.generator_version(settings, "image"), th.TIER_GRID)
     body = _jpeg()
 
     r = await c.post(_url(agent_id), content=body, headers=_hdrs(fp, ref, "x.jpg", "grid", key=key))
@@ -173,7 +173,7 @@ async def test_upload_creates_then_noop(client):
 async def test_rel_path_percent_decoded(client):
     c, maker, settings = client
     agent_id, _item, fp, ref = await _seed(maker, rel_path="My Movie.jpg")
-    key = th.cache_key("ch123", settings.thumbnail_generator_version, th.TIER_GRID)
+    key = th.cache_key("ch123", th.generator_version(settings, "image"), th.TIER_GRID)
     r = await c.post(
         _url(agent_id), content=_jpeg(), headers=_hdrs(fp, ref, "My Movie.jpg", "grid", key=key)
     )
@@ -276,7 +276,7 @@ async def test_serve_sniffs_jpeg_content_type(client):
     correct sniffed Content-Type, not the hardcoded image/webp."""
     c, maker, settings = client
     agent_id, item_id, fp, ref = await _seed(maker)
-    key = th.cache_key("ch123", settings.thumbnail_generator_version, th.TIER_GRID)
+    key = th.cache_key("ch123", th.generator_version(settings, "image"), th.TIER_GRID)
     up = await c.post(
         _url(agent_id), content=_jpeg(), headers=_hdrs(fp, ref, "x.jpg", "grid", key=key)
     )

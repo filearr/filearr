@@ -36,6 +36,7 @@ import logging
 from sqlalchemy import select
 
 from filearr.config import get_settings
+from filearr.content_type import CONTENT_GROUP_KEY
 from filearr.models import Item, ItemStatus
 
 log = logging.getLogger("filearr.sniff")
@@ -255,6 +256,10 @@ async def sniff_extensionless(session) -> dict:
             continue
         item.file_category = category
         item.file_group = group
+        # Keeps the result through a taxonomy reclassify, which would otherwise
+        # send the extensionless row back to "other" for good (it is stamped as
+        # sniffed, so it would never be looked at again).
+        item.metadata_ = {**item.metadata_, CONTENT_GROUP_KEY: group}
         reclassified += 1
         changed_ids.append(str(item.id))
 

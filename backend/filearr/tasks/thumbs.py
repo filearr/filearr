@@ -189,8 +189,8 @@ async def generate_and_store(
     produced once extraction sets a hash).
     """
     settings = settings or get_settings()
-    hash_used = item.content_hash or item.quick_hash
-    if not hash_used:
+    key = th.item_key(settings, item, tier)
+    if key is None:
         return None
 
     resolved = await _resolve_source(session, item, tier, settings)
@@ -198,7 +198,6 @@ async def generate_and_store(
         return None
     source_label, tb = resolved
 
-    key = th.cache_key(hash_used, settings.thumbnail_generator_version, tier)
     path = th.abs_path(settings, key)
     # FIX-11 fail-closed guard: refuse to write a thumbnail when the cache
     # filesystem is at the CRITICAL low-space floor. This is the exact producer
@@ -240,6 +239,7 @@ async def store_agent_thumb(
     *,
     width: int | None = None,
     height: int | None = None,
+    key: str | None = None,
     settings=None,
 ) -> tuple[ThumbnailManifest, bool] | None:
     """Store an AGENT-GENERATED thumbnail blob for ``item`` at ``tier`` via the
@@ -255,21 +255,15 @@ async def store_agent_thumb(
     has no hash to key on (the caller 409s).
 
     The bytes are stored VERBATIM (the agent already ran the encode + byte-cap
-    ladder); central does not re-encode. The caller has already validated the size
+    ladder); central does not re-encode. ``key`` is the agent's declared key, already
+    checked against ``thumbs.accepted_agent_keys``; an older agent's image never
+    replaces one stored under the current key. The caller has already validated the size
     cap, image-decodability, and item ownership."""
     settings = settings or get_settings()
-    hash_used = item.content_hash or item.quick_hash
-    if not hash_used:
+    current = th.item_key(settings, item, tier)
+    if current is None:
         return None
-
-    key = th.cache_key(hash_used, settings.thumbnail_generator_version, tier)
-    path = th.abs_path(settings, key)
-    file_exists = os.path.exists(path)
-    if not file_exists:
-        # Fail-closed on the critical low-space floor (same FIX-11 guard as
-        # generate_and_store): raises DiskGuardError, caught by the endpoint.
-        diskguard.guard_write(th.thumbs_root(settings), settings)
-        _atomic_write(path, data)
+    key = key or current
 
     row = (
         await session.execute(
@@ -279,6 +273,22 @@ async def store_agent_thumb(
             )
         )
     ).scalar_one_or_none()
+    if (
+        row is not None
+        and key != current
+        and row.cache_key == current
+        and os.path.exists(th.abs_path(settings, current))
+    ):
+        return row, False
+
+    path = th.abs_path(settings, key)
+    file_exists = os.path.exists(path)
+    if not file_exists:
+        # Fail-closed on the critical low-space floor (same FIX-11 guard as
+        # generate_and_store): raises DiskGuardError, caught by the endpoint.
+        diskguard.guard_write(th.thumbs_root(settings), settings)
+        _atomic_write(path, data)
+
     created = row is None or not file_exists
     if row is None:
         row = ThumbnailManifest(item_id=item.id, tier=tier)

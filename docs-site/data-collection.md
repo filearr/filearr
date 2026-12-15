@@ -32,6 +32,12 @@ audio, image, document, …) and a finer **file group** (RAW vs. raster photo,
 archive, source code, …) — see the [file-extension groups
 reference](reference/file-extension-groups.md).
 
+A few extensions mean two different things, so extraction checks the first 4 KB
+of just those files and corrects the group: a `.ts` or `.mts` file that is text is
+TypeScript source rather than video, an `.idx` without a VobSub header is not a
+subtitle, and the text records in FrontPage `_vti_cnf` folders are not images. If
+you move one of these extensions to another group yourself, your choice stands.
+
 **Not every file on disk is ingested.** A scan skips files four ways — the
 library's category/group selection, the exclusion presets/globs, pruned
 directories, and unreadable directories. The first two are counted and shown on

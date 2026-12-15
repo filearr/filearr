@@ -246,7 +246,7 @@ func (t *Thumbnailer) processCandidate(ctx context.Context, c Candidate, stats *
 		have[m.Tier] = m.CacheKey
 	}
 	for _, spec := range t.tiers {
-		key := CacheKey(hash, GeneratorVersion, spec.Tier)
+		key := CacheKey(hash, versionFor(c.FileCategory), spec.Tier)
 		if have[spec.Tier] == key {
 			continue // already generated + uploaded under this exact key
 		}

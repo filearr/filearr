@@ -129,7 +129,7 @@ Short looping animations delivered as an image rather than a video container.
 Moving-image containers and streams (movies, clips, recordings).
 
 !!! info "Notes"
-    ``ts``/``mts`` are MPEG transport streams here, not TypeScript — ``tsx``/``cts`` still classify as source code. CCTV/NVR/dashcam recorder containers (``bvr``, ``g64``/``g64x``, ``dvr``, ``rcd``, …) are video too, but most cannot be probed — see the unsupported gate in ``tasks/extract.py``. Pelco's ``pef`` is deliberately NOT claimed here (Pentax RAW already owns that extension), and the generic ``blk``/``pic``/``sec`` recorder suffixes are left unmapped rather than handed to one CCTV vendor (``pic`` is a long-established raster-image extension).
+    ``ts``/``mts`` are MPEG transport streams by extension; a file that turns out to be text (TypeScript) is moved to source code when it is extracted. ``tsx``/``cts`` always classify as source code. CCTV/NVR/dashcam recorder containers (``bvr``, ``g64``/``g64x``, ``dvr``, ``rcd``, …) are video too, but most cannot be probed — see the unsupported gate in ``tasks/extract.py``. Pelco's ``pef`` is deliberately NOT claimed here (Pentax RAW already owns that extension), and the generic ``blk``/``pic``/``sec`` recorder suffixes are left unmapped rather than handed to one CCTV vendor (``pic`` is a long-established raster-image extension).
 
 ### `audio-lossy` — Lossy audio
 

@@ -542,17 +542,21 @@ def _thumb_media_type(path: str) -> str:
     return "image/webp"
 
 
-def _thumb_response(path: str, cache_key: str) -> FileResponse:
+def _thumb_response(path: str, cache_key: str, *, stale: bool = False) -> FileResponse:
     # The URL's bytes never change for a given cache key (content-addressed), so
     # serve fully immutable + a stable ETag; browsers cache for a year and never
     # revalidate. A source change routes to a DIFFERENT key/row, so a stale byte
     # can never be served under a live key. The Content-Type is sniffed (not
     # assumed webp) so an agent-generated JPEG thumbnail serves correctly.
+    # ``stale`` = an outdated image we could not redo yet (agent-held source,
+    # unreachable mount): short-lived, so the browser picks up the replacement.
     return FileResponse(
         path,
         media_type=_thumb_media_type(path),
         headers={
-            "Cache-Control": "public, max-age=31536000, immutable",
+            "Cache-Control": (
+                "public, max-age=300" if stale else "public, max-age=31536000, immutable"
+            ),
             "ETag": f'"{cache_key}"',
         },
     )
@@ -590,10 +594,20 @@ async def get_thumb(
             )
         )
     ).scalar_one_or_none()
+    outdated: FileResponse | None = None
     if row is not None:
         path = th.abs_path(settings, row.cache_key)
         if os.path.exists(path):  # noqa: ASYNC240 - cheap local cache stat, not loop-blocking
-            return _thumb_response(path, row.cache_key)
+            # An image thumbnail made from other bytes or by an older generator is
+            # redone below, on view; the old one is the fallback. Other categories
+            # keep what they have (a video would cost an ffmpeg run).
+            if item.file_category != "image" or row.cache_key == (
+                th.item_key(settings, item, tier_int) or row.cache_key
+            ):
+                return _thumb_response(path, row.cache_key)
+            outdated = _thumb_response(path, row.cache_key, stale=True)
+            if row.source == "agent":
+                return outdated  # only the agent can read the source
 
     # Miss on a VIDEO: NEVER run ffmpeg inline (its latency variance would block
     # the request handler). Enqueue the low-priority thumbs job for this tier and
@@ -622,10 +636,14 @@ async def get_thumb(
             # inline generation is refused. A thumbnail is disposable — 404 (the
             # client renders a placeholder) rather than 500. Space frees via the
             # monitor's emergency GC; the thumb regenerates on a later request.
+            if outdated is not None:
+                return outdated
             raise HTTPException(404, "No thumbnail available (low disk)") from None
         if row is not None:
             await session.commit()
     if row is None:
+        if outdated is not None:
+            return outdated
         raise HTTPException(404, "No thumbnail available for this item")
     path = th.abs_path(settings, row.cache_key)
     if not os.path.exists(path):  # noqa: ASYNC240 - cheap local cache stat

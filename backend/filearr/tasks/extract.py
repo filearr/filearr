@@ -6,6 +6,7 @@ file is at/below the (per-library or global) size ceiling."""
 import asyncio
 import contextvars
 import logging
+import os
 import random
 import re
 from pathlib import PurePath
@@ -16,11 +17,12 @@ from procrastinate.jobs import Job
 from procrastinate.retry import BaseRetryStrategy, RetryDecision
 from sqlalchemy import select, text
 
-from filearr import taxonomy
+from filearr import content_type, imaging, taxonomy
 from filearr.backpressure import extract_limiter
 from filearr.config import clean_extract_overrides, get_settings
 from filearr.db import SessionLocal
 from filearr.errors import sanitize_error
+from filearr.exif import ExifError
 from filearr.hashpolicy import resolve_hash_policy
 from filearr.models import Item, ItemVersion, Library, ScanRun
 from filearr.profiles import validate_metadata
@@ -383,6 +385,26 @@ def _extract_svg(path: str, *, gzipped: bool) -> dict[str, Any]:
     return meta
 
 
+def _extract_raw(path: str, ext: str) -> dict[str, Any]:
+    """Dimensions of a camera RAW, read by exiftool (Pillow has no RAW decoder;
+    on TIFF-based RAWs it would report the embedded thumbnail's size)."""
+    st = effective_settings()
+    try:
+        info = imaging.read_raw(
+            path, exiftool_path=st.exiftool_path, timeout_s=st.exif_timeout_s
+        )
+    except ExifError as exc:
+        missing = "not found" in str(exc)
+        return {
+            "_extract_error": sanitize_error(exc),
+            "_extract_error_kind": "dependency" if missing else "error",
+        }
+    if info.width is None or info.height is None:
+        # Not a RAW exiftool knows (several of these extensions are generic).
+        return {"unsupported": True}
+    return {"width": info.width, "height": info.height, "format": ext.upper()}
+
+
 def extract_image(path: str) -> dict[str, Any]:
     ext = PurePath(path).suffix.lstrip(".").lower()
     if ext in ("svg", "svgz"):
@@ -391,9 +413,14 @@ def extract_image(path: str) -> dict[str, Any]:
         # Same ``unsupported`` marker documents.py/model3d.py emit for formats
         # with no safe parser — a fact, not an error.
         return {"unsupported": True}
+    if ext in imaging.DICOM_EXTS:
+        return {"unsupported": True}
+    if imaging.is_raw(path):
+        return _extract_raw(path, ext)
 
     from PIL import Image
 
+    imaging.register_heif()
     with Image.open(path) as img:
         meta: dict[str, Any] = {
             "width": img.width,
@@ -452,6 +479,11 @@ _UNPROBEABLE_VIDEO_EXTS = frozenset(
 )
 
 
+def _has_vobsub_stream(idx_path: str) -> bool:
+    base = PurePath(idx_path)
+    return any(os.path.exists(base.with_suffix(s)) for s in (".sub", ".SUB"))
+
+
 def extract_video(path: str) -> dict[str, Any]:
     """Merge guessit's filename parse (title/year/episode) with ffprobe's
     technical metadata (codec/resolution/duration/tracks/HDR).
@@ -487,7 +519,10 @@ def extract_video(path: str) -> dict[str, Any]:
         if v is not None
     }
 
-    if PurePath(path).suffix.lstrip(".").lower() in _UNPROBEABLE_VIDEO_EXTS:
+    ext = PurePath(path).suffix.lstrip(".").lower()
+    # A VobSub ``.idx`` is only an index; without its ``.sub`` ffprobe has no
+    # stream to open and fails with a misleading "No such file".
+    if ext in _UNPROBEABLE_VIDEO_EXTS or (ext == "idx" and not _has_vobsub_stream(path)):
         meta["unsupported"] = True
         return meta
 
@@ -704,6 +739,52 @@ async def _resolve_extractor(session, item):
 EXTRACT_MAX_ATTEMPTS = 2  # genuine-failure retry budget (was retry=2)
 
 
+#: What :func:`extract_video` guesses from a FILENAME. Meaningless once the content
+#: says the file was never a video, so they go when the item is reclassified.
+_FILENAME_GUESS_KEYS = ("title", "year", "season", "episode")
+
+
+async def _classify_by_content(session, item) -> bool:
+    """Correct ``item``'s (category, group) when its extension is one of the few
+    that mean two things (see :mod:`filearr.content_type`). Runs on every extract,
+    so a file that changes into the extension's usual type changes back.
+
+    Returns True when the row was moved to a different group."""
+    if not content_type.is_ambiguous(item.path):
+        return False
+    try:
+        with open(item.path, "rb") as fh:  # noqa: ASYNC230 - small bounded read
+            head = fh.read(content_type.HEAD_BYTES)
+    except OSError:
+        return False
+    tax = await taxonomy.load(session)
+    category, group = tax.detect(item.path)
+    found = content_type.content_group(item.path, head, group)
+    if found is not None and found in tax.group_to_category:
+        category, group = tax.group_to_category[found], found
+    else:
+        found = None
+
+    metadata = dict(item.metadata_)
+    if found is None:
+        metadata.pop(content_type.CONTENT_GROUP_KEY, None)
+    else:
+        metadata[content_type.CONTENT_GROUP_KEY] = found
+    moved = (item.file_category, item.file_group) != (category, group)
+    if moved:
+        if item.file_category == "video":
+            if item.title is not None and item.title == metadata.get("title"):
+                item.title = None
+            if item.year is not None and item.year == metadata.get("year"):
+                item.year = None
+            for key in _FILENAME_GUESS_KEYS:
+                metadata.pop(key, None)
+        item.file_category, item.file_group = category, group
+    if metadata != item.metadata_:
+        item.metadata_ = metadata
+    return moved
+
+
 class RescheduleExtract(Exception):
     """Sentinel raised by :func:`extract_item` to ask the queue to run it again
     LATER because the staged pipeline gate is closed (a scan is walking the same
@@ -839,8 +920,8 @@ async def _extract_item_impl(
 
         # Captured before the post-commit attribute expiry so the thumbnail
         # ride-along defer (after this session block) can gate on the taxonomy
-        # classification without re-loading a detached row. file_category is
-        # extension-derived and stable per item.
+        # classification without re-loading a detached row. Refreshed below if
+        # the content check moves the item to another category.
         item_file_category = item.file_category
         # Also captured pre-expiry: the thumbnail ride-along gates PDFs on the
         # extension (only ``.pdf`` renders among ``document`` items -- P12-T5).
@@ -924,6 +1005,8 @@ async def _extract_item_impl(
         except OSError:
             pass
 
+        content_moved = await _classify_by_content(session, item)
+        item_file_category = item.file_category
         extractor = await _resolve_extractor(session, item)
         extract_failed = False
         meta: dict[str, Any] = {}
@@ -1154,7 +1237,9 @@ async def _extract_item_impl(
         # A run whose extractor still failed keeps ``_extract_error`` (refreshed with
         # the new message via the merge above, never duplicated — JSONB is a dict).
         merged = {**item.metadata_, **meta}
-        ran_extractor = extractor is not None or archive_ok
+        # A reclassified item may have no extractor any more (TypeScript is not
+        # probed); the failure its old type recorded no longer applies.
+        ran_extractor = extractor is not None or archive_ok or content_moved
         if ran_extractor and not extract_failed:
             merged.pop("_extract_error", None)
             merged.pop("_extract_error_kind", None)

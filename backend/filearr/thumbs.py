@@ -42,12 +42,20 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 
+from filearr import imaging
+from filearr.exif import ExifError
+
 log = logging.getLogger("filearr.thumbs")
 
 # Generator version -- baked into every cache key. Bump when the pipeline's OUTPUT
 # would change (encoder swap, ladder retune) so old thumbnails become unaddressed
 # and are lazily replaced, then GC-reclaimed. NOT bumped for pure code refactors.
 GENERATOR_VERSION = 1
+
+# Added to the configured version for image items only. 1 = EXIF orientation is
+# applied. Versioned per category so a fix to photos does not orphan every video
+# and PDF thumbnail too. MUST match ImageRevision in agent/internal/thumbs/keys.go.
+IMAGE_REVISION = 1
 
 # Tier identifiers (persisted as ``thumbnail_manifest.tier`` smallint). ``grid`` is
 # the search/browse square; ``preview`` is the larger detail/lightbox image.
@@ -116,6 +124,30 @@ def cache_key(hash_used: str, generator_version: int, tier: int) -> str:
     return hashlib.blake2b(basis, digest_size=16).hexdigest()
 
 
+def generator_version(settings, file_category: str | None) -> int:
+    """The version baked into the keys of this category's thumbnails."""
+    base = settings.thumbnail_generator_version
+    return base + IMAGE_REVISION if file_category == "image" else base
+
+
+def item_key(settings, item, tier: int) -> str | None:
+    """The key ``item``'s thumbnail should have now; ``None`` while unhashed."""
+    hash_used = item.content_hash or item.quick_hash
+    if not hash_used:
+        return None
+    return cache_key(hash_used, generator_version(settings, item.file_category), tier)
+
+
+def accepted_agent_keys(settings, item, tier: int) -> set[str]:
+    """Keys an agent may declare: the current one, plus those of an agent that
+    predates :data:`IMAGE_REVISION` or files the item under another category."""
+    hash_used = item.content_hash or item.quick_hash
+    if not hash_used:
+        return set()
+    base = settings.thumbnail_generator_version
+    return {cache_key(hash_used, v, tier) for v in (base, base + IMAGE_REVISION)}
+
+
 def fanout_path(key: str) -> str:
     """git-style 2-level fanout relative path for a cache key: ``ab/cd/<key>.webp``.
 
@@ -181,14 +213,16 @@ def _encode_webp_capped(img, spec: TierSpec, *, quality_floor: int, quality_step
     return None
 
 
-def _open_guarded(source, settings):
+def _open_guarded(source, settings, *, upright: bool = True):
     """Open an image from a path or raw bytes with the pixel-count guard armed.
 
     Returns a loaded Pillow image or ``None`` (undecodable / over the pixel
     ceiling / any error). Never raises -- hostile input must degrade to ``None``.
+    ``upright`` applies the EXIF orientation.
     """
     from PIL import Image
 
+    imaging.register_heif()
     try:
         if isinstance(source, (bytes, bytearray)):
             img = Image.open(io.BytesIO(bytes(source)))
@@ -201,11 +235,30 @@ def _open_guarded(source, settings):
             img.close()
             return None
         img.load()  # force decode now so a truncated/corrupt file fails here
-        return img
+        return imaging.upright(img) if upright else img
     except Exception:
         # Pillow's DecompressionBombError, UnidentifiedImageError, OSError on a
         # truncated file, etc. -- all collapse to "no thumbnail".
         return None
+
+
+def _open_raw_preview(path: str, settings):
+    """The best preview a camera embedded in a RAW, upright, or ``None``."""
+    try:
+        info = imaging.read_raw(
+            path,
+            exiftool_path=settings.exiftool_path,
+            timeout_s=settings.exif_timeout_s,
+            previews=True,
+        )
+    except ExifError:
+        return None
+    for blob in info.previews:
+        # The RAW's own tag decides the rotation, not the preview's copy of it.
+        img = _open_guarded(blob, settings, upright=False)
+        if img is not None:
+            return imaging.orient(img, info.orientation)
+    return None
 
 
 def generate_image_thumb(src_path: str, tier: int, settings) -> ThumbBytes | None:
@@ -215,7 +268,10 @@ def generate_image_thumb(src_path: str, tier: int, settings) -> ThumbBytes | Non
     to fit the tier byte cap. Returns ``None`` on any failure (undecodable,
     oversized source, over-cap even at the floor). Never raises.
     """
-    img = _open_guarded(src_path, settings)
+    if imaging.is_raw(src_path):
+        img = _open_raw_preview(src_path, settings)
+    else:
+        img = _open_guarded(src_path, settings)
     if img is None:
         return None
     try:

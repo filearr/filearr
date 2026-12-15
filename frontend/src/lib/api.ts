@@ -64,12 +64,16 @@ export interface SearchResponse {
 /** API base path (shared by fetch requests and the SSE EventSource URL). */
 export const API_BASE = "/api/v1";
 
-/** Immutable, content-addressed thumbnail URL for an item + tier (S12/P12).
+/** Browsers keep a thumbnail URL for a year. Bump when already-viewed thumbnails
+ *  must be fetched again (2 = photos are turned upright). */
+const THUMB_URL_VERSION = 2;
+
+/** Thumbnail URL for an item + tier (S12/P12).
  *  Used as an ``<img src>``; the session cookie authenticates it like any
  *  same-origin request. ``tier`` is one of the serve-endpoint enum values
  *  ("grid" | "preview"). */
 export function thumbUrl(id: string, tier: "grid" | "preview" = "grid"): string {
-  return `${API_BASE}/items/${id}/thumb?tier=${tier}`;
+  return `${API_BASE}/items/${id}/thumb?tier=${tier}&v=${THUMB_URL_VERSION}`;
 }
 
 // ApiError + the error-to-sentence rules live in ./apiErrors (DOM-free, so they

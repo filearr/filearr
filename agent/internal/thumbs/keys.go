@@ -31,6 +31,19 @@ import (
 // never looks up. Bump ONLY in lockstep with central.
 const GeneratorVersion = 1
 
+// ImageRevision is added to GeneratorVersion for image items only (1 = EXIF
+// orientation applied), so a fix to photos does not regenerate every video. MUST
+// match IMAGE_REVISION in backend/filearr/thumbs.py.
+const ImageRevision = 1
+
+// versionFor mirrors backend/filearr/thumbs.py:generator_version.
+func versionFor(category string) int {
+	if category == categoryImage {
+		return GeneratorVersion + ImageRevision
+	}
+	return GeneratorVersion
+}
+
 // Tier identifiers — must equal backend/filearr/thumbs.py TIER_GRID / TIER_PREVIEW
 // (persisted as thumbnail_manifest.tier). The key derives from tier, so these
 // values are part of the content-addressing contract.

@@ -25,6 +25,10 @@ dependencies = [
     # Extraction
     "mutagen==1.48.1",
     "pillow==13.0.0",
+    # HEIC/HEIF decoder for Pillow (phones' default photo format). BSD-3; the
+    # wheel bundles libheif/libde265 (LGPL) and x265 (GPL-2.0-or-later), all
+    # compatible with our AGPL. Registered lazily by filearr.imaging.
+    "pillow-heif==1.9.0",
     "pymediainfo==7.0.1",
     "python-magic==0.4.27",
     # Defensive XML parsing for untrusted Kodi NFO sidecars (T3)
@@ -125,7 +129,8 @@ dependencies = [
     # Roadmap §15 (2026-08-19): 7z and RAR member LISTING (index-only, never
     # extraction). py7zr is pure Python; rarfile parses RAR3/RAR5 headers in
     # pure Python too -- its external unrar/bsdtar tool is only needed to
-    # EXTRACT, which Filearr never does. Both lazy-imported by tasks/archives.
+    # EXTRACT or to inflate a compressed archive COMMENT; Filearr does neither
+    # (tasks/archives disables the latter). Both lazy-imported by tasks/archives.
     "py7zr>=1.0,<2",
     "rarfile>=4.2,<5",
     # Roadmap §15 (2026-08-19): Outlook .msg (OLE compound file) header/body

@@ -166,7 +166,9 @@ async def test_generate_and_store_guard_propagates(monkeypatch, tmp_path):
 
     s = _GuardSettings()
     s.config_dir = str(tmp_path)
-    item = SimpleNamespace(content_hash="abcd1234", quick_hash=None, id=uuid4())
+    item = SimpleNamespace(
+        content_hash="abcd1234", quick_hash=None, id=uuid4(), file_category="image"
+    )
     with pytest.raises(dg.DiskGuardError):
         await thumbs_mod.generate_and_store(object(), item, th.TIER_GRID, s)
     # No stray .webp was written under the cache root.

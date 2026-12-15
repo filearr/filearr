@@ -184,12 +184,11 @@ async def upload_thumb(
 
     # Central re-derives the key from ITS catalog row; an item with no hash yet has
     # no addressable slot (409 — the agent retries once extraction sets a hash).
-    hash_used = item.content_hash or item.quick_hash
-    if not hash_used:
+    accepted = th.accepted_agent_keys(settings, item, tier)
+    if not accepted:
         raise HTTPException(status.HTTP_409_CONFLICT, "item not yet hashed")
-    expected_key = th.cache_key(hash_used, settings.thumbnail_generator_version, tier)
     declared = request.headers.get(_HDR_KEY)
-    if declared and declared != expected_key:
+    if declared and declared not in accepted:
         # The agent's local hash briefly disagrees with central's catalog row (a
         # replication race). Refuse rather than store a mis-keyed thumbnail; the
         # agent retries once its replicated hash lands.
@@ -207,6 +206,7 @@ async def upload_thumb(
             data,
             width=_parse_dim(request.headers.get(_HDR_WIDTH)),
             height=_parse_dim(request.headers.get(_HDR_HEIGHT)),
+            key=declared or None,
             settings=settings,
         )
     except DiskGuardError as err:

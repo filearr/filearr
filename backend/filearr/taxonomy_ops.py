@@ -34,6 +34,7 @@ from sqlalchemy import or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from filearr import app_settings, file_groups, taxonomy
+from filearr.content_type import CONTENT_GROUP_KEY
 from filearr.models import (
     FileCategoryModel,
     FileGroupExtension,
@@ -196,12 +197,38 @@ async def reclassify_now(session: AsyncSession) -> dict:
     counts: dict[str, int] = {}
     changed_ids: list[str] = []
 
+    # Rows whose group was decided by their CONTENT keep it: the extension is
+    # exactly what was wrong about them. They still follow that group if it is
+    # moved to another category; a group that was deleted falls back to the
+    # extension, and the stamp goes with it.
+    stamped = (
+        await session.execute(
+            select(Item).where(
+                Item.status == ItemStatus.active, Item.metadata_.has_key(CONTENT_GROUP_KEY)
+            )
+        )
+    ).scalars()
+    for item in stamped:
+        group = item.metadata_[CONTENT_GROUP_KEY]
+        category = tax.group_to_category.get(group)
+        if category is None:
+            item.metadata_ = {
+                k: v for k, v in item.metadata_.items() if k != CONTENT_GROUP_KEY
+            }
+        elif (item.file_category, item.file_group) != (category, group):
+            item.file_category, item.file_group = category, group
+            counts[category] = counts.get(category, 0) + 1
+            changed_ids.append(str(item.id))
+    await session.flush()
+    by_extension = ~Item.metadata_.has_key(CONTENT_GROUP_KEY)
+
     for (category, group), exts in targets.items():
         result = await session.execute(
             update(Item)
             .where(
                 Item.status == ItemStatus.active,
                 Item.extension.in_(exts),
+                by_extension,
                 or_(
                     Item.file_category.is_distinct_from(category),
                     Item.file_group.is_distinct_from(group),
@@ -222,6 +249,7 @@ async def reclassify_now(session: AsyncSession) -> dict:
         update(Item)
         .where(
             Item.status == ItemStatus.active,
+            by_extension,
             or_(Item.extension.is_(None), Item.extension.notin_(all_mapped)),
             or_(
                 Item.file_category.is_distinct_from(taxonomy.CATEGORY_OTHER),

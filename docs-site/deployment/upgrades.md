@@ -152,6 +152,36 @@ Smaller API changes in the same release:
 - Starting the API with more than one worker (`WEB_CONCURRENCY` or
   `--workers` > 1) logs an error. Single-process is the supported deployment.
 
+## Upgrading: file types, RAW and HEIC photos {#release-content-types}
+
+Extraction now handles four kinds of file that used to end up on the errors list:
+
+- TypeScript (`.ts`, `.mts`) is filed under source code instead of video, and
+  git `.idx` files are no longer treated as subtitles.
+- Camera RAW photos get their real dimensions, and a thumbnail from the preview
+  the camera stored in the file.
+- HEIC/HEIF photos get dimensions and thumbnails.
+- RAR archives with a compressed comment can be listed.
+
+Files that already failed are not retried by themselves. After the upgrade, use
+**Retry all failed** on the Libraries page (or `POST /api/v1/system/retry-extracts`
+with a `write` key). RAW photos that were recorded *without* an error may still
+show the size of their embedded thumbnail until they are extracted again.
+
+### Sideways photo thumbnails
+
+Photo thumbnails now follow the rotation stored in the photo, so portrait phone
+pictures are no longer shown on their side. Nothing needs to be run:
+
+- **Libraries on the server:** each photo's old thumbnail is replaced the first
+  time it is viewed. Expect the first visit to a page of photos to be slower.
+  Video, audio and PDF thumbnails are kept.
+- **Libraries on an agent:** the agent has to be upgraded too. It then redoes its
+  photo thumbnails in the background, a few per second. Until then its old
+  thumbnails keep working. Upgrade the server first, as usual.
+
+The daily thumbnail cleanup removes the replaced files.
+
 ## Migration behavior (Alembic)
 
 The bootstrap, `scripts/init_db.py`, is **idempotent** and handles every state:

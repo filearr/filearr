@@ -26,7 +26,8 @@ Guard discipline (mirrors P3-T5/T6 — the SAME central-directory zip-bomb guard
 
 7z / rar (roadmap §15, 2026-08-19) list through ``py7zr`` / ``rarfile`` --
 header-only in both cases (rarfile parses RAR3/RAR5 headers in pure Python; its
-external unrar tool is only for EXTRACTION, which never happens here). A 7z
+external unrar tool is only for extraction and for compressed archive comments,
+and neither happens here -- see ``_without_comments``). A 7z
 listing decompresses the (small) end header, never a member. The same
 decompression-total / ratio guard as zip is applied to the DECLARED sizes after
 listing, so a declared bomb is recorded as a guard error rather than indexed.
@@ -356,9 +357,30 @@ def _list_7z(path: str, acc: _Accumulator, **guard: Any) -> None:
     _guard_declared(acc, os.path.getsize(path), **guard)
 
 
+def _without_comments(rarfile: Any) -> Any:
+    """Stop rarfile from running an external ``unrar`` while it parses headers.
+
+    The one thing it cannot parse itself is a COMPRESSED archive comment (RAR3):
+    it shells out for that and, with no tool installed, fails the whole listing
+    with ``RarCannotExec`` (192 archives live, 2026-12). The comment is never
+    used here, so compressed ones decode to nothing: both callers compare a CRC
+    and then simply drop the comment."""
+    if not getattr(rarfile, "_filearr_no_comments", False):
+        original = rarfile.rar3_decompress
+
+        def stored_only(vers, meth, data, *args: Any, **kwargs: Any) -> bytes:
+            return original(vers, meth, data) if meth == rarfile.RAR_M0 else b""
+
+        rarfile.rar3_decompress = stored_only
+        rarfile._filearr_no_comments = True
+    return rarfile
+
+
 def _list_rar(path: str, acc: _Accumulator, **guard: Any) -> None:
     try:
         import rarfile
+
+        _without_comments(rarfile)
     except ImportError as exc:  # pragma: no cover - dependency pinned
         raise ArchiveError("rar reader unavailable (rarfile not installed)", kind="error") from exc
     try:

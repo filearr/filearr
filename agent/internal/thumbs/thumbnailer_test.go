@@ -107,7 +107,7 @@ func TestRunPass_GeneratesUploadsAndIsIdempotent(t *testing.T) {
 		if strings.Contains(c.RelPath, "b.png") {
 			hash = "hash-b"
 		}
-		if c.Key != CacheKey(hash, GeneratorVersion, c.Tier) {
+		if c.Key != CacheKey(hash, versionFor(categoryImage), c.Tier) {
 			t.Fatalf("upload key %s != expected for %s tier %d", c.Key, c.RelPath, c.Tier)
 		}
 	}
