@@ -17,6 +17,7 @@ from filearr.api import v1_router
 from filearr.config import get_settings
 from filearr.profiles import seed_profiles_to_db
 from filearr.search import ensure_index
+from filearr.webapp import SecurityHeadersMiddleware, console_app
 
 logger = logging.getLogger("filearr.main")
 
@@ -151,6 +152,7 @@ def create_app() -> FastAPI:
     from filearr.origin_check import OriginCheckMiddleware
 
     app.add_middleware(OriginCheckMiddleware)
+    app.add_middleware(SecurityHeadersMiddleware)
     if settings.environment == "development":
         app.add_middleware(
             CORSMiddleware,
@@ -176,7 +178,7 @@ def create_app() -> FastAPI:
         pass  # dev mode: no bundled docs
     # Built SPA is copied to /app/static in the Docker image
     try:
-        app.mount("/", StaticFiles(directory="static", html=True), name="spa")
+        app.mount("/", console_app(), name="spa")
     except RuntimeError:
         pass  # dev mode: frontend served by Vite
     return app

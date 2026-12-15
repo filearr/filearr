@@ -43,6 +43,9 @@ cd frontend && npm install
 npm run dev            # Vite dev server, proxies /api to :8000
 npm run build          # production build (served from FastAPI static)
 npm run check          # svelte-check / typecheck
+npm test               # unit tests (Node's runner)
+npm run build && npm run budget   # production build + size limits
+npm run e2e            # real server and browser; frontend/e2e/serve.py says what it needs
 ```
 
 Agent (Go ≥ 1.26, no cgo):

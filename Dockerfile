@@ -1,8 +1,9 @@
 # ---- frontend build ----
 FROM node:24-slim AS frontend
 WORKDIR /build
-COPY frontend/package.json frontend/package-lock.json* ./
-RUN npm install
+COPY frontend/package.json frontend/package-lock.json ./
+# Exactly the locked versions, or fail: `npm install` may resolve newer ones.
+RUN npm ci
 COPY frontend/ .
 RUN npm run build
 

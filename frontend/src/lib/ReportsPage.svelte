@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { cachedLibraries } from "./configCache";
   import { fmtBytes } from "./format";
   import { onDestroy, onMount } from "svelte";
   import { latest } from "./latest";
@@ -15,7 +16,6 @@
     runReport,
     downloadReport,
     enqueueReportExport,
-    listLibraries,
     EXPORT_FORMATS,
     type ExportFormat,
     type ReportMeta,
@@ -266,7 +266,7 @@
   async function loadLibraries() {
     libsError = "";
     try {
-      libs = await listLibraries();
+      libs = await cachedLibraries();
     } catch (e) {
       libs = [];
       libsError = errorStatus(e) === 403

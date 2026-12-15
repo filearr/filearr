@@ -71,6 +71,7 @@
   import { announcement, announce } from "./lib/announce.svelte";
   // Direct paths, not the ./lib/ui barrel: ToastHost has no bits-ui
   // dependency, and ConfirmHost (which does) is imported lazily below.
+  import { describeError, logError } from "./lib/errorLog";
   import ToastHost from "./lib/ui/ToastHost.svelte";
   import { cancelAllConfirms, hasPendingConfirm } from "./lib/ui/confirm.svelte";
   import { toast } from "./lib/ui/toast.svelte";
@@ -586,6 +587,16 @@
        pages growing as their data arrives never push it across the screen
        (P9 ruling 11, CLS budget). -->
   <main id="main" tabindex="-1" class="flow-root min-h-svh outline-none" bind:this={mainEl}>
+  <!-- A page that throws while rendering takes itself down, not the navigation.
+       Keyed by page, so opening another one starts clean. -->
+  {#key page}
+  <svelte:boundary onerror={(e) => logError(`#/${page}`, e)}>
+  {#snippet failed(e, reset)}
+    <StateBlock
+      state="error"
+      message={`This page ran into a problem: ${describeError(e)}. The About page's "Copy as Markdown" includes the details for a bug report.`}
+      onRetry={reset} />
+  {/snippet}
   {#if page === "libraries"}
     {#await loadPage("libraries")}{@render pageLoading()}{:then m}<m.default />{:catch}{@render pageLoadFailed()}{/await}
   {:else if !canOpenPage(page, me, authMode === "disabled") || noSubAllowed}
@@ -623,6 +634,8 @@
   {:else}
     {#await loadPage("search")}{@render pageLoading()}{:then m}<m.default />{:catch}{@render pageLoadFailed()}{/await}
   {/if}
+  </svelte:boundary>
+  {/key}
   </main>
 
   <!-- confirm() / toast() render here; both portal or position themselves

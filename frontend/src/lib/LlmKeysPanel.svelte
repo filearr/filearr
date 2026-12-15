@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { cachedLibraries } from "./configCache";
   import { fmtDateTime } from "./format";
   // LLM API keys (M1): mint role-scoped keys for LLM tool clients (OpenWebUI,
   // Ollama loops, MCP). The key material is shown exactly once at mint time;
@@ -7,7 +8,6 @@
   import FolderPicker from "./FolderPicker.svelte";
   import {
     createServiceAccount,
-    listLibraries,
     listLlmKeys,
     listLlmRoles,
     mintLlmKey,
@@ -76,7 +76,7 @@
   }
   async function loadLibraries() {
     try {
-      libraries = await listLibraries();
+      libraries = await cachedLibraries();
       librariesError = "";
     } catch (e) {
       librariesError = friendlyError(e, "list libraries");
@@ -394,7 +394,7 @@
        while it loads. -->
   <DataTable
     class="mt-3 {loaded ? '' : 'md:min-h-48 lg:min-h-24'}"
-    reserve="min-h-96 md:min-h-0"
+    reserve="min-h-64 md:min-h-0"
     caption="LLM access keys"
     captionHidden
     columns={[

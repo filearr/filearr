@@ -1,9 +1,10 @@
 <script lang="ts">
+  import { cachedLibraries } from "./configCache";
   import { onMount } from "svelte";
   import FolderPicker from "./FolderPicker.svelte";
   import {
     addMember, createGrant, createGroup, deleteGrant, deleteGroup, listGrants,
-    listGroups, listMembers, listRbacActions, listUsers, listLibraries, rbacPreview,
+    listGroups, listMembers, listRbacActions, listUsers, rbacPreview,
     removeMember,
     type AuthPrincipal, type Library, type RbacActions, type RbacDecision,
     type RbacGrant, type RbacGroup, type RbacMember,
@@ -68,7 +69,7 @@
         listUsers().catch(() => []),
         listGroups(),
         listGrants(),
-        listLibraries(),
+        cachedLibraries(),
         listRbacActions(),
       ]);
       if (meta.actions.length && !meta.actions.includes(gAction)) gAction = meta.actions[0];

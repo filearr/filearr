@@ -1690,7 +1690,7 @@ export const listBackups = () =>
  *  `downloadExport`, so a failure surfaces as an error instead of a saved
  *  error page. */
 export async function downloadBackup(name: string): Promise<void> {
-  await saveBlob(`/system/backups/${encodeURIComponent(name)}`, `${name}.dump`);
+  await saveStream(`/system/backups/${encodeURIComponent(name)}`, `${name}.dump`);
 }
 
 /** Override an editable task's schedule and/or toggle it (admin). Pass
@@ -2350,13 +2350,26 @@ export const folderTree = (
 async function saveBlob(path: string, filename: string, signal?: AbortSignal): Promise<void> {
   const blob = await send<Blob>("GET", path, { expect: "blob", timeoutMs: DOWNLOAD_TIMEOUT_MS, signal });
   const url = URL.createObjectURL(blob);
+  clickDownload(url, filename);
+  URL.revokeObjectURL(url);
+}
+
+function clickDownload(url: string, filename: string): void {
   const a = document.createElement("a");
   a.href = url;
   a.download = filename;
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(url);
+}
+
+/** Download a file that already exists on the server. The browser writes it to disk
+ *  as it arrives (a database backup does not fit in a tab's memory) and shows the
+ *  progress. The first byte is asked for beforehand, so a refusal or a deleted file
+ *  is an error on the page and not a saved error message. */
+async function saveStream(path: string, filename: string): Promise<void> {
+  await send("GET", path, { headers: { Range: "bytes=0-0" }, expect: "blob" });
+  clickDownload(`${API_BASE}${path}`, filename);
 }
 
 function stampToday(): string {
@@ -2443,7 +2456,7 @@ export const getExport = (id: string) => request<ReportExport>(`/exports/${id}`)
 
 /** Fetch a finished export artifact and save it as a file. */
 export async function downloadExport(ex: ReportExport): Promise<void> {
-  await saveBlob(`/exports/${ex.id}/download`, `filearr-export-${ex.id}.${ex.format}`);
+  await saveStream(`/exports/${ex.id}/download`, `filearr-export-${ex.id}.${ex.format}`);
 }
 
 // ---- Scheduled reports (P11-T9) ----

@@ -9,6 +9,7 @@
 </script>
 
 <script lang="ts">
+  import { cachedLibraries } from "./configCache";
   import { fmtBytes, fmtDate } from "./format";
   import { onDestroy } from "svelte";
   import { COPY_FAILED, copyText } from "./clipboard";
@@ -21,7 +22,6 @@
   import {
     canWrite,
     libraryTree,
-    listLibraries,
     targetedScan,
     type AuthPrincipal,
     type ItemRecord,
@@ -85,15 +85,26 @@
   // follow-up folder pages): a fast second navigation aborts the first, and
   // the stale route's result is dropped rather than rendered under the new one.
   // `undefined` lib = not looked up (cached, or the lookup failed).
+  let folderCache: { key: string; folders: TreeResponse["folders"] } | null = null;
   const treeLoader = latest(async (signal, lib: string, p: string, off: number) => {
     let libInfo: Library | null | undefined;
     if (resolvedFor !== lib) {
       try {
-        const libs: Library[] = await listLibraries(signal);
+        const libs: Library[] = await cachedLibraries(signal);
         libInfo = libs.find((l) => l.id === lib) ?? null;
       } catch {
         /* name falls back to the tree payload below */
       }
+    }
+    const here = `${lib}/${p}`;
+    if (folderCache?.key === here) {
+      // Paging through the files of one folder: its subfolders are known, so ask
+      // for the next page of files alone.
+      const res = await libraryTree(lib, p, LIMIT, off, folderCache.folders.length, signal);
+      if (res.folders_total === folderCache.folders.length) {
+        return { res: { ...res, folders: folderCache.folders }, libInfo };
+      }
+      folderCache = null; // the folder changed meanwhile
     }
     const res = await libraryTree(lib, p, LIMIT, off, 0, signal);
     // Folders are server-paginated (cap 500/page). Auto-fetch the remaining
@@ -106,6 +117,7 @@
       res.folders = [...res.folders, ...more.folders];
       guard += 1;
     }
+    if (res.folders.length === res.folders_total) folderCache = { key: here, folders: res.folders };
     return { res, libInfo };
   });
   onDestroy(() => treeLoader.cancel());

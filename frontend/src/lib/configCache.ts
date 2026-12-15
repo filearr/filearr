@@ -56,13 +56,16 @@ export type Shared<T> = ((signal?: AbortSignal) => Promise<T>) & { reset(): void
 export type SharedByKey<T> = ((key: string, signal?: AbortSignal) => Promise<T>) & { reset(): void };
 
 /** Memoise `load` for the page load: every caller shares one promise; a
- *  rejection clears it so the next call fetches again. */
-export function sharedOnce<T>(load: () => Promise<T>): Shared<T> {
+ *  rejection clears it so the next call fetches again. With `maxAgeMs` an older
+ *  answer is fetched again too (data other people can change). */
+export function sharedOnce<T>(load: () => Promise<T>, maxAgeMs = Infinity): Shared<T> {
   let shared: Promise<T> | null = null;
+  let at = 0;
   const get = (signal?: AbortSignal) => {
-    if (!shared) {
+    if (!shared || Date.now() - at > maxAgeMs) {
       const mine = load();
       shared = mine;
+      at = Date.now();
       mine.catch(() => {
         if (shared === mine) shared = null;
       });
@@ -116,10 +119,10 @@ export function invalidateProfiles(): void {
   cachedProfile.reset();
 }
 
-/** GET /libraries, once per page load (Admin → Custom fields' library chips).
- *  LibrariesPage keeps its own polled list; this is for readers that only
- *  need names. */
-export const cachedLibraries: Shared<Library[]> = sharedOnce(() => listLibraries());
+/** GET /libraries, shared by every page that needs names and share prefixes: each
+ *  route change used to ask again. LibrariesPage keeps its own polled list. A
+ *  minute old at most, since another admin or a new agent can add one. */
+export const cachedLibraries: Shared<Library[]> = sharedOnce(() => listLibraries(), 60_000);
 
 /** After a library is added, edited or deleted. */
 export function invalidateLibraries(): void {

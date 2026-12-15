@@ -7,7 +7,7 @@
   import { effectiveFormat } from "./osFormat";
   import { shareFormat, detectedPlatform } from "./osFormat.svelte";
   import { semanticEnabled } from "./semanticProbe";
-  import { cachedCustomFields } from "./configCache";
+  import { cachedLibraries, cachedCustomFields } from "./configCache";
   import {
     type ItemPermissions,
     type PermissionAce,
@@ -17,7 +17,6 @@
     getItem,
     getItemPermissions,
     itemCopies,
-    listLibraries,
     patchItem,
     touchItem,
     similarItems,
@@ -465,7 +464,7 @@
   $effect(() => {
     if (copyLibsAsked || !copies || copies.copies.length === 0) return;
     copyLibsAsked = true;
-    listLibraries()
+    cachedLibraries()
       .then((list) => (copyLibs = new Map(list.map((l) => [l.id, l]))))
       // A failure lets the next item's copies ask again (once per item).
       .catch(() => (copyLibsAsked = false));

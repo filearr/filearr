@@ -122,7 +122,9 @@ export default defineConfig({
     tailwindcss(),
     copySwaggerAssets(),
     VitePWA({
-      registerType: "autoUpdate",
+      // "prompt": the new version waits until the person accepts it (appUpdate.ts).
+      // "autoUpdate" reloaded open tabs, forms and all.
+      registerType: "prompt",
       workbox: {
         // The SPA navigation fallback must never swallow server-rendered
         // surfaces: /api/** (REST + /api/docs + openapi.json + agent-dist)
@@ -132,7 +134,9 @@ export default defineConfig({
         // The vendored Swagger assets are copied after the bundle is written;
         // keep them out of the PWA precache (~1.5 MB, only needed on
         // /api/docs which the SW never handles anyway).
-        globIgnores: ["swagger-ui/**"],
+        // The basemap is only wanted by someone who opens the map; the HTTP
+        // cache keeps it after that.
+        globIgnores: ["swagger-ui/**", "**/basemapData-*.js"],
       },
       manifest: {
         name: "Filearr",
@@ -144,7 +148,8 @@ export default defineConfig({
           { src: "/icon-192.png", sizes: "192x192", type: "image/png" },
           { src: "/icon-512.png", sizes: "512x512", type: "image/png" },
           {
-            src: "/icon-512.png",
+            // The mark inside the central 80%: launchers crop the rest away.
+            src: "/icon-maskable-512.png",
             sizes: "512x512",
             type: "image/png",
             purpose: "maskable",

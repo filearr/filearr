@@ -1,9 +1,9 @@
 <script lang="ts">
+  import { cachedLibraries } from "./configCache";
   import { onDestroy, onMount } from "svelte";
   import { latest } from "./latest";
   import {
     timeline,
-    listLibraries,
     type TimelineResponse,
     type TimelineBucket,
     type Library,
@@ -107,13 +107,10 @@
     return Math.min(160, Math.max(4, Math.round((count / maxCount) * 160)));
   }
 
-  onMount(async () => {
-    try {
-      libs = await listLibraries();
-    } catch {
-      // Non-fatal: the library filter just stays empty (all libraries).
-    }
-    load();
+  onMount(() => {
+    void load();
+    // Non-fatal when it fails: the filter just stays empty (all libraries).
+    cachedLibraries().then((l) => (libs = l), () => {});
   });
 </script>
 

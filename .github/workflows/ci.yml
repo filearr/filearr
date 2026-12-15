@@ -142,6 +142,79 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Bundle budget
+        run: npm run budget
+
+      # Only what ships to the browser; build tooling is Dependabot's business.
+      - name: Audit shipped dependencies
+        run: npm audit --omit=dev --audit-level=high
+
+  e2e:
+    name: e2e (real server + browser)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: frontend
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: pw
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      meilisearch:
+        # The version docker-compose.yml runs.
+        image: getmeili/meilisearch:v1.53.1
+        env:
+          MEILI_MASTER_KEY: e2e-master-key-0123
+          MEILI_NO_ANALYTICS: "true"
+        ports:
+          - 7700:7700
+    env:
+      E2E_POSTGRES: postgresql://postgres:pw@127.0.0.1:5432/postgres
+      E2E_MEILI: http://127.0.0.1:7700
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install ffmpeg + media libs for extractors
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg libmagic1 libmediainfo0v5
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Backend dependencies
+        working-directory: backend
+        run: uv sync
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps --only-shell chromium
+
+      - name: Pages, flows and API types
+        run: npm run e2e
+
   agent:
     name: agent (go vet + test + cross-compile)
     runs-on: ubuntu-latest

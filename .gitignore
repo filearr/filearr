@@ -45,3 +45,7 @@ manifest.json.sig
 /agent/filearr-release
 /agent/filearr-release.exe
 debug.log
+
+# End-to-end test output
+frontend/e2e/.results/
+frontend/e2e/.state/

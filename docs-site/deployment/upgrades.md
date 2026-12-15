@@ -234,6 +234,20 @@ its folder under `C:\ProgramData` to SYSTEM and Administrators: it holds the
 agent's private key, the catalogue of that machine, its logs and downloaded
 updates. To read those files, use an elevated prompt.
 
+## Upgrading: console updates and security headers {#release-delivery}
+
+- **Updates reach open tabs by asking.** When the server has been updated, the
+  console shows *A new version of Filearr is ready* with a **Reload** button. It no
+  longer reloads by itself, which could discard a half-filled form. The first
+  upgrade to this version may still need one manual reload.
+- **Security headers.** The server now sends a content security policy for the
+  console, `X-Content-Type-Options` and `Referrer-Policy`. Other sites can no longer
+  show the console in a frame. **If a dashboard (Homarr, Organizr, Homepage) embeds
+  it, set** `FILEARR_FRAME_ANCESTORS`, for example
+  `'self' https://dash.example.com`.
+- Downloads of backups and stored exports go straight to disk and show the
+  browser's own progress.
+
 ## Migration behavior (Alembic)
 
 The bootstrap, `scripts/init_db.py`, is **idempotent** and handles every state:

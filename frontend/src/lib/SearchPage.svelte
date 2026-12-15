@@ -13,6 +13,7 @@
 </script>
 
 <script lang="ts">
+  import { cachedLibraries } from "./configCache";
   import { fmtBytes, fmtDate, fmtUtc } from "./format";
   import { COPY_FAILED, copyText } from "./clipboard";
   import { columnCount, gridMove, listKeyAction } from "./searchKeys";
@@ -28,7 +29,6 @@
     batchPatchItems,
     getItem,
     search,
-    listLibraries,
     listSavedSearches,
     createSavedSearch,
     updateSavedSearch,
@@ -1099,11 +1099,9 @@
     if (!ids.length) return;
     const gen = copyCountsGen;
     try {
-      for (const group of chunk(ids, 200)) {
-        const counts = await apiCopyCounts(group);
-        if (gen !== copyCountsGen) return;
-        copyCountMap = { ...copyCountMap, ...counts };
-      }
+      const counts = await Promise.all(chunk(ids, 200).map((group) => apiCopyCounts(group)));
+      if (gen !== copyCountsGen) return;
+      copyCountMap = Object.assign({}, copyCountMap, ...counts);
     } catch (e) {
       if (gen === copyCountsGen) copyCountsError = errorMessage(e, { verb: "load duplicate counts" });
     }
@@ -1197,7 +1195,7 @@
     debounce = setTimeout(() => {
       inputPending = false;
       runFresh("replace");
-    }, 150);
+    }, 250);
   }
 
   // Enter commits the query: a still-debounced edit runs now and pushes its own
@@ -1608,7 +1606,7 @@
   // swallows its own failure (fallbacks below), so Promise.all never rejects.
   async function loadLibraries() {
     try {
-      const list = await listLibraries();
+      const list = await cachedLibraries();
       libs = new Map(list.map((l) => [l.id, l]));
     } catch {
       // Non-fatal: copy-path just falls back to the container path.

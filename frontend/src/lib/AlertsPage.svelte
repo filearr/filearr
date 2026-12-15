@@ -7,6 +7,7 @@
   // are password inputs whose decrypted value NEVER round-trips (empty on edit =
   // keep: the key is omitted and the server merges; alertConfig.ts). Every dynamic string renders as
   // text (Svelte auto-escapes) — a crafted path/error can't inject markup.
+  import { cachedLibraries } from "./configCache";
   import { onDestroy, onMount } from "svelte";
   import { latest } from "./latest";
   import {
@@ -23,7 +24,6 @@
     listAlertEvents,
     bulkUpdateAlertRules,
     listAlertRules,
-    listLibraries,
     testAlertChannel,
     updateAlertChannel,
     updateAlertRule,
@@ -91,8 +91,8 @@
   // and filter flips each reload events; only the newest response lands.
   const configLoader = latest((signal) =>
     canConfig
-      ? Promise.all([listLibraries(signal), listAlertChannels(signal), listAlertRules(signal)])
-      : Promise.all([listLibraries(signal), [] as AlertChannel[], [] as AlertRule[]]),
+      ? Promise.all([cachedLibraries(signal), listAlertChannels(signal), listAlertRules(signal)])
+      : Promise.all([cachedLibraries(signal), [] as AlertChannel[], [] as AlertRule[]]),
   );
   const eventsLoader = latest(
     (signal, filters: Parameters<typeof listAlertEvents>[0]) => listAlertEvents(filters, signal),

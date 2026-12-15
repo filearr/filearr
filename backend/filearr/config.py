@@ -117,6 +117,9 @@ class Settings(BaseSettings):
     # or one listed here — comma-separated scheme://host[:port] entries, e.g.
     # an embedding portal. Bearer-key requests are exempt. See origin_check.py.
     allowed_origins: str | None = None
+    # Who may show the console in a frame (CSP frame-ancestors, space-separated):
+    # add a dashboard's origin to embed it there. Empty = nobody.
+    frame_ancestors: str = "'self'"
 
     # --- Phase 6 P6-T8: brute-force rate limiting + lockout --------------------
     # Postgres-backed fixed-window counter + lock (NO Redis, NO in-memory slowapi

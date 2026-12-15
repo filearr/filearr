@@ -74,6 +74,7 @@ to confirm a change actually reached the containers.
 | `FILEARR_SESSION_INACTIVITY_HOURS` | `168` | Idle window (7d). |
 | `FILEARR_SESSION_ROTATION_MINUTES` | `10` | Opaque-token rotation cadence. |
 | `FILEARR_SESSION_COOKIE_SAMESITE` | `lax` | `lax` (SSO-safe) / `strict` / `none`. |
+| `FILEARR_FRAME_ANCESTORS` | `'self'` | Who may show the console in a frame, space-separated (CSP `frame-ancestors`). To embed it in a dashboard, add that dashboard's origin: `'self' https://dash.example.com`. |
 | `FILEARR_ALLOWED_ORIGINS` | *(unset)* | Extra origins (comma-separated `scheme://host[:port]`) allowed to send cookie-authenticated mutations; this instance's own origin is always allowed. See [Security → Origin check](../security.md#origin-check). |
 | `FILEARR_AUTH_RATELIMIT_ENABLED` | `true` | Brute-force limiter. |
 | `FILEARR_AUTH_RATELIMIT_MAX_ATTEMPTS` | `3` | Failures per window → lock. |

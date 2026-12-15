@@ -1,0 +1,62 @@
+"""Delivery of the built console: what browsers may keep, and what it may run."""
+
+from __future__ import annotations
+
+import pytest
+
+from filearr.config import get_settings
+from filearr.main import create_app
+
+from .test_docs_serving import _make_client, app_factory  # noqa: F401 - fixture
+
+
+@pytest.fixture
+def console(app_factory):  # noqa: F811
+    static = app_factory / "static"
+    (static / "assets").mkdir(parents=True)
+    (static / "index.html").write_text("<html>" + "x" * 2000 + "</html>", encoding="utf-8")
+    (static / "sw.js").write_text("// sw", encoding="utf-8")
+    (static / "assets" / "index-AbCd1234.js").write_text("let a=1;" * 500, encoding="utf-8")
+    docs = app_factory / "docs-site-html"
+    docs.mkdir()
+    (docs / "index.html").write_text("<script>inline()</script>", encoding="utf-8")
+    return _make_client(create_app())
+
+
+async def test_only_hashed_files_are_kept(console):
+    async with console as c:
+        r = await c.get("/assets/index-AbCd1234.js")
+        assert r.headers["cache-control"] == "public, max-age=31536000, immutable"
+        for path in ("/", "/index.html", "/sw.js"):
+            r = await c.get(path)
+            assert r.headers["cache-control"] == "no-cache", path
+            again = await c.get(path, headers={"If-None-Match": r.headers["etag"]})
+            assert again.status_code == 304, path
+            assert again.headers["cache-control"] == "no-cache"
+        # A chunk an update removed must not be remembered as missing.
+        gone = await c.get("/assets/old-00000000.js")
+        assert gone.status_code == 404 and "immutable" not in gone.headers.get("cache-control", "")
+
+
+async def test_text_is_compressed_without_a_proxy(console):
+    async with console as c:
+        r = await c.get("/assets/index-AbCd1234.js", headers={"Accept-Encoding": "gzip"})
+        assert r.headers["content-encoding"] == "gzip"
+        assert int(r.headers["content-length"]) < 400
+        assert r.text == "let a=1;" * 500
+
+
+async def test_security_headers(console, monkeypatch):
+    async with console as c:
+        csp = (await c.get("/")).headers["content-security-policy"]
+        assert "script-src 'self';" in csp and "frame-ancestors 'self'" in csp
+        # The manual and Swagger run inline scripts; every response still says who
+        # may frame it and how to treat its type.
+        for path in ("/docs/", "/api/docs", "/api/v1/nope"):
+            h = (await c.get(path)).headers
+            assert h["content-security-policy"] == "frame-ancestors 'self'", path
+            assert h["x-content-type-options"] == "nosniff"
+            assert h["referrer-policy"] == "same-origin"
+        monkeypatch.setattr(get_settings(), "frame_ancestors", "'self' https://dash.example")
+        csp = (await c.get("/")).headers["content-security-policy"]
+        assert csp.endswith("frame-ancestors 'self' https://dash.example")

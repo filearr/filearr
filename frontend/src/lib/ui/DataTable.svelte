@@ -37,6 +37,7 @@
   sideways.
 -->
 <script lang="ts" generics="T">
+  import { rowKeys } from "./rowKeys";
   import type { Snippet } from "svelte";
   import Button from "./Button.svelte";
   import Select from "./Select.svelte";
@@ -99,6 +100,7 @@
 
   // Computed once so the table and the card list always show the same order.
   const sorted = $derived(serverSort ? rows : sortRows(rows, sort, accessor));
+  const keys = $derived(rowKeys(sorted, rowKey));
 
   // One decision for both views: error > loading > empty > rows. A loading
   // table with rows (and keepRowsWhileLoading) stays on "rows" (see `refreshing`).
@@ -227,7 +229,7 @@
             <td colspan={columns.length}>{@render stateBlock()}</td>
           </tr>
         {:else}
-          {#each sorted as row (rowKey(row))}
+          {#each sorted as row, i (keys[i])}
             <!-- Rows stay <tr> (role="button" would hide the cells from table
                  navigation). tabindex and handlers are conditional so a table
                  without onRowClick has no stray tab stops, and so svelte-check
@@ -278,7 +280,7 @@
       {@render stateBlock()}
     {:else}
       <ul aria-label={caption} class="flex flex-col gap-2">
-        {#each sorted as row (rowKey(row))}
+        {#each sorted as row, i (keys[i])}
           <!-- The card stays a plain container so its <dl> and any controls in
                the cells keep their own semantics; the row action gets its own button. -->
           <li>

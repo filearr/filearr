@@ -1,5 +1,6 @@
 /// <reference types="svelte" />
 /// <reference types="vite/client" />
+/// <reference types="vite-plugin-pwa/client" />
 
 // Build-time constants injected via Vite `define` (see vite.config.ts).
 // __SOURCE_URL__ is the AGPL §13 "Source" link target; __APP_VERSION__ is the

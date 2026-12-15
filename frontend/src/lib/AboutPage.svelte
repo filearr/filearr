@@ -15,6 +15,7 @@
   import { systemAbout, friendlyError } from "./api";
   import { Alert, Button, ScrollRegion, StateBlock } from "./ui";
   import { copyText } from "./clipboard";
+  import { loggedErrors } from "./errorLog";
   import { safeHref } from "./pathlinks";
   import {
     aboutMarkdown,
@@ -76,7 +77,7 @@
 
   async function copyMarkdown() {
     if (!about) return;
-    const ok = await copyText(aboutMarkdown(about, frontend));
+    const ok = await copyText(aboutMarkdown(about, frontend, new Date(), loggedErrors()));
     copied = ok ? "Copied to the clipboard." : "Copy failed — select the text manually.";
     setTimeout(() => (copied = ""), 4000);
   }

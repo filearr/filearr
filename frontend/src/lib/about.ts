@@ -11,6 +11,7 @@
 // cell turns "we could not determine this" into "there is nothing here" — the
 // exact misreading that costs an operator twenty minutes mid-incident.
 
+import type { LoggedError } from "./errorLog.ts";
 import type { BuildInfo } from "./api.ts";
 import { fmtBytes } from "./format.ts";
 
@@ -323,7 +324,7 @@ function link(text: string, url: string | null | undefined): string {
  *
  * `now` is injectable so the output is deterministic under test.
  */
-export function aboutMarkdown(a: About, fe: FrontendStack | null, now = new Date()): string {
+export function aboutMarkdown(a: About, fe: FrontendStack | null, now = new Date(), errors: readonly LoggedError[] = []): string {
   const app = a.application;
   const parts: string[] = [];
 
@@ -425,6 +426,11 @@ export function aboutMarkdown(a: About, fe: FrontendStack | null, now = new Date
       ],
     ),
   );
+
+  if (errors.length) {
+    parts.push("## Recent errors in this browser tab");
+    parts.push(mdTable(["Time", "Page", "Error"], errors.map((e) => [md(e.at), md(e.where), md(e.message)])));
+  }
 
   return parts.join("\n\n") + "\n";
 }

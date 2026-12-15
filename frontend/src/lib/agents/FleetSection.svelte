@@ -509,7 +509,7 @@
         {/each}
         {#if caps.formats?.length}
           <span class="text-muted">formats:</span>
-          {#each caps.formats as f (f)}
+          {#each new Set(caps.formats) as f (f)}
             <Badge>{f}</Badge>
           {/each}
         {/if}

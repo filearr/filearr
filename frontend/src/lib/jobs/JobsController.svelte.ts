@@ -577,13 +577,14 @@ export class JobsController {
     return this.#gate(opts);
   }
 
-  // The non-summary parts, in load order. Maintenance and backups keep their
-  // own 30 s throttles; backups has its own error state.
+  // The non-summary parts, together: none waits for another. Maintenance and
+  // backups keep their own 30 s throttles; backups has its own error state.
   async #loadParts(parts: ReadonlySet<JobsPart>) {
-    if (parts.has("failures")) await this.#refreshFailures();
-    if (parts.has("maint")) await this.refreshMaint();
-    // Own throttle and error state; independent of the maintenance list.
-    if (parts.has("backups")) await this.refreshBackups();
+    await Promise.all([
+      parts.has("failures") ? this.#refreshFailures() : undefined,
+      parts.has("maint") ? this.refreshMaint() : undefined,
+      parts.has("backups") ? this.refreshBackups() : undefined,
+    ]);
   }
 
   // FIX-8 — pull the current failures page. Clamps the offset back into range if
