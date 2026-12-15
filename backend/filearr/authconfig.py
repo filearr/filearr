@@ -103,10 +103,18 @@ class SecretRebindRequired(AuthConfigError):
 
     code = "secret_rebind_required"
 
-    def __init__(self, fields: list[str], *, servers: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        fields: list[str],
+        *,
+        servers: list[str] | None = None,
+        message: str | None = None,
+    ) -> None:
         self.fields = sorted(fields)
         self.servers = list(servers or [])
-        if self.servers:
+        if message:
+            msg = message
+        elif self.servers:
             msg = (
                 "The LDAP service password is never sent to another server: enter a "
                 "bind password for " + ", ".join(self.servers) + ", or save it "
@@ -114,8 +122,8 @@ class SecretRebindRequired(AuthConfigError):
             )
         else:
             msg = (
-                "A stored secret is never sent to a new server: re-enter it (or clear "
-                "it) when changing "
+                "A stored secret is never sent to a new server or over a less "
+                "protected connection: re-enter it (or clear it) when changing "
                 + ", ".join(f for f in self.fields if f not in SECRET_BINDINGS)
             )
         super().__init__(msg)
@@ -130,6 +138,132 @@ def normalise_ldap_server(v: Any) -> str:
     case-folded — scheme and host are case-insensitive). Shared with
     :func:`filearr.ldap_directory.endpoints_from_settings`."""
     return _norm_binding(v).rstrip("/").lower()
+
+
+# How an LDAP connection is protected: (global Settings field, endpoint override).
+_LDAP_TRANSPORT: tuple[tuple[str, str], ...] = (
+    ("ldap_tls_verify", "tls_verify"),
+    ("ldap_start_tls", "start_tls"),
+    ("ldap_allow_plaintext", "allow_plaintext"),
+    ("ldap_tls_ca_cert_file", "tls_ca_cert_file"),
+    ("ldap_tls_ca_cert_pem", "tls_ca_cert_pem"),
+)
+
+
+def _transport(settings: Any, endpoint: dict | None = None) -> dict[str, Any]:
+    """Effective protection settings, with ``endpoint``'s overrides applied the
+    way :func:`filearr.ldap_directory.endpoints_from_settings` applies them."""
+    ep = endpoint or {}
+    return {g: ep.get(o, getattr(settings, g, None)) for g, o in _LDAP_TRANSPORT}
+
+
+def _incoming_transport(incoming: dict[str, Any], current: Settings) -> dict[str, Any]:
+    """The global protection settings as they would be after saving ``incoming``
+    (``None``, and an empty CA box, fall back to the environment)."""
+    env = get_settings()
+    out = _transport(current)
+    for g in out:
+        if g in incoming:
+            v = incoming[g]
+            dropped = v is None or (g == "ldap_tls_ca_cert_pem" and not v)
+            out[g] = getattr(env, g, None) if dropped else v
+    return out
+
+
+def weakened_transport(server: Any, old: dict[str, Any], new: dict[str, Any]) -> list[str]:
+    """Fields whose change from ``old`` to ``new`` could expose a password sent to
+    ``server``: protection switched off, or a different CA trusted. Strengthening
+    never counts, nor does a new CA while the server was not verified at all."""
+    bad: list[str] = []
+    if not normalise_ldap_server(server).startswith("ldaps://"):
+        if old["ldap_start_tls"] and not new["ldap_start_tls"]:
+            bad.append("ldap_start_tls")
+        if new["ldap_allow_plaintext"] and not old["ldap_allow_plaintext"]:
+            bad.append("ldap_allow_plaintext")
+    if old["ldap_tls_verify"]:
+        if not new["ldap_tls_verify"]:
+            bad.append("ldap_tls_verify")
+        bad += [
+            g
+            for g in ("ldap_tls_ca_cert_file", "ldap_tls_ca_cert_pem")
+            if _norm_binding(old[g]) != _norm_binding(new[g])
+        ]
+    return bad
+
+
+def check_inherited_transport(incoming: dict[str, Any], current: Settings) -> None:
+    """A login-form change that weakens the connection also applies to every
+    directory endpoint without its own override. Those endpoints' own passwords
+    cannot be re-entered on that form, so refuse and say what to do."""
+    new = _incoming_transport(incoming, current)
+    old = _transport(current)
+    servers: list[str] = []
+    fields: set[str] = set()
+    for ep in getattr(current, "ldap_directories", None) or []:
+        if not isinstance(ep, dict) or not ep.get("bind_password"):
+            continue
+        overrides = {g: ep[o] for g, o in _LDAP_TRANSPORT if o in ep}
+        bad = weakened_transport(ep.get("server"), old | overrides, new | overrides)
+        if bad:
+            servers.append(str(ep.get("server")))
+            fields.update(bad)
+    if servers:
+        names = {g: o for g, o in _LDAP_TRANSPORT}
+        raise SecretRebindRequired(
+            sorted(fields),
+            servers=servers,
+            message=(
+                "This change would also apply to directory endpoints that have their "
+                "own stored password: " + ", ".join(servers) + ". First set "
+                + ", ".join(names[f] for f in sorted(fields))
+                + " on those endpoints under AD directory sync"
+            ),
+        )
+
+
+def check_endpoint_transport(incoming: Any, current: Settings) -> None:
+    """Refuse an endpoint that would send a stored password (its own, or the
+    service password it inherits on the login server) over a less protected
+    connection than before, unless a new password is entered with it."""
+    if not isinstance(incoming, list):
+        return
+    stored = {
+        e.get("server"): e
+        for e in (getattr(current, "ldap_directories", None) or [])
+        if isinstance(e, dict)
+    }
+    login = normalise_ldap_server(getattr(current, "ldap_server", None))
+    bad_servers: list[str] = []
+    for ep in incoming:
+        if not isinstance(ep, dict) or not ep.get("server"):
+            continue  # shape errors are reported by the merge
+        server = ep["server"]
+        prev = stored.get(server)
+        is_new, own = _endpoint_password(ep, prev or {})
+        if is_new:
+            continue
+        if own:
+            baselines = [_transport(current, prev)]
+        elif normalise_ldap_server(server) == login and getattr(
+            current, "ldap_bind_password", None
+        ):
+            baselines = [_transport(current)]
+            if prev and not prev.get("bind_password"):
+                baselines.append(_transport(current, prev))
+        else:
+            continue  # no password to protect
+        new = _transport(current, ep)
+        if all(weakened_transport(server, old, new) for old in baselines):
+            bad_servers.append(str(server))
+    if bad_servers:
+        raise SecretRebindRequired(
+            ["ldap_directories"],
+            servers=bad_servers,
+            message=(
+                "A stored password is never sent over a less protected connection: "
+                "enter the bind password again for " + ", ".join(bad_servers)
+            ),
+        )
 
 
 def check_endpoint_rebind(incoming: Any, current: Settings) -> None:
@@ -182,8 +316,27 @@ def check_secret_rebind(
             new = incoming[b] if incoming[b] is not None else getattr(env, b, None)
             if _norm_binding(new) != _norm_binding(getattr(current, b, None)):
                 bad.update({secret, b})
+        if secret == "ldap_bind_password":
+            server = incoming.get("ldap_server") or getattr(current, "ldap_server", None)
+            weaker = weakened_transport(
+                server, _transport(current), _incoming_transport(incoming, current)
+            )
+            if weaker:
+                bad.update({secret, *weaker})
     if bad:
         raise SecretRebindRequired(sorted(bad))
+
+
+def _check_rebinds(
+    incoming: dict[str, Any], secrets: frozenset[str], current: Settings
+) -> None:
+    """Every rule that keeps a stored secret from going somewhere less safe."""
+    check_secret_rebind(incoming, secrets, current)
+    if "ldap_bind_password" in secrets:
+        check_inherited_transport(incoming, current)
+    if "ldap_directories" in incoming:
+        check_endpoint_rebind(incoming["ldap_directories"], current)
+        check_endpoint_transport(incoming["ldap_directories"], current)
 
 
 def validate_pem_chain(pem: str) -> int:
@@ -297,9 +450,7 @@ async def set_config(
     if unknown:
         raise AuthConfigError(f"unknown {provider} fields: {', '.join(sorted(unknown))}")
     current = await effective_settings(session)
-    check_secret_rebind(incoming, secrets, current)
-    if "ldap_directories" in incoming:
-        check_endpoint_rebind(incoming["ldap_directories"], current)
+    _check_rebinds(incoming, secrets, current)
 
     new_blob = dict(stored)
     for f, v in incoming.items():
@@ -433,9 +584,7 @@ async def effective_settings_with_overlay(
     _key, fields, secrets = _providers(provider)
     base = await effective_settings(session)  # env + stored GUI, decrypted
     form = _strip_echo_keys(form or {}, secrets)
-    check_secret_rebind(form, secrets, base)
-    if "ldap_directories" in form:
-        check_endpoint_rebind(form["ldap_directories"], base)
+    _check_rebinds(form, secrets, base)
     overlay: dict[str, Any] = {}
     for f, v in form.items():
         if f in secrets:

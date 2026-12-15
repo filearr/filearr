@@ -290,7 +290,7 @@ test("aboutMarkdown escapes pipes so a path cannot break the table", () => {
     {
       ...ABOUT,
       host_tools: [
-        { ...TOOL, name: "ffprobe", purpose: "p", present: true, version: "1|2", path: "/od|d", url: "https://x" },
+        { ...TOOL, name: "ffprobe", purpose: "p", present: true, version: "1|2 C:\\x\\|y", path: "/od|d", url: "https://x" },
       ],
     },
     null,
@@ -298,6 +298,8 @@ test("aboutMarkdown escapes pipes so a path cannot break the table", () => {
   );
   assert.ok(md.includes("1\\|2"));
   assert.ok(md.includes("/od\\|d"));
+  // A backslash before the pipe must not un-escape it.
+  assert.ok(md.includes("C:\\x\\\\\\|y"));
 });
 
 // --- BK-T1 key-fingerprint guard --------------------------------------------

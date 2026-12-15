@@ -182,6 +182,30 @@ pictures are no longer shown on their side. Nothing needs to be run:
 
 The daily thumbnail cleanup removes the replaced files.
 
+## Upgrading: LDAP passwords and connection security {#release-ldap-transport}
+
+A stored LDAP password is no longer sent over a less protected connection than
+the one it was saved for. You must enter the password again (or clear it) when you:
+
+- turn off certificate verification or StartTLS, or allow plaintext;
+- change the trusted CA while verification is on. This includes renewing it.
+
+Making the connection stricter does not ask for anything. The API answers
+`422 secret_rebind_required`, as it already did for a changed server.
+
+Directory-sync endpoints follow the same rule. An endpoint with its own password
+that inherits one of these settings from the login form blocks the change there:
+set that option on the endpoint first (`tls_verify`, `start_tls`,
+`allow_plaintext`, `tls_ca_cert_file` or `tls_ca_cert_pem`).
+
+**Fetch from server** no longer sends the bind password to a server nobody has
+checked. If the CA can only be read with the service account, it shows the
+server's fingerprint and asks you to confirm it first. Scripts that call
+`POST /api/v1/auth-config/ldap/fetch-cert` get `confirm_sha256` back and repeat
+the call with it as `confirmed_sha256`.
+
+Nothing changes for a configuration that is already saved.
+
 ## Migration behavior (Alembic)
 
 The bootstrap, `scripts/init_db.py`, is **idempotent** and handles every state:

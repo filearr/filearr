@@ -148,7 +148,10 @@ options besides a mounted `FILEARR_LDAP_TLS_CA_CERT_FILE` path:
   PKCS#7 payloads, bounded in depth and size); **`ldap:///`** AIA URIs — the
   AD CS *default* publication — resolved against the same DC using the
   service-bind credentials from the form (AD refuses anonymous directory
-  reads, so fill in the bind DN/password before fetching); and the AD CS
+  reads, so fill in the bind DN/password before fetching). The password is
+  never sent on the first try: the console shows the server's fingerprint, and
+  only **Fingerprint matches: look up the CA** sends it, and only to a server
+  presenting that exact certificate; and the AD CS
   **CertEnroll** web-enrollment convention guessed from the issuer DN
   (`http://<caHost>/CertEnroll/<caHost>_<CAName>.crt`), which needs no
   credentials at all. Certificates obtained any of these ways are tagged
@@ -165,7 +168,8 @@ options besides a mounted `FILEARR_LDAP_TLS_CA_CERT_FILE` path:
   pulls the presented chain, walks AIA pointers (all three strategies above)
   until rooted, prints each certificate's fingerprint for verification, and
   writes the ready-to-paste CA bundle (leaf excluded). `-D`/`-w` supply the
-  service bind for `ldap:///` AIA URIs; without them the CertEnroll fallback
+  service bind for `ldap:///` AIA URIs, sent only after you confirm the server's
+  fingerprint (or pass it with `-F`); without them the CertEnroll fallback
   still resolves a stock AD CS PKI credential-free.
 
 ### Pulling and extracting the CA chain by hand {#ldaps-ca-extract}

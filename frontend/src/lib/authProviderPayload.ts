@@ -357,6 +357,21 @@ function buildEndpoints(
   return { send: true, list };
 }
 
+/** LDAP settings whose change would send the stored bind password over a less
+ *  protected connection. Mirrors authconfig.weakened_transport. */
+function connectionWeakened(now: Record<string, unknown>, stored: StoredConfig): boolean {
+  const on = (o: Record<string, unknown>, k: string) => Boolean(o[k]);
+  if (!str(now.ldap_server).trim().toLowerCase().startsWith("ldaps://")) {
+    if (on(stored, "ldap_start_tls") && !on(now, "ldap_start_tls")) return true;
+    if (!on(stored, "ldap_allow_plaintext") && on(now, "ldap_allow_plaintext")) return true;
+  }
+  if (!on(stored, "ldap_tls_verify")) return false;
+  return (
+    !on(now, "ldap_tls_verify") ||
+    ["ldap_tls_ca_cert_file", "ldap_tls_ca_cert_pem"].some((k) => str(now[k]).trim() !== str(stored[k]).trim())
+  );
+}
+
 function reentryMessage(key: string, clearable: boolean): string {
   const what = key === "oidc_client_secret" ? "the issuer" : "the server or bind DN";
   const secret = key === "oidc_client_secret" ? "client secret" : "bind password";
@@ -395,7 +410,12 @@ export function buildAuthProviderPayload(p: ProviderDef, f: AuthForm, stored: St
       const moved = (SECRET_BINDINGS[fld.key] ?? []).some(
         (b) => bindingValue(b, f.values[b]) !== bindingValue(b, stored[b]),
       );
-      if (moved) errors[fld.key] = reentryMessage(fld.key, canClearSecret(stored, fld.key));
+      const clearable = canClearSecret(stored, fld.key);
+      if (moved) errors[fld.key] = reentryMessage(fld.key, clearable);
+      else if (fld.key === "ldap_bind_password" && connectionWeakened(f.values, stored))
+        errors[fld.key] =
+          "You changed how the LDAP connection is protected: re-enter the bind password (a stored password is never sent over a less protected connection)" +
+          (clearable ? ', or tick "Clear stored secret".' : ".");
     }
   }
 

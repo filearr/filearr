@@ -198,6 +198,29 @@ test("a cosmetic server edit (case, whitespace) is not a move", () => {
   assert.equal(buildAuthProviderPayload(ldap, f, LDAP_STORED).ok, true);
 });
 
+test("a less protected LDAP connection needs the bind password again", () => {
+  const cases: [string, Record<string, unknown>, Record<string, unknown>, boolean][] = [
+    ["verification off", {}, { ldap_tls_verify: false }, true],
+    ["another CA file", {}, { ldap_tls_ca_cert_file: "/x.pem" }, true],
+    ["a pasted CA", {}, { ldap_tls_ca_cert_pem: "PEM" }, true],
+    ["StartTLS is irrelevant on ldaps://", {}, { ldap_start_tls: false, ldap_allow_plaintext: true }, false],
+    ["StartTLS off", { ldap_server: "ldap://dc" }, { ldap_start_tls: false }, true],
+    ["plaintext allowed", { ldap_server: "ldap://dc" }, { ldap_allow_plaintext: true }, true],
+    ["verification on, with its CA", { ldap_tls_verify: false }, { ldap_tls_verify: true, ldap_tls_ca_cert_pem: "PEM" }, false],
+    ["unrelated edit", {}, { ldap_timeout: 20 }, false],
+  ];
+  for (const [name, before, edit, refused] of cases) {
+    const stored = { ...LDAP_STORED, ...before };
+    const f = formFromConfig(ldap, stored);
+    Object.assign(f.values, edit);
+    const r = buildAuthProviderPayload(ldap, f, stored);
+    assert.equal(r.ok, !refused, name);
+    if (refused) assert.match(errs(r).ldap_bind_password, /re-enter/i, name);
+    f.secrets.ldap_bind_password = "typed";
+    assert.equal(buildAuthProviderPayload(ldap, f, stored).ok, true, `${name}, password typed`);
+  }
+});
+
 test("moving the OIDC client secret (issuer change) needs re-entry", () => {
   const f = edit(formFromConfig(oidc, OIDC_STORED), { oidc_issuer: "https://other.example/" });
   assert.match(errs(buildAuthProviderPayload(oidc, f, OIDC_STORED)).oidc_client_secret, /re-enter/i);

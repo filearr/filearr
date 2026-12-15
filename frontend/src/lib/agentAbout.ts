@@ -406,7 +406,7 @@ function mdTable(headers: string[], rows: string[][]): string {
 function md(value: string | number | null | undefined, fallback = "unknown"): string {
   const v = String(value ?? "").trim();
   if (!v) return fallback;
-  return v.replace(/\|/g, "\\|").replace(/\n/g, " ");
+  return v.replace(/(\\*)\|/g, "$1$1\\|").replace(/\n/g, " ");
 }
 
 function link(text: string, url: string | null | undefined): string {

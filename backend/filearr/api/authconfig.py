@@ -110,6 +110,7 @@ def _fetch_chain(host: str, port: int, timeout: float) -> list[bytes]:
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     with socket.create_connection((host, port), timeout=timeout) as sock:
         with ctx.wrap_socket(sock, server_hostname=host) as ssock:
             return list(ssock.get_unverified_chain() or [])
@@ -189,27 +190,46 @@ def _aia_ca_issuer_urls(der: bytes) -> list[str]:
 
 
 def _ldap_get_ca_certs(
-    host: str, dn: str, timeout: float, bind_dn: str | None, bind_password: str | None
+    host: str,
+    dn: str,
+    timeout: float,
+    bind_dn: str | None,
+    bind_password: str | None,
+    pinned_sha256: str | None = None,
+    *,
+    port: int = 636,
 ) -> list[bytes]:
     """``cACertificate`` values (DER) for one AIA ldap URI's DN, read from the
     LDAPS host we are already talking to (a DC replicates the Configuration NC,
     so a hostless ``ldap:///`` URI resolves against it). Uses the service bind
-    when given — AD refuses anonymous reads beyond the rootDSE. TLS is
-    deliberately unvalidated: this runs INSIDE the TOFU fetch whose purpose is
-    obtaining the trust anchor. Blocking; run in a threadpool (test seam)."""
+    when given — AD refuses anonymous reads beyond the rootDSE. The chain cannot
+    be validated yet (obtaining the trust anchor is the point), so credentials
+    are only sent after the server proves to hold ``pinned_sha256``, the
+    certificate the admin confirmed. Blocking; run in a threadpool (test seam)."""
+    import hashlib
     import ssl
 
-    from ldap3 import BASE, Connection, Server, Tls
+    from ldap3 import BASE, NONE, Connection, Server, Tls
 
     server = Server(
-        host, port=636, use_ssl=True, tls=Tls(validate=ssl.CERT_NONE),
-        connect_timeout=timeout,
+        host, port=port, use_ssl=True, tls=Tls(validate=ssl.CERT_NONE),
+        connect_timeout=timeout, get_info=NONE,
     )
+    if bind_dn and not pinned_sha256:
+        raise ValueError("refusing to bind to an unconfirmed server")
     conn = Connection(
         server, user=bind_dn or None, password=bind_password or None,
-        auto_bind=True, receive_timeout=timeout,
+        auto_bind=False,
+        receive_timeout=max(1, int(timeout)),  # ldap3 packs it as an integer
     )
+    conn.open()
     try:
+        if pinned_sha256:
+            der = conn.socket.getpeercert(binary_form=True) or b""
+            if hashlib.sha256(der).hexdigest() != pinned_sha256:
+                raise ValueError("the server's certificate is not the confirmed one")
+        if not conn.bind():
+            return []
         if not conn.search(dn, "(objectClass=*)", search_scope=BASE,
                            attributes=["cACertificate"]):
             return []
@@ -288,13 +308,15 @@ def _complete_chain_via_aia(
     ldap_host: str = "",
     bind_dn: str | None = None,
     bind_password: str | None = None,
+    confirmed_sha256: str | None = None,
 ) -> list[bytes]:
     """Missing CA certificates for ``chain_der``, fetched by walking the top
     certificate's AIA ``CA Issuers`` pointers until the chain is rooted (top
     cert self-signed) or nothing further is reachable. Three strategies per
     hop, in order: http(s) AIA URIs; ldap AIA URIs resolved against
     ``ldap_host`` (AD CS's default publication) — with the service bind only
-    when the URI's host IS ``ldap_host``, anonymously otherwise; and the
+    when the URI's host IS ``ldap_host`` and the admin confirmed its certificate
+    (``confirmed_sha256``), anonymously otherwise; and the
     AD CS CertEnroll HTTP convention guessed from the issuer DN (works with no
     credentials at all). Best-effort: any fetch or parse failure just moves to
     the next candidate. Blocking; run in a threadpool."""
@@ -316,8 +338,13 @@ def _complete_chain_via_aia(
             # (and so its AIA URL) is unvalidated TOFU input: a MITM could name
             # ldap://attacker/ and harvest the credentials. Any other host is
             # still tried, anonymously (some PKIs allow anonymous AIA reads).
-            if host.lower().rstrip(".") == (ldap_host or "").lower().rstrip("."):
-                return _ldap_get_ca_certs(host, dn, timeout, bind_dn, bind_password)
+            # The configured host itself can be impersonated too, hence the pin.
+            if confirmed_sha256 and host.lower().rstrip(".") == (
+                ldap_host or ""
+            ).lower().rstrip("."):
+                return _ldap_get_ca_certs(
+                    host, dn, timeout, bind_dn, bind_password, confirmed_sha256
+                )
             return _ldap_get_ca_certs(host, dn, timeout, None, None)
         return _certs_from_payload(_http_get(url, timeout))
 
@@ -372,7 +399,13 @@ async def fetch_ldap_cert(
     ``via_aia`` in the response). ``suggested_ca_pem`` is the completed chain
     MINUS the leaf (the issuing-CA anchor — surviving leaf renewal); only if no
     CA cert could be obtained at all is the leaf suggested, with a warning.
-    Nothing is saved — the admin reviews, then Saves the PEM into the config."""
+    Nothing is saved — the admin reviews, then Saves the PEM into the config.
+
+    Reading an ``ldap://`` CA pointer needs the service bind, and nothing has
+    proven yet that this is the real server. So the first call never sends it and
+    answers ``confirm_sha256`` instead; once the admin has compared that
+    fingerprint, the client repeats the call with ``confirmed_sha256``."""
+    import hashlib
     from urllib.parse import urlsplit
 
     from starlette.concurrency import run_in_threadpool
@@ -393,9 +426,26 @@ async def fetch_ldap_cert(
         return {"ok": False, "error": f"could not connect to {host}:{port}: {exc}"}
     if not chain_der:
         return {"ok": False, "error": "server presented no certificate"}
+    leaf_sha256 = hashlib.sha256(chain_der[0]).hexdigest()
+    confirmed = str(body.get("confirmed_sha256") or "").strip().lower() or None
+    if confirmed and confirmed != leaf_sha256:
+        return {
+            "ok": False,
+            "error": "the server now presents a different certificate than the one you "
+                     "confirmed; nothing was sent to it. Fetch again and compare the "
+                     "new fingerprint.",
+        }
     aia_der = await run_in_threadpool(
         _complete_chain_via_aia, chain_der, timeout, host,
-        eff.ldap_bind_dn, eff.ldap_bind_password,
+        eff.ldap_bind_dn, eff.ldap_bind_password, confirmed,
+    )
+    last = (chain_der + aia_der)[-1]
+    bind_would_help = (
+        not _describe_cert(last)["is_self_signed"]
+        and any(u.lower().startswith("ldap://") for u in _aia_ca_issuer_urls(last))
+    )
+    needs_confirmation = bool(
+        bind_would_help and not confirmed and eff.ldap_bind_dn and eff.ldap_bind_password
     )
     chain = [{**_describe_cert(d), "via_aia": False} for d in chain_der] + [
         {**_describe_cert(d), "via_aia": True} for d in aia_der
@@ -415,8 +465,11 @@ async def fetch_ldap_cert(
         note = ("server sent only its leaf certificate and it carries no reachable "
                 "AIA pointer; trusting the leaf directly will break when that "
                 "certificate is renewed — prefer importing the CA")
-        if any(u.lower().startswith("ldap://") for u in _aia_ca_issuer_urls(chain_der[0])) \
-                and not eff.ldap_bind_dn:
+        if needs_confirmation:
+            note = ("the CA certificate can only be read from the directory with the "
+                    "service account. Compare the fingerprint above with the real "
+                    "server's first: the bind password is sent only after you confirm it")
+        elif bind_would_help and not eff.ldap_bind_dn:
             note = ("the certificate's CA pointer is an ldap:// URI, which needs "
                     "credentials to read (AD refuses anonymous directory reads) — "
                     "fill in the bind DN and password above, then fetch again")
@@ -426,6 +479,7 @@ async def fetch_ldap_cert(
         "port": port,
         "chain": [{k: v for k, v in c.items() if k != "pem"} for c in chain],
         "suggested_ca_pem": suggested,
+        "confirm_sha256": leaf_sha256 if needs_confirmation else None,
         "note": note,
     }
 

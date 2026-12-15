@@ -8,6 +8,7 @@ the ldap/oidc suites).
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import httpx
@@ -452,7 +453,7 @@ async def test_fetch_cert_resolves_ldap_aia_with_service_bind(api, monkeypatch):
     monkeypatch.setattr(api_mod, "_fetch_chain", lambda host, port, timeout: [fx["leaf"]])
     calls: list[tuple] = []
 
-    def _ldap_seam(host, dn, timeout, bind_dn, bind_password):
+    def _ldap_seam(host, dn, timeout, bind_dn, bind_password, pinned=None):
         calls.append((host, dn, bind_dn, bind_password))
         return [fx["root"]]
 
@@ -462,12 +463,35 @@ async def test_fetch_cert_resolves_ldap_aia_with_service_bind(api, monkeypatch):
         raise ValueError("no http route")
 
     monkeypatch.setattr(api_mod, "_http_get", _no_http)
-    r = await api.post("/api/v1/auth-config/ldap/fetch-cert", json={
+    form = {
         "ldap_server": "ldaps://dc01.corp.example:636",
         "ldap_bind_dn": "cn=svc,dc=corp,dc=example",
         "ldap_bind_password": "pw",
-    })
+    }
+    leaf_sha = hashlib.sha256(fx["leaf"]).hexdigest()
+
+    # First call: nobody has checked this server yet, so no credentials.
+    monkeypatch.setattr(
+        api_mod, "_ldap_get_ca_certs",
+        lambda *a, **k: calls.append((a[0], a[1], a[3], a[4])) or [],
+    )
+    first = (await api.post("/api/v1/auth-config/ldap/fetch-cert", json=form)).json()
+    assert first["ok"] is True and first["confirm_sha256"] == leaf_sha
+    assert calls and all(c[2:] == (None, None) for c in calls)
+    calls.clear()
+
+    # A different certificate than the confirmed one: stop, send nothing.
+    r = await api.post(
+        "/api/v1/auth-config/ldap/fetch-cert", json={**form, "confirmed_sha256": "ab" * 32}
+    )
+    assert r.json()["ok"] is False and calls == []
+
+    monkeypatch.setattr(api_mod, "_ldap_get_ca_certs", _ldap_seam)
+    r = await api.post(
+        "/api/v1/auth-config/ldap/fetch-cert", json={**form, "confirmed_sha256": leaf_sha}
+    )
     body = r.json()
+    assert body["confirm_sha256"] is None
     assert body["ok"] is True, body
     assert [c["via_aia"] for c in body["chain"]] == [False, True]
     assert body["chain"][1]["is_self_signed"] is True
@@ -674,7 +698,8 @@ def test_aia_ldap_binds_only_to_configured_host(monkeypatch):
         fx = _ad_leaf_and_root(aia)
         calls: list[tuple] = []
 
-        def _ldap_seam(host, dn, timeout, bind_dn, bind_password, _calls=calls, _fx=fx):
+        def _ldap_seam(host, dn, timeout, bind_dn, bind_password, pinned=None,
+                       _calls=calls, _fx=fx):
             _calls.append((host, bind_dn, bind_password))
             return [_fx["root"]]
 
@@ -684,7 +709,7 @@ def test_aia_ldap_binds_only_to_configured_host(monkeypatch):
         monkeypatch.setattr(api_mod, "_ldap_get_ca_certs", _ldap_seam)
         monkeypatch.setattr(api_mod, "_http_get", _no_http)
         got = api_mod._complete_chain_via_aia(
-            [fx["leaf"]], 5.0, "dc01.corp.example", "cn=svc", "pw"
+            [fx["leaf"]], 5.0, "dc01.corp.example", "cn=svc", "pw", "pin"
         )
         assert got == [fx["root"]], aia
         assert len(calls) == 1, (aia, calls)
@@ -869,3 +894,169 @@ async def test_directory_save_refuses_new_foreign_endpoint_without_password(api)
     got = (await api.get("/api/v1/auth-config/directory")).json()
     r = await api.put("/api/v1/auth-config/directory", json=got)
     assert r.status_code == 200, r.text
+
+
+# --------------------------------------------------------------------------- #
+# A stored password never moves to a less protected connection                 #
+# --------------------------------------------------------------------------- #
+_LDAP = "/api/v1/auth-config/ldap"
+_DIR = "/api/v1/auth-config/directory"
+
+
+def _pem() -> str:
+    from cryptography import x509
+    from cryptography.hazmat.primitives.serialization import Encoding
+
+    root = x509.load_der_x509_certificate(_ad_leaf_and_root(None)["root"])
+    return root.public_bytes(Encoding.PEM).decode()
+
+
+async def _put(api, url, body, status=200):
+    r = await api.put(url, json=body)
+    assert r.status_code == status, r.text
+    if status == 422:
+        assert r.json()["detail"]["code"] == "secret_rebind_required"
+        return r.json()["detail"]
+    return r.json()
+
+
+@pytest.mark.parametrize(("server", "change", "refused"), [
+    ("ldaps://dc.corp:636", {"ldap_tls_verify": False}, True),
+    ("ldaps://dc.corp:636", {"ldap_tls_ca_cert_file": "/other.pem"}, True),
+    ("ldaps://dc.corp:636", {"ldap_tls_ca_cert_pem": "PEM"}, True),
+    # No effect on an ldaps:// connection.
+    ("ldaps://dc.corp:636", {"ldap_start_tls": False, "ldap_allow_plaintext": True}, False),
+    ("ldap://dc.corp", {"ldap_start_tls": False}, True),
+    ("ldap://dc.corp", {"ldap_allow_plaintext": True}, True),
+    # Re-sending what is already in effect is not a change.
+    ("ldap://dc.corp", {"ldap_start_tls": True, "ldap_tls_verify": True}, False),
+])
+async def test_weaker_connection_needs_the_password_again(api, server, change, refused):
+    if change.get("ldap_tls_ca_cert_pem"):
+        change = {"ldap_tls_ca_cert_pem": _pem()}
+    await _put(api, _LDAP, {
+        "ldap_server": server, "ldap_start_tls": True, "ldap_allow_plaintext": False,
+        "ldap_tls_verify": True, "ldap_bind_password": "svc-pw",
+    })
+    for url, send in ((_LDAP, api.put), (_LDAP + "/test", api.post)):
+        r = await send(url, json=change)
+        assert (r.status_code == 422) is refused, (url, r.text)
+        if refused:
+            assert set(r.json()["detail"]["fields"]) == {"ldap_bind_password", *change}
+    # Entering the password with the change is always accepted.
+    await _put(api, _LDAP, {**change, "ldap_bind_password": "svc-pw"})
+
+
+async def test_stricter_connection_keeps_the_password(api, maker):
+    await _put(api, _LDAP, {
+        "ldap_server": "ldap://dc.corp", "ldap_start_tls": False, "ldap_allow_plaintext": True,
+        "ldap_tls_verify": False, "ldap_bind_password": "svc-pw",
+    })
+    # Turning verification on together with the CA it needs is strictly safer.
+    await _put(api, _LDAP, {
+        "ldap_start_tls": True, "ldap_allow_plaintext": False,
+        "ldap_tls_verify": True, "ldap_tls_ca_cert_pem": _pem(),
+    })
+    async with maker() as s:
+        assert (await authconfig.effective_settings(s)).ldap_bind_password == "svc-pw"
+    # Dropping that CA again changes who is trusted.
+    await _put(api, _LDAP, {"ldap_tls_ca_cert_pem": ""}, 422)
+
+
+async def test_login_form_cannot_weaken_an_endpoint_with_its_own_password(api):
+    await _seed_ldap_and_oidc(api)
+    ep = {"server": "ldaps://dc.acme:636", "bind_dn": "cn=a", "bind_password": "acme-pw"}
+    await _put(api, _DIR, {"ldap_directories": [ep]})
+    weaken = {"ldap_tls_verify": False, "ldap_bind_password": "typed"}
+    d = await _put(api, _LDAP, weaken, 422)
+    assert d["servers"] == ["ldaps://dc.acme:636"] and "tls_verify" in d["message"]
+    # Clearing the global password is not a way round it.
+    await _put(api, _LDAP, {"ldap_tls_verify": False, "ldap_bind_password": ""}, 422)
+    # Once the endpoint carries its own setting, the login form is free again.
+    await _put(api, _DIR, {"ldap_directories": [
+        {"server": ep["server"], "bind_dn": "cn=a", "tls_verify": True}
+    ]})
+    await _put(api, _LDAP, weaken)
+    # Dropping that override would now weaken the endpoint.
+    d = await _put(api, _DIR, {"ldap_directories": [
+        {"server": ep["server"], "bind_dn": "cn=a"}
+    ]}, 422)
+    assert d["servers"] == [ep["server"]]
+
+
+@pytest.mark.parametrize("secret", [{}, {"bind_password": ""}, {"bind_password": "__unchanged__"}])
+async def test_endpoint_on_login_server_cannot_weaken_inherited_password(api, secret):
+    """It binds with the global service password, whatever it says about its own."""
+    await _seed_ldap_and_oidc(api)
+    ep = {"server": "ldaps://dc.corp:636", "tls_verify": False, **secret}
+    d = await _put(api, _DIR, {"ldap_directories": [ep]}, 422)
+    assert d["servers"] == [ep["server"]]
+    await _put(api, _DIR, {"ldap_directories": [{**ep, "bind_password": "own"}]})
+    # Stored like that, an unrelated edit does not ask again.
+    await _put(api, _DIR, {"ldap_directories": [
+        {"server": ep["server"], "tls_verify": False, "domain": "CORP"}
+    ]})
+
+
+def test_ca_lookup_sends_no_password_to_another_certificate(tmp_path):
+    """Against a real TLS server: the bind must not leave before the pin matches."""
+    import datetime as dt
+    import socket
+    import ssl
+    import threading
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    from filearr.api import authconfig as api_mod
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    now = dt.datetime.now(dt.UTC)
+    cert = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name)
+        .public_key(key.public_key()).serial_number(1)
+        .not_valid_before(now - dt.timedelta(days=1))
+        .not_valid_after(now + dt.timedelta(days=1)).sign(key, hashes.SHA256())
+    )
+    pem = tmp_path / "s.pem"
+    pem.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ) + cert.public_bytes(serialization.Encoding.PEM)
+    )
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(pem)
+    good = hashlib.sha256(cert.public_bytes(serialization.Encoding.DER)).hexdigest()
+
+    def received(pin: str) -> bytes:
+        got: list[bytes] = []
+        with socket.create_server(("127.0.0.1", 0)) as srv:
+            srv.settimeout(5)
+
+            def serve():
+                raw, _ = srv.accept()
+                raw.settimeout(2)
+                try:
+                    with ctx.wrap_socket(raw, server_side=True) as tls:
+                        got.append(tls.recv(4096))
+                except OSError:
+                    pass
+
+            t = threading.Thread(target=serve)
+            t.start()
+            with pytest.raises(Exception):  # noqa: B017 - refused, or no LDAP reply
+                api_mod._ldap_get_ca_certs(
+                    "127.0.0.1", "cn=x", 1.0, "cn=svc", "hunter2", pin,
+                    port=srv.getsockname()[1],
+                )
+            t.join()
+        return b"".join(got)
+
+    assert b"hunter2" not in received("00" * 32)
+    assert b"hunter2" in received(good)  # proves the probe would see it
+    with pytest.raises(ValueError, match="unconfirmed"):
+        api_mod._ldap_get_ca_certs("127.0.0.1", "cn=x", 1.0, "cn=svc", "hunter2")

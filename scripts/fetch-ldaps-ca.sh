@@ -19,7 +19,10 @@
 # The pull is UNVALIDATED (trust-on-first-use): verify the printed SHA-256
 # fingerprints against your PKI documentation before trusting the bundle.
 #
-# Usage: fetch-ldaps-ca.sh [-D bind_dn -w bind_password] <host[:port]> [output.pem]
+# The bind password is only sent once the server's fingerprint is confirmed: the
+# script asks, or takes the expected SHA-256 from -F.
+#
+# Usage: fetch-ldaps-ca.sh [-D bind_dn -w bind_password [-F sha256]] <host[:port]> [output.pem]
 #        port defaults to 636 (use host:3269 for a Global Catalog)
 # Needs: openssl, curl, awk; ldapsearch for the ldap:/// AIA path.
 
@@ -33,11 +36,14 @@ die() { err "error: $*"; exit 1; }
 
 BIND_DN=""
 BIND_PW=""
-while getopts "D:w:h" opt; do
+EXPECT_FP=""
+CONFIRMED=""
+while getopts "D:w:F:h" opt; do
     case $opt in
     D) BIND_DN=$OPTARG ;;
     w) BIND_PW=$OPTARG ;;
-    *) die "usage: $0 [-D bind_dn -w bind_password] <host[:port]> [output.pem]" ;;
+    F) EXPECT_FP=$OPTARG ;;
+    *) die "usage: $0 [-D bind_dn -w bind_password [-F sha256]] <host[:port]> [output.pem]" ;;
     esac
 done
 shift $((OPTIND - 1))
@@ -104,6 +110,26 @@ fetch_http() { # $1=url $2=wanted-subject
     rm -f "$WORK/aia.bin" "$WORK/aia.pem"
 }
 
+# Nothing has proven yet that this is the real server, so compare its
+# certificate before handing it a password. Asked once.
+confirm_server() {
+    [ -n "$CONFIRMED" ] && { [ "$CONFIRMED" = yes ]; return; }
+    local actual answer=""
+    actual=$(fp "${CHAIN[0]}")
+    CONFIRMED=no
+    if [ -n "$EXPECT_FP" ]; then
+        local a=${actual//:/} e=${EXPECT_FP//:/}
+        [ "${a,,}" = "${e,,}" ] && CONFIRMED=yes ||
+            err "   the server's SHA-256 $actual is not the one given with -F"
+    elif { : >/dev/tty; } 2>/dev/null; then
+        err "   $HOST presents SHA-256 $actual"
+        read -r -p "   Is this the real server? Send it the bind password? [y/N] " answer </dev/tty
+        case $answer in y | Y | yes) CONFIRMED=yes ;; esac
+    fi
+    [ "$CONFIRMED" = yes ] || err "   (server not confirmed: the bind password was not sent; see -F)"
+    [ "$CONFIRMED" = yes ]
+}
+
 fetch_ldap() { # $1=ldap-uri $2=wanted-subject
     command -v ldapsearch >/dev/null || {
         err "   (skipping ldap AIA pointer — ldapsearch not installed)"
@@ -114,6 +140,7 @@ fetch_ldap() { # $1=ldap-uri $2=wanted-subject
         err "    on the CertEnroll fallback below)"
         return 0
     fi
+    confirm_server || return 0
     # ldap:///<DN>?<attrs>?<scope>?<filter> — hostless means "any DC".
     local rest dn
     rest=${1#ldap://}

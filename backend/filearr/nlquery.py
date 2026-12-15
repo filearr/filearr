@@ -293,7 +293,9 @@ def translate_heuristic(text: str) -> Translation:
             terms.append(f'"{phrase}"')
         return " "
 
-    working = _QUOTE_RE.sub(keep_quote, text)
+    # Single spaces only: the patterns below hold several adjacent \s* runs and
+    # would backtrack badly on a long stretch of blanks.
+    working = " ".join(_QUOTE_RE.sub(keep_quote, text).split())
 
     # 2. Multi-word patterns (each consumes its span from the working text).
     def tag(m: re.Match) -> str:

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -449,4 +450,24 @@ func waitListen(t *testing.T, addr string, wantUp bool, msg string) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("%s (addr=%s wantUp=%v)", msg, addr, wantUp)
+}
+
+func TestStripTokenStaysOnThisSite(t *testing.T) {
+	for in, want := range map[string]string{
+		"/?token=x":                "/",
+		"/roots?a=1&token=x":       "/roots?a=1",
+		"//evil.example/p?token=x": "/evil.example/p",
+		"///evil.example?token=x":  "/evil.example",
+		"/%2Fevil.example?token=x": "/%2Fevil.example",
+		"/%5Cevil.example?token=x": "/%5Cevil.example",
+		`/\evil.example?token=x`:   "/%5Cevil.example",
+	} {
+		u, err := url.ParseRequestURI(in)
+		if err != nil {
+			t.Fatalf("%s: %v", in, err)
+		}
+		if got := stripToken(u); got != want {
+			t.Errorf("stripToken(%q) = %q, want %q", in, got, want)
+		}
+	}
 }

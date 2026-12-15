@@ -66,7 +66,9 @@
     fieldErrors[p.id] = errs;
   }
 
-  async function fetchCert(p: Provider) {
+  /** `confirmed` = the server fingerprint the admin compared; only then does the
+   *  server use the bind password for the lookup. */
+  async function fetchCert(p: Provider, confirmed?: string) {
     fetchError = ""; fetched = null;
     const body = payloadFor(p);
     if (!body) {
@@ -76,7 +78,7 @@
     }
     fetchBusy = true;
     try {
-      fetched = await fetchLdapCert(body);
+      fetched = await fetchLdapCert(confirmed ? { ...body, confirmed_sha256: confirmed } : body);
     } catch (e) {
       fetchError = friendlyError(e, "fetch the certificate");
     } finally {
@@ -298,7 +300,13 @@
                             </div>
                           {/each}
                           <div class="mt-1 text-fg">{fetched.note}</div>
-                          <Button size="sm" variant="primary" class="mt-1" onclick={() => useFetchedCert(p)}>
+                          {#if fetched.confirm_sha256}
+                            {@const pin = fetched.confirm_sha256}
+                            <Button size="sm" variant="primary" class="mt-1" disabled={fetchBusy} onclick={() => fetchCert(p, pin)}>
+                              Fingerprint matches: look up the CA
+                            </Button>
+                          {/if}
+                          <Button size="sm" variant={fetched.confirm_sha256 ? "secondary" : "primary"} class="mt-1" onclick={() => useFetchedCert(p)}>
                             Use this CA (fills the box — review, then Save)
                           </Button>
                         </Alert>

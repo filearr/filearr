@@ -4136,6 +4136,10 @@ export interface FetchCertResult {
   port?: number;
   chain?: FetchedCert[];
   suggested_ca_pem?: string;
+  /** Set when the CA can only be read with the service account: the server
+   *  certificate's fingerprint the admin must compare before the bind password
+   *  is sent. Repeat the call with it as `confirmed_sha256`. */
+  confirm_sha256?: string | null;
   note?: string;
 }
 

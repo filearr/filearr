@@ -555,7 +555,8 @@ func constantTimeEq(a, b string) bool {
 func stripToken(u *url.URL) string {
 	q := u.Query()
 	q.Del("token")
-	out := u.Path
+	// Exactly one leading slash: "//host/…" would redirect to another site.
+	out := "/" + strings.TrimLeft(u.EscapedPath(), `/\`)
 	if enc := q.Encode(); enc != "" {
 		out += "?" + enc
 	}

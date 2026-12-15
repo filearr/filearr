@@ -310,7 +310,7 @@ export function platformLabel(app: { platform?: string; machine?: string }): str
 function md(value: string | null | undefined, fallback = "unknown"): string {
   const v = (value ?? "").trim();
   if (!v) return fallback;
-  return v.replace(/\|/g, "\\|").replace(/\n/g, " ");
+  return v.replace(/(\\*)\|/g, "$1$1\\|").replace(/\n/g, " ");
 }
 
 function link(text: string, url: string | null | undefined): string {
