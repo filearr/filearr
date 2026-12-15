@@ -2,6 +2,7 @@ package index
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -63,5 +64,71 @@ func TestFreshOpenNotFlaggedRebuilt(t *testing.T) {
 	defer st.Close()
 	if st.Rebuilt {
 		t.Error("a fresh database must not be flagged Rebuilt")
+	}
+}
+
+// TestLockedIndexIsNotDeleted: a database another process holds is an error to
+// report, not corruption. It carries changes central has not seen yet.
+func TestLockedIndexIsNotDeleted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "index.db")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	insert(t, st, rootID(t, st, "/media"), "keep.mkv", false)
+	st.Close()
+
+	lock, err := sql.Open("sqlite", path+"?_pragma=journal_mode(DELETE)&_pragma=locking_mode(EXCLUSIVE)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock.SetMaxOpenConns(1)
+	if _, err := lock.Exec(`BEGIN EXCLUSIVE`); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := Open(path); err == nil {
+		st.Close()
+		t.Fatal("opening a locked index should fail")
+	}
+	_, _ = lock.Exec(`ROLLBACK`)
+	lock.Close()
+
+	st, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var n int
+	if err := st.DB().QueryRow(`SELECT count(*) FROM items`).Scan(&n); err != nil || n != 1 || st.Rebuilt {
+		t.Errorf("items=%d rebuilt=%v err=%v, want the row kept", n, st.Rebuilt, err)
+	}
+}
+
+// TestFullCheckIsSpacedOut: damage inside a page is only looked for once a day.
+func TestFullCheckIsSpacedOut(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "index.db")
+	for range 2 { // the first open creates the file, the second checks it
+		st, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Close()
+	}
+	marker := checkedMarker(path)
+	before, err := os.Stat(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := before.ModTime().Add(-2 * fullCheckEvery)
+	if err := os.Chtimes(marker, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	if after, err := os.Stat(marker); err != nil || !after.ModTime().After(stale) {
+		t.Errorf("an overdue check did not run (%v)", err)
 	}
 }

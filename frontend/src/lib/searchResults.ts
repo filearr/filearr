@@ -134,3 +134,9 @@ export function parseMarked(s: string, pre: string, post: string): Seg[] {
 
 /** The backend's snippet / highlight markers. */
 export const parseHighlight = (s: string): Seg[] => parseMarked(s, "<em>", "</em>");
+
+/** A location split so the row can shorten the folders and keep the last part. */
+export function splitLocation(loc: string): { head: string; tail: string } {
+  const at = Math.max(loc.lastIndexOf("/"), loc.lastIndexOf("\\"));
+  return at < 0 ? { head: "", tail: loc } : { head: loc.slice(0, at), tail: loc.slice(at) };
+}

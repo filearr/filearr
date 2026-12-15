@@ -23,6 +23,7 @@ background) is never repeated on a rebuild/settings migration.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from sqlalchemy import or_, select, text
@@ -69,7 +70,7 @@ async def embed_item(item_id: str) -> bool:
             # row read, never a second ONNX inference.
             return False
         doc_text = embed_text_for_item(embed_source_from_item(item))
-        vec = embed_texts([doc_text], cfg)[0]
+        vec = (await asyncio.to_thread(embed_texts, [doc_text], cfg))[0]
         item.metadata_ = {**item.metadata_, EMBEDDING_KEY: vec, FINGERPRINT_KEY: fp}
         await session.commit()
 

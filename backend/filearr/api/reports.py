@@ -27,10 +27,13 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from sqlalchemy import case, func, literal, select
+from psycopg.errors import QueryCanceled
+from sqlalchemy import case, func, literal, select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from filearr import db as _db
+from filearr.config import get_settings
 from filearr.db import get_session
 from filearr.models import Item, ItemStatus, Library
 from filearr.reports import (
@@ -405,12 +408,30 @@ async def _json_page(
                 break
         return rows, has_more
 
+    # One page must not tie up the database: an aggregate report reads the whole
+    # catalogue again for every page. (Exports have no such limit.)
+    timeout_s = get_settings().report_page_timeout_s
+    if timeout_s > 0:
+        await session.execute(
+            text("SELECT set_config('statement_timeout', :ms, true)"),
+            {"ms": str(int(timeout_s * 1000))},
+        )
     # IN-T1: statement() (not build()) — a report whose top level selects from a
     # subquery scopes by pushing the predicate down; an outer .where() there would
     # cartesian-join ``items`` back in and silently defeat the filter.
     stmt = report.statement(params, scope_clause)
     stmt = stmt.offset(offset).limit(limit + 1)
-    result = await session.execute(stmt)
+    try:
+        result = await session.execute(stmt)
+    except OperationalError as exc:
+        if not isinstance(exc.orig, QueryCanceled):
+            raise
+        await session.rollback()
+        raise HTTPException(
+            504,
+            f"this report took longer than {timeout_s:g} s; narrow it to one library "
+            "or export it instead",
+        ) from exc
     fetched = [report.row(r) for r in result.all()]
     has_more = len(fetched) > limit
     return fetched[:limit], has_more

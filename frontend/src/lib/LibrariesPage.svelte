@@ -24,6 +24,7 @@
     type PresetsResponse, type ScanRun, type ShareMapEntry, type TaxonomyNode,
     errorMessage,
   } from "./api";
+  import { liveness } from "./agentsFleet";
   import LibraryEditModal from "./LibraryEditModal.svelte";
   import LibraryDiagnoseModal from "./LibraryDiagnoseModal.svelte";
   import { gotoBrowse } from "./routes";
@@ -1094,7 +1095,9 @@
 <!-- Agent table cells -->
 {#snippet agentCell(lib: Library)}{lib.agent_name ?? "unknown"}{/snippet}
 {#snippet agentStatusCell(lib: Library)}
-  <Badge tone={toneForStatus(lib.agent_status)}>{lib.agent_status ?? "unknown"}</Badge>
+  <!-- "active" only means enrolled. What matters here is whether it still calls in. -->
+  {@const live = liveness(lib.agent_status, lib.agent_last_seen_at, Date.now())}
+  <Badge tone={live.tone}>{live.label}</Badge>
 {/snippet}
 {#snippet lastSyncCell(lib: Library)}
   <span class="text-muted" title={lib.agent_last_seen_at ? fmtUtc(lib.agent_last_seen_at) : "the agent has never replicated"}>

@@ -1,6 +1,7 @@
 """Search endpoint — flat typed params translated to Meilisearch filter syntax,
 opaque cursor pagination wrapping the engine's offset model."""
 
+import asyncio
 import base64
 import json
 import logging
@@ -18,7 +19,7 @@ from filearr.embed import embed_query
 from filearr.file_groups import FILE_CATEGORIES, FILE_GROUPS
 from filearr.meili_ops import DEFAULT_EMBEDDER_NAME
 from filearr.schemas import FederatedHit, FederatedSearchResponse, SearchResponse
-from filearr.search import client
+from filearr.search import SIGNATURE_ATTR, client
 from filearr.security import require_search_scope
 
 router = APIRouter()
@@ -446,7 +447,7 @@ def _shape_hit(hit: dict) -> dict:
     markup). The full ``body_text`` (up to the index cap) is removed from the hit
     so a search response never ships kilobytes of body per row — the frontend uses
     the short snippet, and renders every value as text + <mark>, never {@html}."""
-    out = {k: v for k, v in hit.items() if k not in ("body_text", "_formatted")}
+    out = {k: v for k, v in hit.items() if k not in ("body_text", "_formatted", SIGNATURE_ATTR)}
     fmt = hit.get("_formatted")
     if isinstance(fmt, dict):
         snippet = fmt.get("body_text")
@@ -695,7 +696,7 @@ async def search(
     hybrid = None
     vector = None
     if semantic > 0.0 and s.semantic_enabled:
-        vector = embed_query(q)
+        vector = await asyncio.to_thread(embed_query, q)
         hybrid = Hybrid(semantic_ratio=semantic, embedder=DEFAULT_EMBEDDER_NAME)
 
     search_kwargs = dict(

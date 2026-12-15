@@ -18,6 +18,7 @@ vectors (the expensive part) and must never starve extraction.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from sqlalchemy import delete, or_, select
@@ -93,7 +94,9 @@ async def chunk_item(item_id: str) -> int:
 
         vectors: list[list[float] | None]
         if settings.semantic_enabled and pieces:
-            vectors = list(embed_texts(pieces, settings.embedder_config))
+            vectors = list(
+                await asyncio.to_thread(embed_texts, pieces, settings.embedder_config)
+            )
         else:
             vectors = [None] * len(pieces)
 

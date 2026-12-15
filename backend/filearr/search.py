@@ -3,10 +3,12 @@
 The index is DERIVED and rebuildable from Postgres at any time — never treat it
 as a store of record. Uses meilisearch-python-sdk (async-first)."""
 
+import json
 import logging
 from datetime import UTC, datetime
 from typing import Any
 
+import xxhash
 from meilisearch_python_sdk import AsyncClient
 from meilisearch_python_sdk.models.settings import (
     Faceting,
@@ -700,10 +702,8 @@ def build_doc(
     # finite pair; otherwise the key is absent entirely (never null, never a
     # placeholder), so a ``_geoRadius``/``_geoBoundingBox`` query cannot confirm the
     # existence of a located file in an un-exposed library. NOTE for the next
-    # reader: because ``upsert_docs`` uses Meili's add-or-UPDATE (merge) semantics,
-    # merely re-projecting a document does NOT remove a ``_geo`` a previous
-    # exposure wrote — turning ``expose_gps`` OFF goes through
-    # ``replace_docs``/``reproject_library`` (add-or-REPLACE), see those docstrings.
+    # reader: documents are always written whole (``replace_docs``), which is
+    # what removes a ``_geo`` a previous exposure wrote.
     geo = geo_point(meta, expose_gps)
     if geo is not None:
         doc[GEO_ATTR] = geo
@@ -728,7 +728,60 @@ def build_doc(
             # an UPDATE it also drops a stale (drifted-model) vector, which is
             # exactly the never-mix rule above.
             doc["_vectors"] = {DEFAULT_EMBEDDER_NAME: None}
+    doc[SIGNATURE_ATTR] = doc_signature(doc)
     return doc
+
+
+#: A fingerprint of everything else in the document. Displayed only (not searchable,
+#: filterable or returned by the API): the nightly check compares it with what
+#: Postgres would produce now, instead of rewriting every document to be sure.
+SIGNATURE_ATTR = "proj_sig"
+#: Depends on the clock, not on the item: would never settle for a future mtime.
+_UNSIGNED = frozenset({SIGNATURE_ATTR, "mtime_sort"})
+
+
+def doc_signature(doc: dict[str, Any]) -> str:
+    """Equal signatures mean equal documents, whatever changed in between: the row,
+    a parent's scope, a permission snapshot, a setting or ``build_doc`` itself."""
+    payload = json.dumps(
+        {k: v for k, v in doc.items() if k not in _UNSIGNED},
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return xxhash.xxh3_64_hexdigest(payload.encode("utf-8", "surrogatepass"))
+
+
+async def project_items(session: Any, items: list[Item], custom_defs: list | None) -> list[dict]:
+    """Current documents for ``items``, with everything that lives outside the row:
+    the library's GPS opt-in, the parent's scope and the newest permissions."""
+    from sqlalchemy import select
+
+    from filearr.models import Library
+    from filearr.permission_projection import permission_summary_map
+
+    if not items:
+        return []
+    lib_ids = {i.library_id for i in items}
+    expose = dict(
+        (
+            await session.execute(
+                select(Library.id, Library.expose_gps).where(Library.id.in_(lib_ids))
+            )
+        ).all()
+    )
+    pscope = await parent_scope_map(session, items)
+    perms = await permission_summary_map(session, items)
+    return [
+        build_doc(
+            i,
+            custom_defs,
+            expose_gps=bool(expose.get(i.library_id, False)),
+            parent_path_scope=pscope.get(i.sidecar_of),
+            perm=perms.get(i.id),
+        )
+        for i in items
+    ]
 
 
 async def parent_scope_map(session: Any, items: list[Item]) -> dict[Any, str | None]:
@@ -790,35 +843,13 @@ async def _ack_write(c: Any, info: Any, what: str) -> None:
         )
 
 
-async def upsert_docs(docs: list[dict[str, Any]]) -> None:
-    s = get_settings()
-    async with client() as c:
-        # FIX-2: pass primary_key="id" explicitly. If the index somehow lacks a
-        # primary key (unhealthy state ensure_index would normally have fixed),
-        # this lets Meili infer "id" from the payload instead of guessing/erroring.
-        # Ignored by the server once a primary key is already set.
-        info = await c.index(s.meili_index).update_documents(docs, primary_key="id")
-        await _ack_write(c, info, "upsert")
-
-
 async def replace_docs(docs: list[dict[str, Any]]) -> None:
-    """Write documents with add-or-REPLACE semantics (Meili ``POST /documents``).
+    """Write complete documents (Meili ``POST /documents``, add-or-REPLACE).
 
-    The difference from :func:`upsert_docs` matters exactly once, and it is a
-    SECURITY difference (R8). ``upsert_docs`` calls the SDK's ``update_documents``
-    (HTTP ``PUT`` = add-or-update), which MERGES the payload into the stored
-    document: a field the new projection omits keeps its old value. That is the
-    right default for incremental syncs, but it means re-projecting an item after
-    its library's ``expose_gps`` was turned OFF would leave the previously indexed
-    ``_geo`` point in place — the index would keep answering geo queries with a
-    location the operator has just forbidden.
-
-    ``add_documents`` (HTTP ``POST`` = add-or-replace) rewrites the document
-    wholesale, so any attribute absent from the new projection — ``_geo`` above all
-    — is genuinely gone. Used by ``tasks.index_sync.reproject_library``; every
-    other write path deliberately keeps the merge semantics it has always had.
-    Invariant 1 is untouched: this still only ever writes a projection of Postgres
-    truth, and a full ``rebuild_index`` (shadow swap) produces the same result."""
+    Never the merging ``PUT``: it keeps every field the new document leaves out, so a
+    cleared custom field, a dropped EXIF key or the location of a library that no
+    longer exposes it stayed searchable. ``primary_key`` is passed so that an index
+    without one gets "id" instead of Meili's guess."""
     if not docs:
         return
     s = get_settings()

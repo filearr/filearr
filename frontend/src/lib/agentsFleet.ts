@@ -26,6 +26,20 @@ export function onlineState(a: { status: AgentStatus | string; online?: boolean 
   return a.status === "active" ? "offline" : "idle";
 }
 
+/** Is an agent still calling in? For lists that only know its enrolment status and
+ *  last contact (it polls about once a minute). */
+export function liveness(
+  status: string | null,
+  lastSeen: string | null,
+  now: number,
+): { label: string; tone: "ok" | "warn" | "danger" | "neutral" } {
+  if (status !== "active") return { label: status ?? "unknown", tone: status === "revoked" ? "danger" : "neutral" };
+  const age = lastSeen ? now - Date.parse(lastSeen) : Infinity;
+  if (age < 5 * 60_000) return { label: "online", tone: "ok" };
+  if (age < 24 * 3_600_000) return { label: "not responding", tone: "warn" };
+  return { label: "offline", tone: "danger" };
+}
+
 /** The relative "last seen" text, against the page's ticking `now`. */
 export function lastSeenText(iso: string | null, now: number): string {
   return iso ? relTime(iso, now) : "never";

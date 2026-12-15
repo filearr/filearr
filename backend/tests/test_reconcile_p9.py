@@ -37,13 +37,13 @@ class FakeIndex:
     async def get_stats(self):
         return SimpleNamespace(number_of_documents=len(self.store.docs), is_indexing=False)
 
-    async def get_documents(self, *, offset=0, limit=20, fields=None):
-        rows = [self.store.docs[k] for k in sorted(self.store.docs)]
+    async def get_documents(self, *, ids=None, offset=0, limit=20, fields=None):
+        rows = [self.store.docs[k] for k in sorted(self.store.docs) if ids is None or k in ids]
         page = rows[offset : offset + limit]
         results = [{"id": d["id"]} for d in page] if fields == ["id"] else page
         return SimpleNamespace(results=results, offset=offset, limit=limit, total=len(rows))
 
-    async def update_documents(self, docs, primary_key=None):
+    async def add_documents(self, docs, primary_key=None):
         for d in docs:
             self.store.docs[d["id"]] = d
 
@@ -347,3 +347,142 @@ async def test_meili_snapshot_total_when_meili_down(recon, monkeypatch):
     assert snap["document_count"] is None
     assert snap["drift"] is None and snap["in_sync"] is None
     assert snap["postgres_active"] == 1  # Postgres side still reported
+
+
+# --------------------------------------------------------------------------- #
+# Nightly projection check                                                     #
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def queued(recon, monkeypatch):
+    """Runs a deferred sync against the fake index; records the ids."""
+    from filearr.tasks import index_sync
+
+    monkeypatch.setattr(index_sync, "SessionLocal", recon.maker)
+    ids: list[str] = []
+
+    async def _defer(item_ids):
+        ids.extend(item_ids)
+        await index_sync.sync_items(item_ids)
+
+    monkeypatch.setattr(index_sync.sync_items, "defer_async", _defer)
+    return ids
+
+
+async def test_check_settles_and_then_writes_nothing(recon, queued):
+    from filearr.tasks.reconcile import check_projection
+
+    lib = await _mk_library(recon.maker)
+    ids = [await _mk_item(recon.maker, lib, f"{n}.mp4") for n in range(5)]
+    out = await check_projection()
+    assert out == {"status": "checked", "checked": 5, "outdated": 5, "orphans": 0}
+    assert sorted(queued) == sorted(ids) and set(recon.store.docs) == set(ids)
+    queued.clear()
+    assert (await check_projection())["outdated"] == 0
+    assert queued == []
+
+
+@pytest.mark.parametrize("change", [
+    "UPDATE items SET title = 'new' WHERE id = :id",
+    "UPDATE items SET user_metadata = '{\"genre\": \"x\"}' WHERE id = :id",
+    # 400 days old: the recency bucket moves without anyone touching the row.
+    "UPDATE items SET mtime = now() - interval '400 days' WHERE id = :id",
+    "INSERT INTO permission_snapshots (agent_id, item_id, path, collected_at, aces, fidelity,"
+    " principals, digest, owner) SELECT a.id, :id, 'p', now(), '[]', 'full', '{}', 'd',"
+    " '{\"kind\": \"user\", \"id\": \"S-1\", \"name\": \"eve\"}' FROM agents a LIMIT 1",
+])
+async def test_check_finds_stale_content(recon, queued, change):
+    """The counts agree, so the hourly sweep sees nothing wrong."""
+    from filearr.models import Agent
+    from filearr.tasks.reconcile import check_projection, run_reconcile_sweep
+
+    lib = await _mk_library(recon.maker)
+    a = await _mk_item(recon.maker, lib, "a.mp4")
+    await _mk_item(recon.maker, lib, "b.mp4")
+    async with recon.maker() as s:
+        if (await s.execute(text("SELECT count(*) FROM agents"))).scalar() == 0:
+            s.add(Agent(name="n", hostname="h", platform="linux", cert_fingerprint="FP:recon"))
+            await s.commit()
+    await check_projection()
+    queued.clear()
+    before = recon.store.docs[a]
+    async with recon.maker() as s:
+        await s.execute(text(change), {"id": a})
+        await s.commit()
+    assert (await run_reconcile_sweep())["status"] == "in_sync"
+    assert (await check_projection())["outdated"] == 1
+    assert queued == [a] and recon.store.docs[a] != before
+    assert (await check_projection())["outdated"] == 0
+
+
+async def test_check_finds_a_missing_and_a_stray_document_that_cancel_out(recon, queued):
+    from filearr.tasks.reconcile import check_projection
+
+    lib = await _mk_library(recon.maker)
+    a = await _mk_item(recon.maker, lib, "a.mp4")
+    b = await _mk_item(recon.maker, lib, "b.mp4")
+    await check_projection()
+    queued.clear()
+    del recon.store.docs[b]
+    stray = "deadbeef-0000-0000-0000-000000000000"
+    recon.store.docs[stray] = {"id": stray}
+    out = await check_projection()
+    assert out["outdated"] == 1 and out["orphans"] == 1
+    assert set(recon.store.docs) == {a, b}
+
+
+async def test_check_asks_for_a_rebuild_when_most_is_stale(recon, queued, monkeypatch):
+    import filearr.tasks.reconcile as recon_mod
+
+    monkeypatch.setattr(recon_mod, "_REBUILD_SAMPLE", 3)
+    lib = await _mk_library(recon.maker)
+    for n in range(4):
+        await _mk_item(recon.maker, lib, f"{n}.mp4")
+    out = await recon_mod.check_projection()
+    assert out["status"] == "rebuild_needed" and queued == []
+    out = await recon_mod.check_projection(allow_rebuild=False)
+    assert out["status"] == "checked" and len(queued) == 4
+
+
+async def test_check_waits_for_a_busy_queue(recon, queued, monkeypatch):
+    import filearr.tasks.reconcile as recon_mod
+
+    async def _backlog(session, limit):
+        return limit
+
+    monkeypatch.setattr(recon_mod, "_index_backlog", _backlog)
+    assert (await recon_mod.check_projection())["status"] == "skipped"
+
+
+async def test_nightly_job_rebuilds_only_when_asked(monkeypatch):
+    import filearr.meili_ops as ops
+    import filearr.tasks.reconcile as recon_mod
+    from filearr import worker
+
+    calls: list = []
+    status = "checked"
+
+    async def _check(*, allow_rebuild=True):
+        calls.append(("check", allow_rebuild))
+        return {"status": status if allow_rebuild else "checked"}
+
+    async def _rebuild():
+        calls.append("rebuild")
+
+    monkeypatch.setattr(recon_mod, "check_projection", _check)
+    monkeypatch.setattr(ops, "rebuild_via_swap", _rebuild)
+    await worker.nightly_reconcile(0)
+    assert calls == [("check", True)]
+    calls.clear()
+    status = "rebuild_needed"
+    await worker.nightly_reconcile(0)
+    assert calls == [("check", True), "rebuild", ("check", False)]
+
+
+def test_signature_ignores_the_clock_and_the_api_hides_it():
+    from filearr.api.search import _shape_hit
+    from filearr.search import SIGNATURE_ATTR, doc_signature
+
+    doc = {"id": "1", "title": "a", "mtime_sort": 5, "tags": ["x"]}
+    assert doc_signature(doc) == doc_signature({**doc, "mtime_sort": 6, SIGNATURE_ATTR: "z"})
+    assert doc_signature(doc) != doc_signature({**doc, "tags": ["y"]})
+    assert SIGNATURE_ATTR not in _shape_hit({**doc, SIGNATURE_ATTR: "z"})

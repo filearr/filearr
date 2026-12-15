@@ -17,6 +17,9 @@ sidecar-seen-before-parent ordering all converge to the same result.
 
 from __future__ import annotations
 
+import asyncio
+import functools
+import heapq
 import os
 import uuid as uuid_mod
 from typing import NamedTuple
@@ -77,25 +80,24 @@ def resolve_links(items: list[Item]) -> dict[str, str | None]:
             if it.file_category in _PRIMARY_CATEGORIES:
                 dir_primaries.setdefault(_dir_of(it.rel_path), []).append(it)
 
-    def primary_for(directory: str, *, directory_level: bool = False) -> Item | None:
+    @functools.cache  # per folder, not per sidecar: both can be in the 100,000s
+    def primary_for(directory: str) -> Item | None:
         cands = dir_primaries.get(directory)
         if not cands:
             return None
         # Deterministic: largest file, tie-break on rel_path.
-        best = max(cands, key=lambda i: (i.size or 0, i.rel_path))
-        if directory_level and len(cands) > 1:
-            # Roadmap §12 (2026-08-19) directory-artwork ambiguity: a season
-            # folder holds many comparable episodes; "poster.jpg"/"movie.nfo"
-            # there describe the FOLDER, not the biggest episode. Only attribute
-            # directory-level sidecars when one primary clearly dominates (the
-            # movie + small extras case: >= 2x the runner-up); otherwise leave
-            # them unlinked (still sidecars, hidden from search) instead of
-            # mis-attributing metadata to an arbitrary file.
-            others = sorted((i.size or 0 for i in cands if i is not best), reverse=True)
-            runner_up = others[0] if others else 0
-            if runner_up and (best.size or 0) < 2 * runner_up:
-                return None
-        return best
+        top = heapq.nlargest(2, cands, key=lambda i: (i.size or 0, i.rel_path))
+        # Roadmap §12 (2026-08-19) directory-artwork ambiguity: a season
+        # folder holds many comparable episodes; "poster.jpg"/"movie.nfo"
+        # there describe the FOLDER, not the biggest episode. Only attribute
+        # such sidecars when one primary clearly dominates (the
+        # movie + small extras case: >= 2x the runner-up); otherwise leave
+        # them unlinked (still sidecars, hidden from search) instead of
+        # mis-attributing metadata to an arbitrary file.
+        runner_up = (top[1].size or 0) if len(top) > 1 else 0
+        if runner_up and (top[0].size or 0) < 2 * runner_up:
+            return None
+        return top[0]
 
     links: dict[str, str | None] = {}
     for it in items:
@@ -115,10 +117,12 @@ def resolve_links(items: list[Item]) -> dict[str, str | None]:
                 if trimmed and trimmed != info.parent_stem:
                     parent = by_dir_stem.get((info.directory, trimmed.lower()))  # type: ignore[union-attr]
             if parent is None:
-                # Fall back to directory primary if the exact stem sibling is gone.
+                # Fall back to directory primary if the exact stem sibling is gone
+                # (and the folder has one: in a folder of photos, a leftover
+                # thumbnail says nothing about the largest picture).
                 parent = primary_for(info.directory)  # type: ignore[union-attr]
         else:
-            parent = primary_for(info.directory, directory_level=True)  # type: ignore[union-attr]
+            parent = primary_for(info.directory)  # type: ignore[union-attr]
         # Never let a sidecar point at itself.
         if parent is not None and parent.id != it.id:
             links[str(it.id)] = str(parent.id)
@@ -147,7 +151,7 @@ async def associate_sidecars(session, library_id) -> dict[str, int]:
     async for r in result:
         rows.append(_LightItem(r.id, r.rel_path, r.file_category, r.size or 0, r.sidecar_of))
 
-    links = resolve_links(rows)
+    links = await asyncio.to_thread(resolve_links, rows)
     current = {str(r.id): (str(r.sidecar_of) if r.sidecar_of else None) for r in rows}
     changed = [(sid, pid) for sid, pid in links.items() if current.get(sid) != pid]
     for i in range(0, len(changed), 1000):
@@ -188,17 +192,15 @@ async def associate_sidecars(session, library_id) -> dict[str, int]:
                 session, select(Item), Item.id, [_as_uuid(x) for x in need]
             )
         }
+        contents = await asyncio.to_thread(
+            _read_files, {sid: loaded[sid].path for sid, _, _ in chunk if sid in loaded}
+        )
         for sid, pid, kind in chunk:
-            sidecar_row = loaded.get(sid)
             parent = loaded.get(pid)
-            if sidecar_row is None or parent is None:
+            if parent is None:
                 continue
-            try:
-                # Small sidecar read; mirrors the synchronous file IO the extract
-                # task already uses. Media mounts are read-only and these are tiny.
-                with open(sidecar_row.path, "rb") as fh:  # noqa: ASYNC230
-                    data = fh.read()
-            except OSError:
+            data = contents.get(sid)
+            if data is None:
                 continue
             if kind == "nfo":
                 parsed = parse_nfo_bytes(data)
@@ -216,6 +218,7 @@ async def associate_sidecars(session, library_id) -> dict[str, int]:
             # Extractors write ONLY metadata_ (never user_metadata). Merge, don't
             # clobber sibling extracted keys; the sidecar is authoritative for the
             # keys it provides, each source under its own namespace (nfo_*/jr_*).
+            before = (parent.metadata_, parent.title, parent.year, parent.external_ids)
             parent.metadata_ = {
                 **parent.metadata_,
                 **{f"{prefix}{k}": v for k, v in parsed.items()},
@@ -230,7 +233,10 @@ async def associate_sidecars(session, library_id) -> dict[str, int]:
                 parent.year = int(parsed["year"])
             if ext_ids:
                 parent.external_ids = {**parent.external_ids, **ext_ids}
-            touched_parents.add(pid)
+            # Every scan reads every NFO; only a real difference is worth a
+            # re-index.
+            if (parent.metadata_, parent.title, parent.year, parent.external_ids) != before:
+                touched_parents.add(pid)
 
     return {
         "sidecars": sidecars,
@@ -241,8 +247,21 @@ async def associate_sidecars(session, library_id) -> dict[str, int]:
         # Sidecars whose FK link changed this pass: the caller MUST re-project
         # these to Meili (is_sidecar/sidecar_of live in the doc) and MUST pop
         # this list before persisting the stats dict anywhere (ScanRun.stats).
-        "changed_ids": changed_ids,
+        # The parents whose metadata changed are in here for the same reason.
+        "changed_ids": list(dict.fromkeys(changed_ids + sorted(touched_parents))),
     }
+
+
+def _read_files(paths: dict[str, str]) -> dict[str, bytes]:
+    """``{key: contents}`` for the readable ones (runs in a worker thread)."""
+    out: dict[str, bytes] = {}
+    for key, path in paths.items():
+        try:
+            with open(path, "rb") as fh:
+                out[key] = fh.read()
+        except OSError:
+            continue
+    return out
 
 
 def _as_uuid(v) -> uuid_mod.UUID:
@@ -291,7 +310,7 @@ async def associate_sidecars_light(session, library_id) -> dict:
     async for r in result:
         rows.append(_LightItem(r.id, r.rel_path, r.file_category, r.size or 0, r.sidecar_of))
 
-    links = resolve_links(rows)
+    links = await asyncio.to_thread(resolve_links, rows)
     current = {str(r.id): (str(r.sidecar_of) if r.sidecar_of else None) for r in rows}
     changed = [(sid, pid) for sid, pid in links.items() if current.get(sid) != pid]
 

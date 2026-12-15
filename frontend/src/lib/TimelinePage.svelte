@@ -10,7 +10,7 @@
     errorMessage,
   } from "./api";
   import { encodeSearchHash } from "./searchparams";
-  import { bucketLabel, compactCount, fillTimeline } from "./timelineFill";
+  import { UNDATED_BEFORE, bucketLabel, compactCount, fillTimeline, splitUndated } from "./timelineFill";
   import { Alert, Select, StateBlock } from "./ui";
 
   // ------------------------------------------------------------------ //
@@ -27,23 +27,22 @@
   // page "Items" column, which counts them — the caption says that too.//
   // ------------------------------------------------------------------ //
 
-  let bucket = $state<"month" | "year">("month");
+  let bucket = $state<"month" | "year">("year");
   let library = $state("");
   let libs = $state<Library[]>([]);
   let data = $state<TimelineResponse | null>(null);
   // The bucket and library `data` was fetched for. Labels and bar links read
   // these, not the controls, so bars on screen always describe themselves.
-  let shownBucket = $state<"month" | "year">("month");
+  let shownBucket = $state<"month" | "year">("year");
   let shownLibrary = $state("");
   let error = $state("");
   let loading = $state(false);
 
-  const filled = $derived(
-    data ? fillTimeline(data.buckets, shownBucket) : { buckets: [], sparse: false },
-  );
-  const maxCount = $derived(
-    data ? Math.max(1, ...data.buckets.map((b) => b.count), data.invalid_count) : 1,
-  );
+  const split = $derived(splitUndated(data?.buckets ?? []));
+  const filled = $derived(fillTimeline(split.dated, shownBucket));
+  // The two special bars are clipped to this scale, never part of it: they say
+  // "look here", and one of them must not flatten the real ones.
+  const maxCount = $derived(Math.max(1, ...split.dated.map((b) => b.count)));
 
   // Last-request-wins: flipping bucket/library aborts the older histogram.
   const timelineLoader = latest((signal, b: "month" | "year", lib: string) =>
@@ -95,10 +94,17 @@
     location.hash = encodeSearchHash(params);
   }
 
+  // Items dated 1971 or earlier: the date was lost or never set.
+  function openUndated() {
+    const params: Record<string, string> = { mtime_lte: String(UNDATED_BEFORE - 1) };
+    if (shownLibrary) params.library = shownLibrary;
+    location.hash = encodeSearchHash(params);
+  }
+
   function barHeight(count: number): number {
     // Linear scale to a 160px track, with a small floor so a 1-count bar is
     // still visible/clickable.
-    return Math.max(4, Math.round((count / maxCount) * 160));
+    return Math.min(160, Math.max(4, Math.round((count / maxCount) * 160)));
   }
 
   onMount(async () => {
@@ -127,7 +133,7 @@
     </div>
     <!-- Segment toggle (bespoke chrome, not an action button). -->
     <div class="flex gap-1" role="group" aria-label="Bucket size">
-      {#each ["month", "year"] as b (b)}
+      {#each ["year", "month"] as b (b)}
         <button
           type="button"
           class="rounded-control px-3 py-1 text-sm {bucket === b
@@ -169,6 +175,20 @@
       class="relative mt-3 overflow-x-auto rounded-control border border-border p-4 {loading ? 'opacity-60' : ''}"
       aria-busy={loading}>
       <div class="flex items-end gap-1" style="min-height: 200px;">
+        {#if split.undated}
+          <button
+            type="button"
+            class="group mr-4 flex shrink-0 flex-col items-center justify-end"
+            style="width: 48px;"
+            title={`${items(split.undated)} dated 1971 or earlier: the real date is not known`}
+            onclick={openUndated}>
+            <span class="mb-1 text-2xs tabular-nums text-muted">{compactCount(split.undated)}</span>
+            <div
+              class="w-6 rounded-t bg-border-strong group-hover:bg-accent"
+              style={`height: ${barHeight(split.undated)}px;`}></div>
+            <span class="mt-1 text-2xs whitespace-nowrap text-muted">no date</span>
+          </button>
+        {/if}
         {#each filled.buckets as b (b.start_epoch)}
           {#if b.count}
             <button

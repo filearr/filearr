@@ -5,15 +5,19 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/kardianos/service"
 
 	"github.com/filearr/filearr/agent/internal/agentlog"
 	"github.com/filearr/filearr/agent/internal/enroll"
 	"github.com/filearr/filearr/agent/internal/install"
+	"github.com/filearr/filearr/agent/internal/update"
 )
 
 // runDaemon runs the long-lived daemon (certificate renewal + replication drain
@@ -87,10 +91,18 @@ type daemonProgram struct {
 func (p *daemonProgram) Start(s service.Service) error {
 	store := enroll.NewCertStore(p.cfg.DataDir)
 	id, err := store.Load()
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
 		err = fmt.Errorf("no enrolled identity in %s (run `filearr-agent enroll` first): %w", p.cfg.DataDir, err)
 		p.mirrorToSystemLog(s, err)
 		return err
+	}
+	// Any other failure is most likely a file held for a moment by a virus
+	// scanner or a backup. Failing the start would leave the service stopped (the
+	// OS does not count that as a crash), so run() keeps trying instead.
+	if err != nil {
+		id = nil
+		p.log.Warn("identity files are not readable yet; will keep trying", "err", err)
+		p.mirrorToSystemLog(s, fmt.Errorf("identity files are not readable yet; will keep trying: %w", err))
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -160,6 +172,29 @@ func adoptConfiguredCentralURL(cfg *config, store *enroll.CertStore, id *enroll.
 // context is cancelled; its return closes p.done (what Stop waits on).
 func (p *daemonProgram) run(ctx context.Context, s service.Service, store *enroll.CertStore, id *enroll.Identity) {
 	defer close(p.done)
+
+	for delay := time.Second; id == nil; delay = min(2*delay, time.Minute) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		var err error
+		if id, err = store.Load(); err != nil {
+			id = nil
+			p.log.Warn("identity files still not readable", "err", err)
+		}
+	}
+
+	// Under a service account the data lives in a machine-wide folder whose
+	// inherited permissions let every local user in.
+	if !service.Interactive() {
+		for _, dir := range []string{p.cfg.DataDir, filepath.Join(p.cfg.DataDir, update.DownloadSubdir)} {
+			if err := install.RestrictDir(dir); err != nil {
+				p.log.Warn("could not restrict access to the agent's folder", "dir", dir, "err", err)
+			}
+		}
+	}
 
 	// The operator's configured central URL (sidecar/env/flag) outranks the
 	// enrollment-time copy — the seam the mTLS migration switches through.
@@ -238,7 +273,7 @@ func (p *daemonProgram) run(ctx context.Context, s service.Service, store *enrol
 	// The updater starts BEFORE the command poller so its TriggerNow seam can be
 	// handed to the self_update command handler (console "update now" button).
 	updTrigger, updDone := startUpdater(ctx, p.cfg.DataDir, store, id.State.CentralURL, id.State.AgentID, httpClient, serviceManaged, updInterval)
-	cmdDone := startCommandPoller(ctx, idx, store, id.State.CentralURL, id.State.AgentID, httpClient, onAuthError, updTrigger, ops, sup)
+	cmdDone := startCommandPoller(ctx, p.cfg.DataDir, idx, store, id.State.CentralURL, id.State.AgentID, httpClient, onAuthError, updTrigger, ops, sup)
 	thumbDone := startThumbnailer(ctx, idx, store, id.State.CentralURL, id.State.AgentID, httpClient)
 	// Policy-driven scan scheduling (2026-08-03): the daemon runs scans itself
 	// so a service-only install needs no external cron/Task Scheduler. Off

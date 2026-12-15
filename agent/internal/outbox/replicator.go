@@ -112,7 +112,19 @@ type Replicator struct {
 
 	onAuthError func()
 	paused      func() bool
+
+	// limit caps the next batch while a rejected one is being narrowed down to
+	// the entry central refuses (0 = maxRows). skip holds the refused seqs;
+	// refusals counts them since central last accepted a real entry.
+	limit    int
+	skip     map[int64]bool
+	refusals int
 }
+
+// maxRefusals stops the replicator from writing off entries one by one when the
+// cause is not the entry: a central that refuses everything (a version mismatch,
+// say) must look like an outage, with every row kept.
+const maxRefusals = 20
 
 // NewReplicator wires a Replicator over ob.
 func NewReplicator(ob *Outbox, cfg Config) *Replicator {
@@ -320,10 +332,10 @@ func (r *Replicator) Push(ctx context.Context) (Counters, error) {
 // ≥1 row) and applies the response. A returned error is a *retryError; nil means
 // the cursor advanced (200 ACK or a cursor-moving 409).
 func (r *Replicator) flush(ctx context.Context, rows []Row) (Counters, error) {
-	batch, evs, err := r.assemble(rows)
-	if err != nil {
-		return Counters{}, &retryError{err}
+	if r.limit > 0 && len(rows) > r.limit {
+		rows = rows[:r.limit]
 	}
+	batch, evs := r.assemble(rows)
 	firstSeq, lastSeq := evs[0].SeqNo, evs[len(evs)-1].SeqNo
 	batchID := newBatchID()
 
@@ -347,6 +359,15 @@ func (r *Replicator) flush(ctx context.Context, rows []Row) (Counters, error) {
 		r.log.Info("replication batch accepted",
 			"batch_id", batchID, "from", firstSeq, "to", lastSeq,
 			"marked", n, "applied", ar.Applied, "last_seq", ar.LastSeq)
+		for _, ev := range evs {
+			if !r.skip[ev.SeqNo] {
+				r.refusals = 0
+			}
+			delete(r.skip, ev.SeqNo)
+		}
+		if r.limit *= 2; r.limit >= r.maxRows {
+			r.limit = 0
+		}
 		return Counters{
 			Batches: 1, Rows: int(n), Applied: ar.Applied,
 			Upserted: ar.Upserted, Tombstoned: ar.Tombstoned, LastSeq: ar.LastSeq,
@@ -374,21 +395,62 @@ func (r *Replicator) flush(ctx context.Context, rows []Row) (Counters, error) {
 			"reason", cr.Reason, "expected", cr.ExpectedSeqNo, "fast_forwarded", fwd, "rewound", rwd)
 		return Counters{Rows: int(fwd)}, nil
 
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+		// Central refuses the content, so the same batch can never succeed. Halve
+		// it until the one bad entry is alone, then send a placeholder for it:
+		// retrying forever would block every later change from this machine.
+		refusal := r.statusError(status, body)
+		if len(evs) > 1 {
+			r.limit = len(evs) / 2
+			return Counters{}, nil
+		}
+		if r.skip[firstSeq] || r.refusals >= maxRefusals {
+			return Counters{}, &retryError{refusal}
+		}
+		r.refusals++
+		r.markSkipped(firstSeq)
+		r.log.Error("central refuses this change; skipping it so later ones get through",
+			"seq", firstSeq, "event", evs[0].EventType, "library", evs[0].LibraryRef,
+			"path", evs[0].RelPath, "err", refusal)
+		return Counters{}, nil
+
 	default:
 		return Counters{}, &retryError{r.statusError(status, body)}
 	}
 }
 
+func (r *Replicator) markSkipped(seq int64) {
+	if r.skip == nil {
+		r.skip = map[int64]bool{}
+	}
+	r.skip[seq] = true
+}
+
 // assemble builds a ReplicationBatch from the head of rows, capping the total
 // payload at maxBytes (but always including at least one row so progress is
 // possible even for an oversized single event).
-func (r *Replicator) assemble(rows []Row) (replicationBatch, []wireEvent, error) {
+//
+// A skipped or undecodable row still needs its seq_no, because central only takes
+// an unbroken sequence. It goes out as a deletion of a path that never existed,
+// which central counts as a no-op.
+func (r *Replicator) assemble(rows []Row) (replicationBatch, []wireEvent) {
 	evs := make([]wireEvent, 0, len(rows))
 	size := 0
 	for i, row := range rows {
 		var we wireEvent
 		if err := json.Unmarshal([]byte(row.Payload), &we); err != nil {
-			return replicationBatch{}, nil, fmt.Errorf("decode outbox payload seq %d: %w", row.SeqNo, err)
+			if !r.skip[row.SeqNo] {
+				r.log.Error("stored change is unreadable; skipping it", "seq", row.SeqNo, "err", err)
+				r.markSkipped(row.SeqNo)
+			}
+		}
+		if r.skip[row.SeqNo] {
+			we = wireEvent{eventBody: eventBody{
+				EventType:  OpDeleted,
+				LibraryRef: we.LibraryRef,
+				RelPath:    fmt.Sprintf(".filearr-skipped/%d", row.SeqNo),
+			}}
+			row.Payload = ""
 		}
 		we.SeqNo = row.SeqNo // the stored payload carries no seq_no; the column is authoritative
 		evLen := len(row.Payload)
@@ -398,7 +460,7 @@ func (r *Replicator) assemble(rows []Row) (replicationBatch, []wireEvent, error)
 		evs = append(evs, we)
 		size += evLen
 	}
-	return replicationBatch{AgentID: r.agentID, Entries: evs}, evs, nil
+	return replicationBatch{AgentID: r.agentID, Entries: evs}, evs
 }
 
 // replicationBatch is the POST body (backend ReplicationBatch).

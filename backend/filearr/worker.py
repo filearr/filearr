@@ -189,17 +189,16 @@ _DETECT_STALLED_SQL = """
 WITH stalled_workers AS (
     SELECT id FROM procrastinate_workers
     WHERE last_heartbeat < NOW() - make_interval(secs => %(hb)s)
-),
-started AS (
-    SELECT job_id, max(at) AS started_at
-    FROM procrastinate_events
-    WHERE type = 'started'
-    GROUP BY job_id
 )
 SELECT j.id AS id, j.task_name AS task, j.args AS args, j.attempts AS attempts
 FROM procrastinate_jobs j
 LEFT JOIN stalled_workers sw ON sw.id = j.worker_id
-LEFT JOIN started s ON s.job_id = j.id
+-- Per running job (a handful), not an aggregate over the whole events table.
+LEFT JOIN LATERAL (
+    SELECT max(e.at) AS started_at
+    FROM procrastinate_events e
+    WHERE e.job_id = j.id AND e.type = 'started'
+) s ON true
 WHERE j.status = 'doing'
   AND (
     (j.worker_id IS NULL OR sw.id IS NOT NULL)
@@ -822,16 +821,20 @@ async def defer_thumb_item(item_id: str, tier: int) -> None:
 
 async def defer_rebuild_index() -> int | None:
     """Defer a full shadow-swap ``rebuild_index`` on the ``index`` queue and return
-    the Procrastinate job id (P9-T5). Used by ``POST /api/v1/system/rebuild-index``
-    so an operator can trigger a rebuild/settings-migration rollout on demand
-    instead of deferring the task by hand."""
+    the Procrastinate job id (P9-T5), or ``None`` when one is already queued. Used by
+    ``POST /api/v1/system/rebuild-index`` so an operator can trigger a rebuild or
+    settings rollout on demand instead of deferring the task by hand."""
     async with open_pool_if_needed():
-        job = await proc_app.configure_task(
-            "filearr.tasks.index_sync.rebuild_index",
-            queue="index",
-            priority=get_settings().index_priority,  # UI-T14 default lane
-        ).defer_async()
-    return job
+        try:
+            return await proc_app.configure_task(
+                "filearr.tasks.index_sync.rebuild_index",
+                queue="index",
+                priority=get_settings().index_priority,  # UI-T14 default lane
+                queueing_lock="rebuild-index",
+                lock="search-index-rebuild",
+            ).defer_async()
+        except AlreadyEnqueued:
+            return None
 
 
 async def defer_extract(item_ids: list[str]) -> None:
@@ -1066,23 +1069,24 @@ async def purge_security_events(timestamp: int) -> int:
 # cancelled/aborted keep the long forensic window
 # (FILEARR_JOB_HISTORY_RETENTION_DAYS). Deleted counts are logged per status.
 #
-# Count (grouped by final status) of the rows delete_old_jobs would remove, for
-# the log line. Mirrors procrastinate's delete_old_jobs predicate EXACTLY (latest
-# event `at` older than nb_hours, final statuses only) so the logged numbers
-# match what is deleted.
-_PURGE_COUNT_SQL = """
-SELECT job.status::text AS status, count(*) AS n
-FROM (
-    SELECT DISTINCT ON (j.id) j.id, j.status, e.at AS latest_at
-    FROM procrastinate_jobs j
-    JOIN procrastinate_events e ON j.id = e.job_id
-    ORDER BY j.id, e.at DESC
-) job
-WHERE job.status = ANY(
-        ARRAY['succeeded','failed','cancelled','aborted']::procrastinate_job_status[]
+# One statement instead of procrastinate's ``delete_old_jobs`` (same rule: a final
+# status whose newest event is older than the window): that one sorts every job by
+# every event, twice per run plus twice more for the log line. This walks the
+# finished jobs and probes the events index, and reports what it deleted.
+_PURGE_SQL = """
+WITH gone AS (
+    DELETE FROM procrastinate_jobs j
+    WHERE j.status = ANY(
+            ARRAY['succeeded','failed','cancelled','aborted']::procrastinate_job_status[]
+          )
+      AND (
+        SELECT max(e.at) FROM procrastinate_events e WHERE e.job_id = j.id
+      ) < NOW() - make_interval(
+        hours => CASE WHEN j.status = 'succeeded' THEN %(succ_hours)s ELSE %(nb_hours)s END
       )
-  AND job.latest_at < NOW() - make_interval(hours => %(nb_hours)s)
-GROUP BY job.status
+    RETURNING j.status
+)
+SELECT status::text AS status, count(*) AS n FROM gone GROUP BY status
 """
 
 
@@ -1091,9 +1095,7 @@ async def purge_job_history_now() -> dict:
 
     Assumes the procrastinate app connector is already OPEN (the maintenance
     periodic runs inside the worker, where it is — same contract as
-    :func:`reap_stalled_jobs_now`). Uses the vetted
-    ``JobManager.delete_old_jobs`` with every terminal status enabled; a
-    count-before pass (the same predicate) feeds the log line. NEVER touches
+    :func:`reap_stalled_jobs_now`). NEVER touches
     todo/doing jobs (they are not final states, so the status filter excludes
     them). Total on a bare DB (no procrastinate schema): returns all-zeros.
 
@@ -1113,34 +1115,11 @@ async def purge_job_history_now() -> dict:
 
     nb_hours = get_settings().job_history_retention_days * 24
     succ_hours = get_settings().job_history_succeeded_retention_hours
-    # Two windows, two counts (the SQL groups by status; take succeeded from
-    # the short-window pass, everything else from the long one).
-    rows_long = await connector.execute_query_all_async(
-        _PURGE_COUNT_SQL, nb_hours=nb_hours
+    rows = await connector.execute_query_all_async(
+        _PURGE_SQL, nb_hours=nb_hours, succ_hours=succ_hours
     )
-    by_status = {
-        row["status"]: int(row["n"])
-        for row in rows_long
-        if row["status"] != "succeeded"
-    }
-    rows_succ = await connector.execute_query_all_async(
-        _PURGE_COUNT_SQL, nb_hours=succ_hours
-    )
-    for row in rows_succ:
-        if row["status"] == "succeeded":
-            by_status["succeeded"] = int(row["n"])
+    by_status = {row["status"]: int(row["n"]) for row in rows}
     deleted = sum(by_status.values())
-
-    # FIX-17: succeeded first on its SHORT window (delete_old_jobs removes
-    # ONLY succeeded rows unless include_* flags widen it)...
-    await manager.delete_old_jobs(succ_hours)
-    # ...then the long forensic window for failed/cancelled/aborted.
-    await manager.delete_old_jobs(
-        nb_hours,
-        include_failed=True,
-        include_cancelled=True,
-        include_aborted=True,
-    )
 
     if deleted:
         logging.getLogger("filearr.worker").info(
@@ -1834,12 +1813,23 @@ async def defer_rehash_library(library_id: str) -> int | None:
 
 # Scheduled by maintenance_tick (registry default "30 4 * * *" in
 # filearr.maintenance; operator-overridable from the Jobs page).
-@proc_app.task(queue="maintenance", name="filearr.worker.nightly_reconcile")  # FIX-8: no retry
-async def nightly_reconcile(timestamp: int) -> None:
-    """Safety net: re-sync the whole search index from Postgres (projection is disposable)."""
-    from filearr.tasks.index_sync import rebuild_index
+@proc_app.task(
+    queue="maintenance",
+    name="filearr.worker.nightly_reconcile",
+    queueing_lock="nightly-reconcile",
+    lock="search-index-rebuild",  # index_sync.REBUILD_LOCK: never beside a rebuild
+)  # FIX-8: no retry
+async def nightly_reconcile(timestamp: int) -> dict:
+    """Safety net: check every search document against Postgres and repair the ones
+    that differ. Only when most of them do is the whole index rebuilt."""
+    from filearr.meili_ops import rebuild_via_swap
+    from filearr.tasks.reconcile import check_projection
 
-    await rebuild_index()
+    out = await check_projection()
+    if out["status"] == "rebuild_needed":
+        await rebuild_via_swap()
+        out = await check_projection(allow_rebuild=False)
+    return out
 
 
 # --- P9-T7: hourly Postgres<->Meili reconciliation sweep --------------------

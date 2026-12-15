@@ -46,6 +46,7 @@ Ordering / the unique index ``(library_id, rel_path)``:
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -181,7 +182,7 @@ def plan_moves(
     return plans, ambiguous
 
 
-def _ensure_hashes(item: Item, full_max_bytes: int, compute_content: bool) -> None:
+async def _ensure_hashes(item: Item, full_max_bytes: int, compute_content: bool) -> None:
     """Compute quick_hash (and, when the T7 policy allows and the file fits the
     size ceiling, content_hash) for a row that has not been through extraction yet.
     New-item rows are hashed on demand here so move detection can run at scan end
@@ -192,19 +193,31 @@ def _ensure_hashes(item: Item, full_max_bytes: int, compute_content: bool) -> No
     content_hash is deliberately left None: such a library CANNOT content-confirm a
     move, so a (quick_hash, size) collision that would need content_hash to
     disambiguate is refused by plan_moves and counted as move_ambiguous -- integrity
-    is preserved, we simply never falsely transfer identity without proof."""
+    is preserved, we simply never falsely transfer identity without proof.
+
+    The reads run in a thread: over a network mount they would otherwise hold the
+    event loop, and with it the worker's heartbeat."""
     if item.quick_hash is not None:
         return
-    try:
-        item.quick_hash = quick_hash(item.path, item.size)
+
+    def _read(path: str, size: int | None):
+        quick = quick_hash(path, size)
         # §13 midpoint sample (None for <=128 KiB files). Computed even when
         # content_hash follows — the survivor stores both, so a FUTURE move of
         # this file under a quick_only policy can still mid-confirm.
-        item.mid_hash = mid_hash(item.path, item.size)
-        if compute_content and item.size is not None and item.size <= full_max_bytes:
-            item.content_hash = full_hash(item.path, item.size)
+        mid = mid_hash(path, size)
+        full = None
+        if compute_content and size is not None and size <= full_max_bytes:
+            full = full_hash(path, size)
+        return quick, mid, full
+
+    try:
+        quick, mid, full = await asyncio.to_thread(_read, item.path, item.size)
     except OSError:
-        pass
+        return
+    item.quick_hash, item.mid_hash = quick, mid
+    if full is not None:
+        item.content_hash = full
 
 
 async def detect_moves(
@@ -228,8 +241,12 @@ async def detect_moves(
     if not candidates or not new_items:
         return {"moved": 0, "move_ambiguous": 0}
 
+    # Equal size is a precondition of every match, so nothing else is worth
+    # reading: one vanished file must not make the scan hash every new one.
+    sizes = {c.size for c in candidates}
+    new_items = [n for n in new_items if n.size in sizes]
     for n in new_items:
-        _ensure_hashes(n, full_max_bytes, compute_content)
+        await _ensure_hashes(n, full_max_bytes, compute_content)
 
     plans, ambiguous = plan_moves(candidates, new_items)
 
@@ -363,7 +380,7 @@ async def detect_cross_library_moves(
     for n in new_items:
         if n.size not in tomb_sizes:
             continue
-        _ensure_hashes(n, full_max_bytes, compute_content)
+        await _ensure_hashes(n, full_max_bytes, compute_content)
         if n.quick_hash is not None and n.size is not None:
             hashed.append(n)
     if not hashed:

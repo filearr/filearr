@@ -98,14 +98,16 @@ async def scan_env(pg_uri, monkeypatch):
 
     from filearr.tasks import scan as scan_mod
 
-    async def _noop_reindex(sess, lib_id):
-        return None
-
     async def _noop_defer(item_ids, scan_run_id=None):
         return None
 
-    monkeypatch.setattr(scan_mod, "_reindex_library", _noop_reindex)
+    async def _noop_sync(**_kw):
+        return None
+
+    from filearr.tasks import index_sync
+
     monkeypatch.setattr(scan_mod, "_defer_extract_batch", _noop_defer)
+    monkeypatch.setattr(index_sync.sync_items, "defer_async", _noop_sync)
     yield {"maker": maker, "scan": scan_mod}
     await engine.dispose()
 

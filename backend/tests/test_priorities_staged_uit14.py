@@ -111,11 +111,7 @@ def _stub_defers(monkeypatch, scan_mod, calls):
     async def _defer(item_ids, scan_run_id=None):
         calls.append(list(item_ids))
 
-    async def _noop_reindex(sess, lib_id):
-        return None
-
     monkeypatch.setattr(scan_mod, "_defer_extract_batch", _defer)
-    monkeypatch.setattr(scan_mod, "_reindex_library", _noop_reindex)
 
 
 def _flip_after_first_commit(monkeypatch, session, run_id, new_status):

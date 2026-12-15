@@ -313,7 +313,9 @@ async def test_preswap_task_failure_leaves_live_untouched(swap):
 
 
 async def test_rebuild_delegator_calls_swap(swap):
-    """The Procrastinate task delegates to rebuild_via_swap (P9-T5 redesign)."""
+    """The Procrastinate task delegates to rebuild_via_swap (P9-T5 redesign), then
+    looks for changes that were made while the new index was being filled."""
+    import filearr.tasks.reconcile as recon_mod
     from filearr.meili_ops import rebuild_via_swap  # noqa: F401
     from filearr.tasks.index_sync import rebuild_index
 
@@ -325,8 +327,15 @@ async def test_rebuild_delegator_calls_swap(swap):
 
     # rebuild_index is a Procrastinate task; call its wrapped coroutine directly.
     fn = getattr(rebuild_index, "func", rebuild_index)
+    checks = []
+
+    async def _check(*, allow_rebuild=True):
+        checks.append(allow_rebuild)
+
+    swap.monkeypatch.setattr(recon_mod, "check_projection", _check)
     total = await fn()
     assert total == 1
+    assert checks == [False]
     assert len(fake.swaps) == 1
 
 

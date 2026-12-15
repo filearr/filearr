@@ -37,14 +37,13 @@ from sqlalchemy import func, select, text
 from filearr.config import get_settings
 from filearr.db import SessionLocal, scalars_where_in
 from filearr.models import Item, ItemStatus
-from filearr.permission_projection import permission_summary_map
 from filearr.search import (
-    build_doc,
+    SIGNATURE_ATTR,
     client,
     delete_docs,
     load_projection_defs,
-    parent_scope_map,
-    upsert_docs,
+    project_items,
+    replace_docs,
 )
 
 logger = logging.getLogger(__name__)
@@ -159,20 +158,15 @@ async def _reindex_missing(ids: list[str]) -> int:
     silently skipped — the next sweep will delete it as an orphan)."""
     if not ids:
         return 0
-    async with SessionLocal() as session:
-        rows = await scalars_where_in(session, select(Item), Item.id, ids)
-        # P6-T3: parents' path_scope so sidecars inherit their RBAC scope.
-        pscope = await parent_scope_map(session, rows)
-        perms = await permission_summary_map(session, rows)
     # P4-T6: project facetable/sortable custom fields (loaded once per repair).
     defs = await load_projection_defs()
-    docs = [
-        build_doc(i, defs, parent_path_scope=pscope.get(i.sidecar_of), perm=perms.get(i.id))
-        for i in rows
-        if i.status == ItemStatus.active
-    ]
+    async with SessionLocal() as session:
+        rows = await scalars_where_in(session, select(Item), Item.id, ids)
+        docs = await project_items(
+            session, [i for i in rows if i.status == ItemStatus.active], defs
+        )
     if docs:
-        await upsert_docs(docs)
+        await replace_docs(docs)
     return len(docs)
 
 
@@ -247,3 +241,123 @@ async def run_reconcile_sweep(
         plan.capped,
     )
     return outcome
+
+
+# --------------------------------------------------------------------------- #
+# Nightly: is every document what Postgres would produce now?                  #
+# --------------------------------------------------------------------------- #
+#: Ids per ``sync_items`` job.
+_SYNC_CHUNK = 1000
+#: Enough documents looked at to judge the whole index by.
+_REBUILD_SAMPLE = 20_000
+#: More than this share out of date: one rebuild is cheaper than syncing them all.
+_REBUILD_SHARE = 0.5
+#: Skip while this many index jobs wait: what they carry would all look outdated.
+_BACKLOG_LIMIT = 500
+
+
+async def check_projection(*, allow_rebuild: bool = True) -> dict:
+    """Compare every document's signature with what its row projects to now, queue a
+    sync for those that differ and delete documents without an active row.
+
+    This replaced a nightly rewrite of the whole index. It reads as much from
+    Postgres but writes nothing to Meilisearch that is already right, needs no second
+    copy of the index, and also catches what the hourly count compare cannot: stale
+    content, recency buckets that moved on, and a missing plus a stray document
+    cancelling each other out.
+
+    Returns ``status`` ``checked``, ``skipped``, or ``rebuild_needed``: so many
+    differ that the caller should rebuild (the first run after an upgrade that
+    changed the projection)."""
+    from filearr.tasks.index_sync import sync_items
+
+    batch = get_settings().meili_rebuild_batch
+    defs = await load_projection_defs()
+    checked = outdated = absent = 0
+    pending: list[str] = []
+
+    async with SessionLocal() as session:
+        if await _index_backlog(session, _BACKLOG_LIMIT) >= _BACKLOG_LIMIT:
+            logger.info("projection check: skipped, the index queue has a backlog")
+            return {"status": "skipped", "reason": "index_queue_busy"}
+
+    last_id = None
+    async with client() as c:
+        index = c.index(get_settings().meili_index)
+        while True:
+            async with SessionLocal() as session:
+                stmt = (
+                    select(Item)
+                    .where(Item.status == ItemStatus.active)
+                    .order_by(Item.id)
+                    .limit(batch)
+                )
+                if last_id is not None:
+                    stmt = stmt.where(Item.id > last_id)
+                items = (await session.execute(stmt)).scalars().all()
+                if not items:
+                    break
+                last_id = items[-1].id
+                want = {
+                    d["id"]: d[SIGNATURE_ATTR] for d in await project_items(session, items, defs)
+                }
+            have = {
+                d["id"]: d.get(SIGNATURE_ATTR)
+                for d in (
+                    await index.get_documents(
+                        ids=list(want), limit=len(want), fields=["id", SIGNATURE_ATTR]
+                    )
+                ).results
+            }
+            differ = [i for i, sig in want.items() if have.get(i) != sig]
+            checked += len(want)
+            outdated += len(differ)
+            absent += len(want) - len(have)
+            if allow_rebuild and checked >= _REBUILD_SAMPLE and outdated > checked * _REBUILD_SHARE:
+                logger.info(
+                    "projection check: %d of the first %d documents are out of date; "
+                    "a rebuild is cheaper", outdated, checked,
+                )
+                return {"status": "rebuild_needed", "checked": checked, "outdated": outdated}
+            pending += differ
+            # Nothing is queued before the rebuild question is settled.
+            while len(pending) >= _SYNC_CHUNK and (not allow_rebuild or checked >= _REBUILD_SAMPLE):
+                # Not written from here: the sync reads the rows again, so a change
+                # made meanwhile is not overwritten with what this page saw.
+                await sync_items.defer_async(item_ids=pending[:_SYNC_CHUNK])
+                del pending[:_SYNC_CHUNK]
+        for start in range(0, len(pending), _SYNC_CHUNK):
+            await sync_items.defer_async(item_ids=pending[start : start + _SYNC_CHUNK])
+
+        # Everything active is accounted for, so any surplus is documents without a row.
+        orphans: list[str] = []
+        in_index = (await index.get_stats()).number_of_documents
+        if in_index > checked - absent:
+            meili_ids = await _meili_document_ids(index)
+            async with SessionLocal() as session:
+                orphans = sorted(meili_ids - await _postgres_active_ids(session))
+            for start in range(0, len(orphans), _SYNC_CHUNK):
+                await delete_docs(orphans[start : start + _SYNC_CHUNK])
+
+    out = {"status": "checked", "checked": checked, "outdated": outdated, "orphans": len(orphans)}
+    logger.info(
+        "projection check: %d documents, %d out of date (sync queued), %d without an "
+        "item (deleted)",
+        checked, outdated, len(orphans),
+    )
+    return out
+
+
+async def _index_backlog(session, limit: int) -> int:
+    """Waiting or running index jobs, counted up to ``limit``."""
+    if (await session.execute(text("SELECT to_regclass('procrastinate_jobs')"))).scalar() is None:
+        return 0
+    return (
+        await session.execute(
+            text(
+                "SELECT count(*) FROM (SELECT 1 FROM procrastinate_jobs "
+                "WHERE queue_name = :q AND status IN ('todo', 'doing') LIMIT :n) j"
+            ),
+            {"q": get_settings().queue_index, "n": limit},
+        )
+    ).scalar_one()

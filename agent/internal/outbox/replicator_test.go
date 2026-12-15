@@ -1,9 +1,11 @@
 package outbox
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -549,4 +551,73 @@ func contains(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+// TestRefusedEntryDoesNotBlockTheRest: central answers 422 to any batch holding a
+// certain path. Everything else must still arrive, in one unbroken sequence.
+func TestRefusedEntryDoesNotBlockTheRest(t *testing.T) {
+	st := openStore(t)
+	ob := New(st.DB())
+	for i := range 40 {
+		writeOne(t, st, Event{Op: OpCreated, LibraryRef: "/m", RelPath: fmt.Sprintf("f%02d.mkv", i)})
+	}
+	for _, seq := range []int{17, 18} {
+		if _, err := st.DB().Exec(`UPDATE outbox SET payload = replace(payload, '"rel_path":"', '"rel_path":"BAD-') WHERE seq_no = ?`, seq); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.DB().Exec(`UPDATE outbox SET payload = '{broken' WHERE seq_no = 30`); err != nil {
+		t.Fatal(err)
+	}
+	mc := newMockCentral()
+	inner := mc.handler()
+	var placeholders int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if bytes.Contains(body, []byte("BAD-")) {
+			http.Error(w, `{"detail":"nope"}`, http.StatusUnprocessableEntity)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		rec := httptest.NewRecorder()
+		inner.ServeHTTP(rec, r)
+		if rec.Code == http.StatusOK {
+			placeholders += bytes.Count(body, []byte(".filearr-skipped/"))
+		}
+		w.WriteHeader(rec.Code)
+		_, _ = w.Write(rec.Body.Bytes())
+	}))
+	defer srv.Close()
+	r := NewReplicator(ob, Config{BaseURL: srv.URL, AgentID: "a"})
+	if _, err := r.Push(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if mc.lastSeq != 40 || mc.doubleApply || placeholders != 3 {
+		t.Errorf("lastSeq=%d doubleApply=%v placeholders=%d, want 40 false 3", mc.lastSeq, mc.doubleApply, placeholders)
+	}
+	if r.limit != 0 && r.limit < 8 {
+		t.Errorf("batch size did not recover: limit=%d", r.limit)
+	}
+}
+
+// TestCentralRefusingEverythingKeepsTheRows: that is not a bad entry, so nothing
+// beyond a small number may be written off, and nothing is marked as sent.
+func TestCentralRefusingEverythingKeepsTheRows(t *testing.T) {
+	st := openStore(t)
+	ob := New(st.DB())
+	for i := range 60 {
+		writeOne(t, st, Event{Op: OpCreated, LibraryRef: "/m", RelPath: fmt.Sprintf("f%02d.mkv", i)})
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"detail":"nope"}`, http.StatusUnprocessableEntity)
+	}))
+	defer srv.Close()
+	r := NewReplicator(ob, Config{BaseURL: srv.URL, AgentID: "a"})
+	if _, err := r.Push(context.Background()); err == nil {
+		t.Fatal("expected an error")
+	}
+	rows, err := ob.Unsent(context.Background(), 1000)
+	if err != nil || len(rows) != 60 {
+		t.Errorf("unsent = %d (%v), want 60", len(rows), err)
+	}
 }

@@ -206,6 +206,34 @@ the call with it as `confirmed_sha256`.
 
 Nothing changes for a configuration that is already saved.
 
+## Upgrading: steadier scans and a lighter night {#release-review3}
+
+**The first start takes longer.** Two database indexes are built (duplicate
+lookup and permission snapshots). Scans and searches keep working meanwhile.
+
+**The first night rebuilds the search index once more.** After that the nightly
+job only checks the documents and repairs the ones that differ, so it no longer
+needs room for a second copy of the index every night. To get it over with, use
+**Rebuild search index** on the Jobs page.
+
+What changes in behaviour:
+
+- A scan no longer fails because a folder disappears while it runs. Files below a
+  folder it cannot read keep their status instead of being marked missing.
+- Deleted files leave the search results right after the scan.
+- A busy worker is declared dead after 3 minutes, not 30 seconds
+  (`FILEARR_JOB_STALL_HEARTBEAT_SECONDS`). If you set this variable yourself to a
+  low value, remove it.
+- An on-screen report page is stopped after 60 seconds
+  (`FILEARR_REPORT_PAGE_TIMEOUT_S`); exports are not.
+- A sidecar file (`.nfo`, artwork) whose own media file is gone is only attached to
+  another file in the folder when one file there is clearly the main one.
+
+**Agents.** Upgrade them after the server. On Windows, the agent service now limits
+its folder under `C:\ProgramData` to SYSTEM and Administrators: it holds the
+agent's private key, the catalogue of that machine, its logs and downloaded
+updates. To read those files, use an elevated prompt.
+
 ## Migration behavior (Alembic)
 
 The bootstrap, `scripts/init_db.py`, is **idempotent** and handles every state:

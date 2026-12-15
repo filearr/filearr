@@ -3,6 +3,7 @@ package scan
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -27,7 +28,7 @@ func walkRels(t *testing.T, root string, presets, excludes, includes []string) [
 	t.Helper()
 	spec := BuildLibrarySpec(presets, excludes, includes)
 	var got []string
-	if err := Walk(root, "", spec, func(e WalkEntry) error {
+	if err := Walk(root, "", spec, nil, func(e WalkEntry) error {
 		got = append(got, e.Rel)
 		return nil
 	}); err != nil {
@@ -116,7 +117,7 @@ func TestWalkScopedStartRel(t *testing.T) {
 	mktree(t, root, []string{"a/one.mp4", "b/two.mp4", "b/sub/three.mp4"})
 	spec := BuildLibrarySpec(nil, nil, nil)
 	var got []string
-	if err := Walk(root, "b", spec, func(e WalkEntry) error {
+	if err := Walk(root, "b", spec, nil, func(e WalkEntry) error {
 		got = append(got, e.Rel)
 		return nil
 	}); err != nil {
@@ -157,4 +158,46 @@ func hasStr(s []string, v string) bool {
 		}
 	}
 	return false
+}
+
+// TestWalkVanishedAndUnreadableFolders: a folder deleted while the walk runs is
+// skipped; one that cannot be read is reported, so its files are not tombstoned.
+func TestWalkVanishedAndUnreadableFolders(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"a", "gone", "locked"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, d, "f.txt"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "first.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	locked := filepath.Join(root, "locked")
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(locked, 0o755) }()
+	_, readErr := os.ReadDir(locked)
+
+	spec := BuildLibrarySpec(nil, nil, nil)
+	var got, unreadable []string
+	err := Walk(root, "", spec, &unreadable, func(e WalkEntry) error {
+		got = append(got, e.Rel)
+		return os.RemoveAll(filepath.Join(root, "gone")) // listed, not yet entered
+	})
+	if err != nil {
+		t.Fatalf("a vanished folder must not end the walk: %v", err)
+	}
+	if slices.Contains(got, "gone/f.txt") || !slices.Contains(got, "a/f.txt") {
+		t.Errorf("walked %v", got)
+	}
+	if readErr != nil && !slices.Equal(unreadable, []string{"locked"}) {
+		t.Errorf("unreadable = %v, want [locked]", unreadable)
+	}
+	if err := Walk(filepath.Join(root, "nope"), "", spec, nil, func(WalkEntry) error { return nil }); err == nil {
+		t.Error("a missing root must stay an error")
+	}
 }

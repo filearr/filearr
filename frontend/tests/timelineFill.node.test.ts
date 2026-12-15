@@ -10,6 +10,7 @@ import {
   bucketLabel,
   compactCount,
   fillTimeline,
+  splitUndated,
   type Bucket,
 } from "../src/lib/timelineFill.ts";
 
@@ -103,4 +104,10 @@ test("compactCount: short counts verbatim, large counts compact", () => {
   for (const n of [1, 10_000, 99_999, 123_456, 9_999_999, 1_234_567_890]) {
     assert.ok(compactCount(n, "en-US").length <= 5, String(n));
   }
+});
+
+test("splitUndated: epoch-0 files leave the axis", () => {
+  const { dated, undated } = splitUndated([month(1969, 12, 2), month(1970, 1, 1770), month(1971, 12, 1), month(1972, 1, 5), month(2026, 3, 9)]);
+  assert.equal(undated, 1773);
+  assert.deepEqual(dated.map((b) => b.count), [5, 9]);
 });

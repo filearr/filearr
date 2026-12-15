@@ -75,11 +75,13 @@ def _stub_extract_reindex(monkeypatch, scan_mod, deferred=None):
         if deferred is not None:
             deferred.extend(item_ids)
 
-    async def _noop_reindex(sess, lib_id):
+    async def _sync(**_kw):
         return None
 
+    from filearr.tasks import index_sync
+
     monkeypatch.setattr(scan_mod, "_defer_extract_batch", _defer)
-    monkeypatch.setattr(scan_mod, "_reindex_library", _noop_reindex)
+    monkeypatch.setattr(index_sync.sync_items, "defer_async", _sync)
 
 
 def _flip_after_first_commit(monkeypatch, session, run_id, new_status):

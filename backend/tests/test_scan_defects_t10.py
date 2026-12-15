@@ -87,11 +87,7 @@ async def test_batched_commits_and_progress_over_250(session, tmp_path, monkeypa
     async def _noop_defer(item_ids, scan_run_id=None):
         return None
 
-    async def _noop_reindex(sess, lib_id):
-        return None
-
     monkeypatch.setattr(scan_mod, "_defer_extract_batch", _noop_defer)
-    monkeypatch.setattr(scan_mod, "_reindex_library", _noop_reindex)
 
     # Spy on commits to prove the scan commits in batches, not one big txn.
     commits = 0
@@ -144,11 +140,7 @@ async def test_progress_published_mid_scan(session, tmp_path, monkeypatch):
     async def _noop_defer(item_ids, scan_run_id=None):
         return None
 
-    async def _noop_reindex(sess, lib_id):
-        return None
-
     monkeypatch.setattr(scan_mod, "_defer_extract_batch", _noop_defer)
-    monkeypatch.setattr(scan_mod, "_reindex_library", _noop_reindex)
 
     run = ScanRun(library_id=lib.id, stats={})
     session.add(run)
@@ -327,11 +319,7 @@ async def test_between_batch_abort_stops_scan(session, tmp_path, monkeypatch):
     async def _noop_defer(item_ids, scan_run_id=None):
         return None
 
-    async def _noop_reindex(sess, lib_id):
-        return None
-
     monkeypatch.setattr(scan_mod, "_defer_extract_batch", _noop_defer)
-    monkeypatch.setattr(scan_mod, "_reindex_library", _noop_reindex)
 
     run = ScanRun(library_id=lib.id, stats={})
     session.add(run)
@@ -387,12 +375,8 @@ async def test_extract_deferred_only_after_commit(session, tmp_path, monkeypatch
         if item_ids:
             events.append("defer")
 
-    async def _noop_reindex(sess, lib_id):
-        return None
-
     monkeypatch.setattr(session, "commit", spy_commit)
     monkeypatch.setattr(scan_mod, "_defer_extract_batch", spy_defer)
-    monkeypatch.setattr(scan_mod, "_reindex_library", _noop_reindex)
 
     run = ScanRun(library_id=lib.id, stats={})
     session.add(run)
@@ -432,11 +416,7 @@ async def test_self_heal_requeues_null_quick_hash(session, tmp_path, monkeypatch
     async def _capture(item_ids, scan_run_id=None):
         deferred.append(list(item_ids))
 
-    async def _noop_reindex(sess, lib_id):
-        return None
-
     monkeypatch.setattr(scan_mod, "_defer_extract_batch", _capture)
-    monkeypatch.setattr(scan_mod, "_reindex_library", _noop_reindex)
 
     # First scan: creates the item and queues it once.
     run1 = ScanRun(library_id=lib.id, stats={})
@@ -477,11 +457,7 @@ async def test_self_heal_skips_already_hashed(session, tmp_path, monkeypatch):
     async def _capture(item_ids, scan_run_id=None):
         deferred.extend(item_ids)
 
-    async def _noop_reindex(sess, lib_id):
-        return None
-
     monkeypatch.setattr(scan_mod, "_defer_extract_batch", _capture)
-    monkeypatch.setattr(scan_mod, "_reindex_library", _noop_reindex)
 
     run1 = ScanRun(library_id=lib.id, stats={})
     session.add(run1)
@@ -520,11 +496,7 @@ async def test_missing_root_aborts_before_diff(session, tmp_path, monkeypatch):
     async def _noop_defer(item_ids, scan_run_id=None):
         return None
 
-    async def _noop_reindex(sess, lib_id):
-        return None
-
     monkeypatch.setattr(scan_mod, "_defer_extract_batch", _noop_defer)
-    monkeypatch.setattr(scan_mod, "_reindex_library", _noop_reindex)
 
     # First scan populates 3 active items.
     run1 = ScanRun(library_id=lib.id, stats={})
@@ -587,11 +559,7 @@ async def test_unreadable_root_does_not_tombstone(session, tmp_path, monkeypatch
     async def _noop_defer(item_ids, scan_run_id=None):
         return None
 
-    async def _noop_reindex(sess, lib_id):
-        return None
-
     monkeypatch.setattr(scan_mod, "_defer_extract_batch", _noop_defer)
-    monkeypatch.setattr(scan_mod, "_reindex_library", _noop_reindex)
 
     run1 = ScanRun(library_id=lib.id, stats={})
     session.add(run1)

@@ -12,6 +12,7 @@ limit) — the system prompt only describes it. Every tool call is audited.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import uuid as uuidlib
 from datetime import UTC, datetime
@@ -23,6 +24,7 @@ from sqlalchemy import Select, and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from filearr import audit, querydsl
+from filearr.api.reports import _json_page
 from filearr.config import get_settings
 from filearr.db import get_session
 from filearr.embed import embed_query
@@ -301,7 +303,7 @@ async def search_files(
     hybrid = None
     vector = None
     if args.mode in ("semantic", "hybrid") and s.semantic_enabled:
-        vector = embed_query(args.query)
+        vector = await asyncio.to_thread(embed_query, args.query)
         ratio = 1.0 if args.mode == "semantic" else 0.5
         hybrid = Hybrid(semantic_ratio=ratio, embedder=DEFAULT_EMBEDDER_NAME)
 
@@ -638,16 +640,22 @@ async def run_report(
     # predicates -> None -> full access, same as an admin.
     scope_preds = await _sql_scope(principal, session)
     scope_clause = and_(*scope_preds) if scope_preds else None
-    stmt = report.statement(ReportParams(limit=limit + offset + 1), scope_clause)
-    result = await session.execute(stmt)
-    fetched = [report.row(r) for r in result.all()]
-    page = fetched[offset : offset + limit]
+    # Paged in SQL: many reports have no limit of their own, and one call used to
+    # load all their rows into memory.
+    page, has_more = await _json_page(
+        session,
+        report,
+        ReportParams(limit=limit + offset + 1),
+        limit,
+        offset,
+        scope_clause=scope_clause,
+    )
     await _audit_tool(request, principal, "run_report", len(page))
     return {
         "report": report.id,
         "columns": list(report.columns),
         "rows": page,
-        "has_more": len(fetched) > offset + limit,
+        "has_more": has_more,
     }
 
 
@@ -779,7 +787,7 @@ async def retrieve_passages(
     hybrid = None
     vector = None
     if s.semantic_enabled:
-        vector = embed_query(args.query)
+        vector = await asyncio.to_thread(embed_query, args.query)
         hybrid = Hybrid(semantic_ratio=0.7, embedder=DEFAULT_EMBEDDER_NAME)
 
     from meilisearch_python_sdk.errors import MeilisearchApiError

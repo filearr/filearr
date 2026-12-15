@@ -38,6 +38,7 @@ agent-side 1-upload/agent concurrency cap's braces.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -70,6 +71,13 @@ _APPENDABLE = ("pending", "uploading")
 # --------------------------------------------------------------------------- #
 # Helpers                                                                      #
 # --------------------------------------------------------------------------- #
+def _write_all(fd: int, data: bytes) -> None:
+    """``os.write`` until everything is out (it may write less than asked)."""
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view) :]
+
+
 def staging_root(settings: Settings) -> Path:
     """The configured staging directory (R5: writable central disk, default
     ``{config_dir}/staging`` — NOT a media mount)."""
@@ -524,10 +532,12 @@ async def append_transfer(
     # fsync below, so what is on disk up to `offset` is always a durable prefix.
     # O_BINARY (Windows dev host) — never CRLF-translate a media byte stream.
     flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_BINARY", 0)
-    fd = os.open(path, flags, 0o600)
+    # Disk calls go to a thread: a large transfer would otherwise freeze every
+    # other request (fsync alone can take seconds).
+    fd = await asyncio.to_thread(os.open, path, flags, 0o600)
     written = 0
     try:
-        os.ftruncate(fd, offset)
+        await asyncio.to_thread(os.ftruncate, fd, offset)
         os.lseek(fd, offset, os.SEEK_SET)
         async for chunk in request.stream():
             if not chunk:
@@ -543,8 +553,8 @@ async def append_transfer(
                     status.HTTP_409_CONFLICT,
                     f"chunk would exceed total_bytes ({limit})",
                 )
-            os.write(fd, chunk)
-        os.fsync(fd)
+            await asyncio.to_thread(_write_all, fd, chunk)
+        await asyncio.to_thread(os.fsync, fd)
     except HTTPException:
         # A rejected chunk leaves the committed prefix intact on disk (we truncated
         # to `offset` and only appended past it); bytes_transferred is unchanged,

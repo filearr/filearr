@@ -671,8 +671,10 @@ class Settings(BaseSettings):
     # heartbeat semantics plus an absolute-age backstop:
     #   * heartbeat net (ALL doing jobs): a job whose worker_id is NULL or whose
     #     worker has not heartbeat within ``job_stall_heartbeat_seconds`` is
-    #     stalled. Mirrors JobManager.get_stalled_jobs' default (30 s) and should
-    #     track procrastinate's update_heartbeat_interval / stalled_worker_timeout.
+    #     stalled. Deliberately far above procrastinate's own 30 s default: the
+    #     heartbeat (every 10 s) shares the event loop with the jobs, so one slow
+    #     synchronous call used to get a LIVE worker pruned, its scan failed and
+    #     its other jobs run twice. A dead worker is noticed 3 minutes later.
     #   * age net (NON-scan doing jobs only): a per-file/index/alert job doing for
     #     longer than ``job_stall_seconds`` is stalled regardless of heartbeat (an
     #     extract should never take an hour). scan_library is EXEMPT from the age
@@ -682,7 +684,7 @@ class Settings(BaseSettings):
     #     ``worker.AGE_NET_EXEMPT_TASKS`` (nightly_reconcile, rebuild_index,
     #     ...): a full shadow rebuild of a million-item catalog runs for hours
     #     while perfectly healthy. ``job_stall_age_exempt_tasks`` adds more.
-    job_stall_heartbeat_seconds: int = 30
+    job_stall_heartbeat_seconds: int = 180
     job_stall_seconds: int = 3600
     job_stall_age_exempt_tasks: list[str] = []
 
@@ -1163,6 +1165,8 @@ class Settings(BaseSettings):
     # (research OQ2). Webhook delivery NEVER embeds the file — always a JSON
     # summary + a download URL.
     report_email_max_bytes: int = 10_485_760  # 10 MiB
+    # How long one on-screen report page may keep the database busy (0 = no limit).
+    report_page_timeout_s: float = 60.0
     # Absolute base URL used to build the download link handed to a webhook /
     # link-fallback email (e.g. "https://filearr.example.com"). Unset => a
     # site-relative "/api/v1/exports/<id>/download" path is sent instead.

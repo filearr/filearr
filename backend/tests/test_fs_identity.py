@@ -49,13 +49,8 @@ async def _run_scan(session, library) -> list[str]:
     async def _capture(item_ids, scan_run_id=None):
         captured.extend(item_ids)
 
-    async def _noop_reindex(sess, lib_id):
-        return None
-
     orig_defer = scan_mod._defer_extract_batch
-    orig_reindex = scan_mod._reindex_library
     scan_mod._defer_extract_batch = _capture
-    scan_mod._reindex_library = _noop_reindex
     try:
         run = ScanRun(library_id=library.id, stats={})
         session.add(run)
@@ -63,7 +58,6 @@ async def _run_scan(session, library) -> list[str]:
         await scan_mod._scan_body(session, library, run)
     finally:
         scan_mod._defer_extract_batch = orig_defer
-        scan_mod._reindex_library = orig_reindex
     return captured
 
 

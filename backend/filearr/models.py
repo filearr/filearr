@@ -237,6 +237,12 @@ class Item(Base):
         Index("ix_items_file_group", "file_group"),
         Index("ix_items_status", "status"),
         Index("ix_items_quick_hash", "quick_hash"),
+        # Copy counts run on every page of search results.
+        Index(
+            "ix_items_content_hash",
+            "content_hash",
+            postgresql_where=text("content_hash IS NOT NULL"),
+        ),
         Index("ix_items_metadata", "metadata", postgresql_using="gin"),
         Index("ix_items_tags", "tags", postgresql_using="gin"),
         Index("ix_items_sidecar_of", "sidecar_of"),
@@ -2021,6 +2027,15 @@ class PermissionSnapshot(Base):
             text("collected_at DESC"),
         ),
         Index("ix_permission_snapshots_principals", "principals", postgresql_using="gin"),
+        # Newest snapshot per item (every search-document write), and the item FK's
+        # ON DELETE SET NULL.
+        Index(
+            "ix_permission_snapshots_item_time",
+            "item_id",
+            text("collected_at DESC"),
+            text("id DESC"),
+            postgresql_where=text("item_id IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

@@ -161,6 +161,15 @@ def quick_hash(path: str, size: int) -> str:
     return h.hexdigest()
 
 
+def _read_hashes(path: str, size: int, want_full: bool) -> tuple[str, str | None, str | None]:
+    """``(quick, mid, full or None)`` in one go, for a worker thread."""
+    return (
+        quick_hash(path, size),
+        mid_hash(path, size),
+        full_hash(path, size) if want_full else None,
+    )
+
+
 def mid_hash(path: str, size: int | None) -> str | None:
     """xxh3-64 of one ``QUICK_CHUNK`` window centred on the file's midpoint —
     the roadmap-§13 sampling tier that rescues ambiguous moves.
@@ -988,20 +997,24 @@ async def _extract_item_impl(
         if library is not None:
             item.policy_version = policy_version(library, settings)
         try:
-            item.quick_hash = quick_hash(item.path, item.size)
+            # All reads in a thread: one hung network read must not stall the
+            # event loop, the heartbeat and every other job slot.
             # Roadmap §13: midpoint sample for the move-detection rescue tier
             # (None for small files quick_hash already covers in full).
-            item.mid_hash = mid_hash(item.path, item.size)
             # QH-T2: a file <= 2*QUICK_CHUNK (128 KiB) ALWAYS gets a real
             # content_hash, independent of hash_policy (even quick_only) and of the
             # T7 ceiling — it is cheap enough to hash exactly (§5a) and a sampled
             # quick_hash is never trustworthy identity for it. A larger file keeps
             # the T7 policy gate: content_hash only when policy allows AND it fits
             # the (per-library or global) byte ceiling.
-            if item.size <= QUICK_CHUNK * 2 or (
+            want_full = item.size <= QUICK_CHUNK * 2 or (
                 resolved.compute_content and item.size <= resolved.full_max_bytes
-            ):
-                item.content_hash = full_hash(item.path, item.size)
+            )
+            item.quick_hash, item.mid_hash, full = await asyncio.to_thread(
+                _read_hashes, item.path, item.size, want_full
+            )
+            if full is not None:
+                item.content_hash = full
         except OSError:
             pass
 

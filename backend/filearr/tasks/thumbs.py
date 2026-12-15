@@ -27,6 +27,8 @@ spreadsheets and 3D models get no thumbnail (placeholder icon).
 
 from __future__ import annotations
 
+import asyncio
+import itertools
 import logging
 import os
 import tempfile
@@ -96,58 +98,83 @@ async def _resolve_source(session, item: Item, tier: int, settings):
     manifest ``source`` column.
     """
     # Rule 0: sidecar artwork wins for ANY parent media type.
+    #
+    # Decoding, ffmpeg and rendering take from milliseconds to a minute, so they
+    # run in a thread: on the event loop they stalled every other job (and, for an
+    # inline render, every other request).
     art = await _artwork_sidecar_path(session, item)
+    return await asyncio.to_thread(
+        _generate,
+        art,
+        item.file_category,
+        item.path,
+        item.rel_path,
+        item.metadata_ or {},
+        tier,
+        settings,
+    )
+
+
+def _generate(
+    art: str | None,
+    file_category: str | None,
+    path: str,
+    rel_path: str,
+    meta: dict,
+    tier: int,
+    settings,
+):
+    """The blocking half of :func:`_resolve_source` (plain values, no session)."""
     if art is not None:
         tb = th.generate_image_thumb(art, tier, settings)
         if tb is not None:
             return "artwork", tb
         # A broken/oversized sidecar falls through to native generation below.
 
-    if item.file_category == "image":
-        tb = th.generate_image_thumb(item.path, tier, settings)
+    if file_category == "image":
+        tb = th.generate_image_thumb(path, tier, settings)
         if tb is not None:
             return "image", tb
         return None
 
-    if item.file_category == "audio":
-        raw = th.extract_audio_cover(item.path)
+    if file_category == "audio":
+        raw = th.extract_audio_cover(path)
         if raw:
             tb = th.generate_thumb_from_bytes(raw, tier, settings)
             if tb is not None:
                 return "audio_embedded", tb
         return None
 
-    if item.file_category == "video":
+    if file_category == "video":
         # Poster-frame via ffmpeg (P12 slice 2). Duration + HDR come straight from
         # the ffprobe pass already recorded in metadata_ -- no second probe (the
         # research §generation ruling). Missing duration -> min-seek fallback.
-        meta = item.metadata_ or {}
         d = meta.get("duration")
         duration = float(d) if isinstance(d, (int, float)) and d > 0 else None
         hdr = bool(meta.get("hdr"))
-        tb = th.generate_video_thumb(item.path, tier, duration, settings, hdr=hdr)
+        tb = th.generate_video_thumb(path, tier, duration, settings, hdr=hdr)
         if tb is not None:
             return "video", tb
         return None
 
-    if item.file_category == "document":
+    if file_category == "document":
         # PDF first-page via pypdfium2 (P12-T5). ONLY ``.pdf`` renders -- every
         # other document extension (docx/epub/txt/cbz/...) has no safe cheap
         # render primitive and falls through to the client placeholder icon.
         # In-process + sub-second, so (unlike video) the serve path generates it
         # INLINE on a miss -- no queue round-trip needed.
-        if PurePath(item.rel_path).suffix.lower() == ".pdf":
-            tb = th.generate_pdf_thumb(item.path, tier, settings)
+        if PurePath(rel_path).suffix.lower() == ".pdf":
+            tb = th.generate_pdf_thumb(path, tier, settings)
             if tb is not None:
                 return "pdf", tb
         return None
 
-    if item.file_category == "three-d-cad":
-        # Roadmap §20: shaded isometric mesh preview via the in-process software
-        # rasterizer (see thumbs.generate_model3d_thumb — headless, no GL, no new
-        # dependency). Non-geometry CAD extensions return None inside and fall
+    if file_category == "three-d-cad":
+        # Roadmap §20: shaded isometric mesh preview via a software rasterizer in a
+        # child process (see thumbs.generate_model3d_thumb — headless, no GL, no
+        # new dependency). Non-geometry CAD extensions return None inside and fall
         # through to the placeholder icon.
-        tb = th.generate_model3d_thumb(item.path, tier, settings)
+        tb = th.generate_model3d_thumb(path, tier, settings)
         if tb is not None:
             return "model3d", tb
         return None
@@ -340,6 +367,32 @@ async def gc_thumbnails(timestamp: int) -> dict:
     return await run_thumbnail_gc()
 
 
+#: Rows / files handled per step of the GC.
+_GC_BATCH = 5000
+
+
+def _iter_cache_files(root: str):
+    """Yield ``(cache_key, path)`` for every thumbnail file under ``root``."""
+    for dirpath, _dirs, files in os.walk(root):
+        for name in files:
+            if name.endswith(".webp"):
+                yield name[: -len(".webp")], os.path.join(dirpath, name)
+
+
+def _remove_files(paths: list[str]) -> tuple[int, int]:
+    """Delete ``paths`` best-effort; returns ``(files removed, bytes freed)``."""
+    removed = freed = 0
+    for path in paths:
+        try:
+            size = os.path.getsize(path)
+            os.remove(path)
+        except OSError:
+            continue
+        removed += 1
+        freed += size
+    return removed, freed
+
+
 async def run_thumbnail_gc(
     *, aggressive: bool = False, target_free_bytes: int = 0
 ) -> dict:
@@ -378,57 +431,60 @@ async def run_thumbnail_gc(
     bytes_reclaimed = 0
     evicted = 0
 
-    async with SessionLocal() as session:
-        rows = (await session.execute(select(ThumbnailManifest))).scalars().all()
-        live_item_ids = set(
-            (await session.execute(select(Item.id))).scalars().all()
-        )
-        referenced: set[str] = set()
-        stale_ids: list = []
-        for row in rows:
-            path = th.abs_path(settings, row.cache_key)
-            item_gone = row.item_id not in live_item_ids
-            file_gone = not os.path.exists(path)
-            if item_gone or file_gone:
-                if not file_gone:
-                    try:
-                        bytes_reclaimed += os.path.getsize(path)
-                        os.remove(path)
-                        files_removed += 1
-                    except OSError:
-                        pass
-                stale_ids.append(row.id)
-                rows_removed += 1
-            else:
-                referenced.add(row.cache_key)
-        if stale_ids:
-            await session.execute(
-                delete(ThumbnailManifest).where(ThumbnailManifest.id.in_(stale_ids))
+    # ROW orphans, in keyset pages with the disk checks in a thread: one pass over
+    # a million rows used to hold the event loop for minutes every night. Rows of a
+    # deleted item need no check of their own, the FK cascades.
+    last_id = None
+    while True:
+        async with SessionLocal() as session:
+            stmt = (
+                select(ThumbnailManifest.id, ThumbnailManifest.cache_key)
+                .order_by(ThumbnailManifest.id)
+                .limit(_GC_BATCH)
             )
-            await session.commit()
-
-    # FILE orphans: walk the fanout, delete any .webp not referenced by a row.
-    scanned = 0
-    if os.path.isdir(root):
-        for dirpath, _dirs, files in os.walk(root):
-            for name in files:
-                if not name.endswith(".webp"):
-                    continue
-                scanned += 1
-                if scanned > settings.thumbnail_gc_max_files:
-                    break
-                key = name[: -len(".webp")]
-                if key in referenced:
-                    continue
-                fpath = os.path.join(dirpath, name)
-                try:
-                    bytes_reclaimed += os.path.getsize(fpath)
-                    os.remove(fpath)
-                    files_removed += 1
-                except OSError:
-                    pass
-            if scanned > settings.thumbnail_gc_max_files:
+            if last_id is not None:
+                stmt = stmt.where(ThumbnailManifest.id > last_id)
+            page = (await session.execute(stmt)).all()
+            if not page:
                 break
+            last_id = page[-1].id
+            stale_ids = await asyncio.to_thread(
+                lambda page=page: [
+                    r.id for r in page if not os.path.exists(th.abs_path(settings, r.cache_key))
+                ]
+            )
+            if stale_ids:
+                await session.execute(
+                    delete(ThumbnailManifest).where(ThumbnailManifest.id.in_(stale_ids))
+                )
+                await session.commit()
+                rows_removed += len(stale_ids)
+
+    # FILE orphans: walk the fanout, delete any .webp not referenced by a row. Each
+    # batch asks the database right before deleting, so a thumbnail made while this
+    # runs is not mistaken for an orphan.
+    files = _iter_cache_files(root)
+    scanned = 0
+    while scanned < settings.thumbnail_gc_max_files:
+        want = min(_GC_BATCH, settings.thumbnail_gc_max_files - scanned)
+        batch = await asyncio.to_thread(lambda n=want: dict(itertools.islice(files, n)))
+        if not batch:
+            break
+        scanned += len(batch)
+        async with SessionLocal() as session:
+            referenced = set(
+                (
+                    await session.execute(
+                        select(ThumbnailManifest.cache_key).where(
+                            ThumbnailManifest.cache_key.in_(list(batch))
+                        )
+                    )
+                ).scalars()
+            )
+        orphans = [path for key, path in batch.items() if key not in referenced]
+        n, freed = await asyncio.to_thread(_remove_files, orphans)
+        files_removed += n
+        bytes_reclaimed += freed
 
     # FIX-11 emergency LRU eviction of VALID thumbnails (aggressive mode only).
     if aggressive and target_free_bytes > 0:

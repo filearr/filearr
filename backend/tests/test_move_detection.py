@@ -125,16 +125,11 @@ async def _run_scan(session, library):
     async def _noop_defer(item_ids, scan_run_id=None):
         return None
 
-    async def _noop_reindex(sess, lib_id):
-        return None
-
     async def _noop_sync(**_kw):
         return None
 
     orig_defer = scan_mod._defer_extract_batch
-    orig_reindex = scan_mod._reindex_library
     scan_mod._defer_extract_batch = _noop_defer
-    scan_mod._reindex_library = _noop_reindex
     try:
         run = ScanRun(library_id=library.id, stats={})
         session.add(run)
@@ -145,7 +140,6 @@ async def _run_scan(session, library):
             return await scan_mod._scan_body(session, library, run)
     finally:
         scan_mod._defer_extract_batch = orig_defer
-        scan_mod._reindex_library = orig_reindex
 
 
 def _write(path, content):

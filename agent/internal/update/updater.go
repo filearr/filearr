@@ -25,8 +25,8 @@ const (
 	maxBackoff          = 30 * time.Minute
 )
 
-// downloadSubdir is where artifacts are staged under DataDir before the swap.
-const downloadSubdir = "updates"
+// DownloadSubdir is where artifacts are staged under DataDir before the swap.
+const DownloadSubdir = "updates"
 
 // ServiceRestartExitCode is the non-zero exit code the updater uses to hand a
 // post-swap (or post-rollback) restart back to the service manager. It is a
@@ -264,7 +264,7 @@ func (u *Updater) ApplyUpdate(ctx context.Context, m *Manifest, a *Artifact) err
 		}
 		exe = p
 	}
-	dir := filepath.Join(u.cfg.DataDir, downloadSubdir)
+	dir := filepath.Join(u.cfg.DataDir, DownloadSubdir)
 	newBinary, err := u.client.downloadArtifact(ctx, m.Version, *a, dir)
 	if err != nil {
 		return err

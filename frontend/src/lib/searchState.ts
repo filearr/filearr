@@ -11,6 +11,7 @@
 // This module never sees the query DSL: q is stored as typed and translated per
 // request by buildParams() (searchDsl.ts), so nothing here folds DSL params in.
 
+import { joinList, splitList } from "./listParam.ts";
 import { fmtBytes, fmtDate } from "./format.ts";
 import { boxError, boxParams, parseBox, type GeoBox } from "./map/geo.ts";
 
@@ -121,8 +122,7 @@ export type SearchState = {
 type SliderKey = "sizeLo" | "sizeHi" | "mtimeLo" | "mtimeHi";
 export type AppliedState = Omit<SearchState, SliderKey> & Partial<Pick<SearchState, SliderKey>>;
 
-const list = (v: string | undefined): string[] =>
-  v ? v.split(",").map((t) => t.trim()).filter(Boolean) : [];
+const list = splitList;
 
 const numeric = (v: string): boolean => v.trim() !== "" && Number.isFinite(Number(v));
 
@@ -257,7 +257,7 @@ export function uiParamsPure(s: UiState): Record<string, string> {
   if (s.selectedCategories.length) p.file_category = s.selectedCategories.join(",");
   if (s.selectedGroups.length) p.file_group = s.selectedGroups.join(",");
   if (s.selectedLibraries.length) p.library = s.selectedLibraries.join(",");
-  if (s.selectedPrincipals.length) p.principal = s.selectedPrincipals.join(",");
+  if (s.selectedPrincipals.length) p.principal = joinList(s.selectedPrincipals);
   if (s.worldReadable) p.world_readable = s.worldReadable;
   if (s.exposure) p.exposure = s.exposure;
   if (s.shareMismatch) p.share_mismatch = "true";

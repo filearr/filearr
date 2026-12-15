@@ -518,9 +518,8 @@ async def _seed_library(m, *, expose_gps: bool) -> tuple[uuid.UUID, uuid.UUID]:
 
 @pytest.mark.asyncio
 async def test_replace_docs_uses_add_or_replace_not_merge(monkeypatch):
-    """The whole point of ``replace_docs``: Meili's add-or-UPDATE (``PUT``, what
-    ``upsert_docs`` uses) MERGES, so an omitted ``_geo`` would survive; add-or-
-    REPLACE (``POST`` = ``add_documents``) rewrites the document wholesale."""
+    """Meili's add-or-UPDATE (``PUT``) MERGES, so an omitted ``_geo`` would survive;
+    add-or-REPLACE (``POST`` = ``add_documents``) rewrites the document wholesale."""
     calls: dict[str, list] = {"add": [], "update": []}
 
     class _Idx:
@@ -542,9 +541,8 @@ async def test_replace_docs_uses_add_or_replace_not_merge(monkeypatch):
 
     monkeypatch.setattr(search_mod, "client", lambda: _C())
     await search_mod.replace_docs([{"id": "1"}])
-    await search_mod.upsert_docs([{"id": "1"}])
     assert calls["add"] == [[{"id": "1"}]]
-    assert calls["update"] == [[{"id": "1"}]]
+    assert calls["update"] == []
 
 
 @pytest.mark.asyncio

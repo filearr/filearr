@@ -24,15 +24,17 @@ never failing the ingest.
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import hashlib
+import io
 import json
 import logging
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import delete, select, tuple_
+from sqlalchemy import delete, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from filearr.config import get_settings
@@ -335,31 +337,34 @@ async def ingest_entries(
             )
             written += 1
             wrote_this_chunk += 1
-            await session.flush()  # the new row takes part in the retention ranking
-            # retention per (agent, path): keep the newest `keep` rows
-            if keep > 0:
-                old_ids = (
-                    (
-                        await session.execute(
-                            select(PermissionSnapshot.id)
-                            .where(
-                                PermissionSnapshot.agent_id == agent_id,
-                                PermissionSnapshot.path == path,
-                            )
-                            .order_by(
-                                PermissionSnapshot.collected_at.desc(),
-                                PermissionSnapshot.id.desc(),
-                            )
-                            .offset(keep)
-                        )
+        # Retention per (agent, path): keep the newest `keep` rows. Once per chunk;
+        # one query per row made a first inventory of a drive take hours.
+        if keep > 0 and wrote_this_chunk:
+            await session.flush()  # the new rows take part in the ranking
+            ranked = (
+                select(
+                    PermissionSnapshot.id,
+                    func.row_number()
+                    .over(
+                        partition_by=PermissionSnapshot.path,
+                        order_by=(
+                            PermissionSnapshot.collected_at.desc(),
+                            PermissionSnapshot.id.desc(),
+                        ),
                     )
-                    .scalars()
-                    .all()
+                    .label("rank"),
                 )
-                if old_ids:
-                    await session.execute(
-                        delete(PermissionSnapshot).where(PermissionSnapshot.id.in_(old_ids))
-                    )
+                .where(
+                    PermissionSnapshot.agent_id == agent_id,
+                    PermissionSnapshot.path.in_(paths),
+                )
+                .subquery()
+            )
+            await session.execute(
+                delete(PermissionSnapshot)
+                .where(PermissionSnapshot.id.in_(select(ranked.c.id).where(ranked.c.rank > keep)))
+                .execution_options(synchronize_session=False)
+            )
         if wrote_this_chunk:
             await session.commit()
     # 2026-08-23: the search projection carries who-can-read / world-readable /
@@ -394,20 +399,27 @@ async def ingest_ndjson_gz(
 ) -> dict[str, int]:
     """Parse a stored inventory upload (gzip NDJSON, one entry per line) and
     ingest it. Lines that are not JSON objects are skipped."""
-    entries: list[dict[str, Any]] = []
     try:
-        text = gzip.decompress(blob).decode("utf-8", errors="replace")
+        entries = await asyncio.to_thread(_parse_ndjson_gz, blob)
     except Exception as exc:  # noqa: BLE001
         log.warning("permission ingest: cannot decompress inventory result: %s", exc)
         return {"seen": 0, "written": 0, "unchanged": 0, "skipped": 0}
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(obj, dict) and COLLECTOR_KEY in obj:
-            entries.append(obj)
     return await ingest_entries(session, agent_id=agent_id, command_id=command_id, entries=entries)
+
+
+def _parse_ndjson_gz(blob: bytes) -> list[dict[str, Any]]:
+    """The permission entries in ``blob``, read line by line (a worker thread: the
+    inventory of a whole drive takes seconds)."""
+    entries: list[dict[str, Any]] = []
+    with gzip.open(io.BytesIO(blob), "rt", encoding="utf-8", errors="replace") as lines:
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(obj, dict) and COLLECTOR_KEY in obj:
+                entries.append(obj)
+    return entries

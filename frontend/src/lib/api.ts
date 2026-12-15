@@ -5,6 +5,7 @@
 // (a DOM-free module, so the unknown-key round-trip rules that guard against
 // silently discarding an operator's forward-compat key are unit-testable on
 // Node). Imported + re-exported here so callers keep one types import site.
+import { splitList } from "./listParam.ts";
 import type { AgentPolicyDoc } from "./agentPolicyDoc";
 // Same split, same reason, for the inventory-collector catalogue: the merge /
 // unknown-name-preservation rules behind the config-group dialog's checkbox
@@ -106,6 +107,7 @@ export type SendResponse<T> = { status: number; headers: Headers; body: T | unde
 const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
 /** Server-side heavy lifting (report runs, folder walks, live provider tests). */
 export const SLOW_TIMEOUT_MS = 120_000;
+const RECLASSIFY_TIMEOUT_MS = 15 * 60_000;
 
 // 401s from these are expected answers (probe, login wall), not a lapsed session.
 // Method-aware: a 401 on PATCH /auth/me, /auth/password or /auth/logout is one.
@@ -250,7 +252,7 @@ export function search(
     const joined = qs.get(key);
     if (joined == null) continue;
     qs.delete(key);
-    for (const v of joined.split(",").map((s) => s.trim()).filter(Boolean)) {
+    for (const v of splitList(joined)) {
       qs.append(key, v);
     }
   }
@@ -854,9 +856,10 @@ export const syncTaxonomySeed = (dryRun = false) =>
  *  taxonomy and re-sync changed search docs — applies taxonomy edits to items
  *  already in the catalogue without a rescan. */
 export const reclassifyExtensions = () =>
-  request<{ changed: number; by_category: Record<string, number> }>(
-    `/system/reclassify-extensions`,
-    { method: "POST" },
+  // One set-based update over the whole catalogue: minutes on a big one, and a
+  // timeout here only invites a second run beside the first.
+  send<{ changed: number; by_category: Record<string, number> }>(
+    "POST", `/system/reclassify-extensions`, { timeoutMs: RECLASSIFY_TIMEOUT_MS },
   );
 
 export const deleteTaxonomyExtension = (ext: string) =>

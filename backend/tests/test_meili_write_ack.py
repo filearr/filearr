@@ -80,7 +80,7 @@ async def test_failed_task_raises_with_meili_error(ack):
     err = {"code": "vector_embedding_error", "message": "no vectors"}
     c = ack(_Client(idx, _Res("failed", err)))
     with pytest.raises(search_mod.MeiliWriteFailed) as ei:
-        await search_mod.upsert_docs([{"id": "a"}])
+        await search_mod.replace_docs([{"id": "a"}])
     assert ei.value.code == "vector_embedding_error" and "no vectors" in str(ei.value)
     assert c.waits == [(7, 12_000)]
 
@@ -92,14 +92,14 @@ async def test_succeeded_and_still_processing_are_fine(ack):
     ack(_Client(idx, _Res("processing")))  # budget ran out while queued: trusted
     await search_mod.delete_docs(["a"])
     ack(_Client(idx, wait_exc=TimeoutError("slow")))  # SDK timeout: trusted
-    await search_mod.upsert_docs([{"id": "a"}])
-    assert [k for k, _ in idx.calls] == ["replace", "delete", "upsert"]
+    await search_mod.replace_docs([{"id": "a"}])
+    assert [k for k, _ in idx.calls] == ["replace", "delete", "replace"]
 
 
 async def test_ack_disabled_never_waits(ack, monkeypatch):
     monkeypatch.setattr(get_settings(), "meili_write_ack_seconds", 0)
     c = ack(_Client(_Idx(), _Res("failed", {"code": "x", "message": "y"})))
-    await search_mod.upsert_docs([{"id": "a"}])  # fire-and-forget: no raise
+    await search_mod.replace_docs([{"id": "a"}])  # fire-and-forget: no raise
     assert c.waits == []
 
 
@@ -116,4 +116,4 @@ async def test_fake_client_without_wait_is_tolerated(ack):
 
     ack(_Bare())
     with contextlib.nullcontext():
-        await search_mod.upsert_docs([{"id": "a"}])
+        await search_mod.replace_docs([{"id": "a"}])

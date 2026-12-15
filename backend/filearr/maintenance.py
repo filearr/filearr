@@ -207,11 +207,12 @@ _SPECS: tuple[MaintTaskSpec, ...] = (
         task_name="filearr.worker.nightly_reconcile",
         title="Nightly deep reconcile",
         description=(
-            "Full Postgres↔search-index reconciliation: re-projects items "
-            "whose documents are missing or stale, and removes orphaned "
-            "search documents."
+            "Checks every search document against Postgres, re-syncs the ones "
+            "that are missing or out of date and removes those without a file. "
+            "Rebuilds the whole index only when most of it is out of date."
         ),
-        category="integrity", default_cron="30 4 * * *", editable=True,
+        category="integrity", default_cron="30 4 * * *",
+        lock="nightly-reconcile", editable=True,
     ),
     MaintTaskSpec(
         key="associate_agent_sidecars",
@@ -524,6 +525,8 @@ def _deferrer(spec: MaintTaskSpec):
     kwargs: dict = {"queue": spec.queue}
     if spec.lock:
         kwargs["queueing_lock"] = spec.lock
+    if spec.key in ("rebuild_index", "nightly_reconcile"):
+        kwargs["lock"] = "search-index-rebuild"  # index_sync.REBUILD_LOCK
     if spec.key == "rebuild_index":
         kwargs["priority"] = get_settings().index_priority
     elif spec.key in ("embed_missing", "chunk_missing", "rebuild_chunks_index"):

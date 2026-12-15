@@ -84,6 +84,11 @@ class WalkAudit:
     excluded_filtered: int = 0
     pruned_dirs: int = 0
     permission_denied: int = 0
+    # Entries deleted between listing their folder and reading them.
+    vanished: int = 0
+    # Library-relative folders/files that exist but could not be read. What is
+    # below them is UNKNOWN, not gone, so the scan must not tombstone it.
+    unreadable: set[str] = field(default_factory=set)
     pruned_files: int = 0
     pruned_paths: list[str] = field(default_factory=list)
     # INPUT: enumerate pruned subtrees just to count them (opt-in, see above).
@@ -270,18 +275,46 @@ def walk(
                         if audit is not None:
                             audit.excluded_filtered += 1
                         continue
-                    stat = entry.stat(follow_symlinks=False)
-                    yield (
-                        entry.path,
-                        rel,
-                        stat.st_size,
-                        stat.st_mtime,
-                        _fs_identity(entry, stat),
-                    )
+                    try:
+                        stat = entry.stat(follow_symlinks=False)
+                        fsid = _fs_identity(entry, stat)
+                    except (FileNotFoundError, NotADirectoryError):
+                        # Deleted since its folder was listed. Normal on a live
+                        # share; a dead mount raises ENOTCONN/EIO, still fatal.
+                        if audit is not None:
+                            audit.vanished += 1
+                        continue
+                    except PermissionError:
+                        if audit is not None:
+                            audit.permission_denied += 1
+                            audit.unreadable.add(rel)
+                        continue
+                    yield entry.path, rel, stat.st_size, stat.st_mtime, fsid
         except PermissionError:
             if audit is not None:
                 audit.permission_denied += 1
+                audit.unreadable.add(rel_dir)
             continue
+        except (FileNotFoundError, NotADirectoryError):
+            if rel_dir == start_rel:
+                raise  # the scan root itself went away: never read that as "empty"
+            if audit is not None:
+                audit.vanished += 1
+            continue
+
+
+def _is_unreadable(rel: str, unreadable: set[str]) -> bool:
+    """Whether ``rel`` is, or lies below, something the walk could not read."""
+    if not unreadable:
+        return False
+    if "" in unreadable or rel in unreadable:
+        return True
+    parent = rel
+    while "/" in parent:
+        parent = parent.rsplit("/", 1)[0]
+        if parent in unreadable:
+            return True
+    return False
 
 
 def _norm_scope(rel_path: str | None) -> str:
@@ -586,6 +619,9 @@ async def _scan_body(
         # Rows created this scan (non-sidecar): candidates for move detection at
         # scan end. Kept as a set of ids (survive across batch commits/refresh).
         new_item_ids: list[str] = []
+        # Rows whose status flipped without an extract to follow (came back or
+        # went missing): their search document has to be added or removed.
+        status_changed: list[str] = []
         # P8-T5: load the enabled, non-system file-watch rules ONCE per scan run
         # (same pattern as enabled_types / the hash policy). An empty list is the
         # zero-overhead fast path that short-circuits every capture site below.
@@ -759,14 +795,22 @@ async def _scan_body(
                 item.path = path  # refresh absolute path (mount may have moved)
                 item.nlink, item.inode, item.dev = nlink, inode, dev
                 item.symlink_target = symlink_target
+                if item.status != ItemStatus.active:
+                    status_changed.append(str(item.id))
                 item.status = ItemStatus.active
                 item.last_seen = datetime.now(UTC)
                 changed += 1
+                old_quick_hash = item.quick_hash
+                # They describe the previous bytes. Cleared, they also keep the
+                # row on the self-heal path below if this scan dies before its
+                # extract jobs are queued; otherwise the next scan finds size
+                # and mtime up to date and the change is never extracted.
+                item.quick_hash = item.mid_hash = item.content_hash = None
                 if not is_sidecar and not is_symlink:
                     pending_extract.append(str(item.id))
                     # old_hash = the prior stored quick_hash; new_hash stays None
                     # (re-hashed async) so hash_change_only rules don't fire here.
-                    _capture("modified", rel, str(item.id), old_hash=item.quick_hash)
+                    _capture("modified", rel, str(item.id), old_hash=old_quick_hash)
             else:
                 item.last_seen = datetime.now(UTC)
                 item.path = path  # keep absolute path current
@@ -779,6 +823,7 @@ async def _scan_body(
                     item.symlink_target = symlink_target
                 if item.status == ItemStatus.missing:
                     item.status = ItemStatus.active
+                    status_changed.append(str(item.id))
                 # committed but never extracted — self-heal (skip sidecars/symlinks
                 # and rows whose extract job is already pending).
                 if (
@@ -863,6 +908,7 @@ async def _scan_body(
             and rel not in seen
             and item.status == ItemStatus.active
             and item.quick_hash is not None
+            and not _is_unreadable(rel, audit.unreadable)
         ]
         moved_out: list = []
         if candidates and new_item_ids:
@@ -978,8 +1024,10 @@ async def _scan_body(
                     and rel not in seen
                     and item.rel_path not in seen
                     and item.status == ItemStatus.active
+                    and not _is_unreadable(rel, audit.unreadable)
                 ):
                     item.status = ItemStatus.missing
+                    status_changed.append(str(item.id))
                     missing += 1
                     _capture("deleted", rel, str(item.id))
 
@@ -1028,6 +1076,7 @@ async def _scan_body(
             "pruned_files": audit.pruned_files,
             "pruned_counted": audit.count_pruned,
             "permission_denied": audit.permission_denied,
+            "vanished": audit.vanished,
             # `moved` rows were counted as `new` during the walk (they were freshly
             # inserted before we recognised them as relocations); reclassify them.
             # Cross-library revivals were also counted `new` during the walk;
@@ -1072,11 +1121,9 @@ async def _scan_body(
         await session.commit()
         # Pop BEFORE persisting stats (could be thousands of ids in JSONB).
         changed_ids = sidecar_stats.pop("changed_ids", [])
-        # Re-index parents whose extracted metadata changed via NFO parsing.
-        if sidecar_stats.get("parents_updated"):
-            await _reindex_library(session, library.id)
-        elif changed_ids:
-            # FK-only link changes still flip is_sidecar/sidecar_of in the Meili
+        if changed_ids:
+            # Parents whose metadata changed via NFO parsing, and sidecars whose
+            # link changed: a link flips is_sidecar/sidecar_of in the Meili
             # doc — without this, a newly linked sidecar stays visible in default
             # search until the next nightly rebuild.
             from filearr.tasks.index_sync import sync_items
@@ -1084,15 +1131,15 @@ async def _scan_body(
             for start in range(0, len(changed_ids), 1000):
                 await sync_items.defer_async(item_ids=changed_ids[start : start + 1000])
         # Re-index intra-library rename survivors (their location fields changed
-        # but id did not, so nothing else refreshes their doc). After the commits
-        # above, so the new rel_path/filename is what the projection reads.
-        if move_survivor_ids:
-            from filearr.tasks.index_sync import sync_items as _sync_moved
+        # but id did not, so nothing else refreshes their doc) and rows that came
+        # back or went missing (sync_items deletes the latter's document). After
+        # the commits above, so the new state is what the projection reads.
+        resync_ids = list(dict.fromkeys(move_survivor_ids + status_changed))
+        if resync_ids:
+            from filearr.tasks.index_sync import sync_items as _sync_rows
 
-            for start in range(0, len(move_survivor_ids), 1000):
-                await _sync_moved.defer_async(
-                    item_ids=move_survivor_ids[start : start + 1000]
-                )
+            for start in range(0, len(resync_ids), 1000):
+                await _sync_rows.defer_async(item_ids=resync_ids[start : start + 1000])
         run.stats = {**run.stats, "sidecars": sidecar_stats}
         await notify_scan_progress(session, run.id)
         await session.commit()
@@ -1161,27 +1208,3 @@ async def _defer_extract_batch(item_ids: list[str], scan_run_id: str | None = No
         await deferrer.batch_defer_async(
             *({"item_id": i, "scan_run_id": scan_run_id} for i in chunk)
         )
-
-
-async def _reindex_library(session, library_id) -> None:
-    """Defer a Meili re-projection for a library's active items after NFO merges.
-
-    Sidecars are still projected (so an explicit filter can surface them) but carry
-    is_sidecar=true and are hidden from default search; this pass just refreshes
-    parent docs whose title/plot/metadata changed via NFO parsing."""
-    from filearr.models import Item, ItemStatus
-    from filearr.tasks.index_sync import sync_items
-
-    ids = [
-        str(i)
-        for i in (
-            await session.execute(
-                select(Item.id).where(
-                    Item.library_id == library_id,
-                    Item.status == ItemStatus.active,
-                )
-            )
-        ).scalars()
-    ]
-    for start in range(0, len(ids), 1000):
-        await sync_items.defer_async(item_ids=ids[start : start + 1000])

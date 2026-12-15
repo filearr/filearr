@@ -40,6 +40,19 @@ function spanCount(firstMs: number, lastMs: number, unit: BucketUnit): number {
   return unit === "year" ? years + 1 : years * 12 + (b.getUTCMonth() - a.getUTCMonth()) + 1;
 }
 
+/** Files dated up to here have no real date: epoch 0 (and FAT's neighbours) is
+ *  what a lost or never-set timestamp reads as. */
+export const UNDATED_BEFORE = Date.UTC(1972, 0, 1) / 1000;
+
+/** Take the undated buckets off the axis: one spike at 1970 otherwise stretches
+ *  the chart over five empty decades and flattens everything real. */
+export function splitUndated(buckets: readonly Bucket[]): { dated: Bucket[]; undated: number } {
+  return {
+    dated: buckets.filter((b) => b.start_epoch >= UNDATED_BEFORE),
+    undated: buckets.reduce((n, b) => (b.start_epoch < UNDATED_BEFORE ? n + b.count : n), 0),
+  };
+}
+
 /** Zero-fill missing buckets between the earliest and latest one. Real buckets
  *  are returned as the same objects; synthesized ones have `count: 0`. When the
  *  span exceeds MAX_FILLED_BUCKETS the sorted sparse list comes back with

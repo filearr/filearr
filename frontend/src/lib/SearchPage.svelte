@@ -84,6 +84,7 @@
     createPageSession,
     mergeHits,
     parseHighlight,
+    splitLocation,
     type Seg,
   } from "./searchResults";
   import { semanticEnabled as probeSemantic } from "./semanticProbe";
@@ -2428,6 +2429,11 @@
                 <span class="truncate font-medium" title={hitLabel(hit)}
                   >{#each labelSegs(hit) as seg}{#if seg.mark}<mark class="bg-accent/25 text-inherit">{seg.text}</mark>{:else}{seg.text}{/if}{/each}</span>
                 {#if num(hit, "year")}<span class="shrink-0 text-sm text-muted">({num(hit, "year")})</span>{/if}
+                {#if str(hit, "title") && str(hit, "filename") && str(hit, "title") !== str(hit, "filename")}
+                  <!-- Five rows can share one parsed title; the file name tells
+                       the film from its trailer, poster and extras. -->
+                  <span class="min-w-0 shrink-[2] truncate text-xs text-muted" title={str(hit, "filename")}>{str(hit, "filename")}</span>
+                {/if}
                 {#if copyCountMap[hitId(hit)] > 1}
                   <!-- P3-T10 duplicate badge: opens the detail (Copies section). -->
                   <button
@@ -2454,7 +2460,9 @@
             title={num(hit, "mtime") != null ? fmtUtc(num(hit, "mtime")) : undefined}
             >{num(hit, "mtime") != null ? fmtDate(num(hit, "mtime")) : ""}</div>
           <div role="gridcell" class="hidden min-w-0 shrink basis-1/3 text-right sm:block">
-            <span class="block truncate text-xs text-muted" title={hitLocation(hit)}>{hitLocation(hit)}</span>
+            <!-- Cut in the middle: the end is the part that differs. -->
+            <span class="flex justify-end text-xs text-muted" title={hitLocation(hit)}
+              ><span class="truncate">{splitLocation(hitLocation(hit)).head}</span><span class="max-w-[70%] shrink-0 truncate">{splitLocation(hitLocation(hit)).tail}</span></span>
           </div>
           <div role="gridcell" class="shrink-0 opacity-0 group-hover:opacity-100 touch:opacity-100">
             <Button

@@ -36,8 +36,7 @@ const (
 // stat_check / rehash_check against local disk, reusing the shared bearer-auth +
 // mTLS HTTP client. It returns a done-channel so the daemon waits for a clean
 // stop, mirroring startReplication / startPoller.
-func startCommandPoller(ctx context.Context, idx *index.Store, certStore *enroll.CertStore, centralURL, agentID string, httpClient *http.Client, onAuthError func(), updTrigger updateTriggerFn, ops *opState, sup *reconcile.Supervisor) <-chan struct{} {
-	dataDir := envOr(envDataDir, defaultDataDir())
+func startCommandPoller(ctx context.Context, dataDir string, idx *index.Store, certStore *enroll.CertStore, centralURL, agentID string, httpClient *http.Client, onAuthError func(), updTrigger updateTriggerFn, ops *opState, sup *reconcile.Supervisor) <-chan struct{} {
 	log := newLogger()
 	poller := commands.NewPoller(commands.Config{
 		BaseURL:      centralURL,
@@ -45,7 +44,7 @@ func startCommandPoller(ctx context.Context, idx *index.Store, certStore *enroll
 		AuthFn:       authProvider(certStore),
 		HTTP:         httpClient,
 		Executor:     commands.NewExecutor(idx, 0), // 0 => central default size ceiling
-		RateProvider: uploadRateProvider(),
+		RateProvider: uploadRateProvider(dataDir),
 		// W6-D3: the inventory runner (real OS host) + the additive capability
 		// advertisement it attaches to every poll so central can store what this
 		// agent supports.
@@ -113,7 +112,7 @@ func startCommandPoller(ctx context.Context, idx *index.Store, certStore *enroll
 		defer close(done)
 		// Resolve the group scan_selections policy into the effective scan roots
 		// once at startup (and again after every policy fetch — see policy.go).
-		applyCentralScanRoots(envOr(envDataDir, defaultDataDir()), newLogger())
+		applyCentralScanRoots(dataDir, newLogger())
 		// Run only returns on ctx cancellation (a poll failure backs off, never
 		// exits); a non-cancel error is logged but must not crash the daemon.
 		if err := poller.Run(ctx); err != nil && ctx.Err() == nil {
@@ -334,15 +333,11 @@ func applyCentralScanRoots(dataDir string, log *slog.Logger) (roots []string, ma
 
 // uploadRateProvider returns the per-agent staging-upload rate cap (bytes/sec, 0
 // = unlimited) read from the cached central policy at each upload start (P10-T4).
-// It resolves the data dir the same way the daemon's own default does
-// (FILEARR_AGENT_DATA_DIR or the per-user default) — the common deployment; an
-// explicit `run -data <dir>` override is not reflected in this lookup, which then
-// finds no cache and returns 0 (unlimited). That is a deliberate fail-open: the
+// No cached policy means unlimited, a deliberate fail-open: the
 // rate cap is a soft throttle, not an integrity or security control, so a missing
 // cache must never wedge an upload. A mid-upload policy change is picked up on the
 // NEXT upload (the value is re-read per stage_upload, not per chunk).
-func uploadRateProvider() func() int64 {
-	dataDir := envOr(envDataDir, defaultDataDir())
+func uploadRateProvider(dataDir string) func() int64 {
 	return func() int64 {
 		pol, ok, err := agentcfg.LoadCachedPolicy(dataDir)
 		if err != nil || !ok {

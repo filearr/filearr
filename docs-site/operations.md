@@ -1225,8 +1225,14 @@ draining its outbox). Tune with `FILEARR_AGENT_OFFLINE_ALERT_SECONDS` /
 users, right after path-scoped RBAC search is enabled) empty. Postgres and
 Meilisearch have diverged.
 
-**Diagnosis.** An hourly reconcile sweep detects divergence and never writes
-Postgres — check the Jobs page / worker logs for its results.
+**Diagnosis.** Two checks run by themselves and never write Postgres; the Jobs
+page and the worker logs show their results:
+
+- hourly, the document count is compared and missing or stray documents repaired;
+- nightly (`nightly_reconcile`), the content of every document is compared with
+  what Postgres would produce now. Only the ones that differ are written again.
+  The whole index is rebuilt only when more than half of it is out of date, for
+  example the first night after an upgrade that changed the indexed fields.
 
 Builds on or after 2026-08-23 add three filterable attributes for the
 permission search (`perm_principals`, `perm_world`, `perm_owner` — see

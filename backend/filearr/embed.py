@@ -61,6 +61,7 @@ import hashlib
 import json
 import logging
 import os
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -195,6 +196,8 @@ EMBEDDING_KEY = "_embedding"
 FINGERPRINT_KEY = "_embedding_fp"
 
 _MODEL_CACHE: dict[tuple[str, str], _Engine] = {}
+# Callers embed from worker threads: only one of them may download/load the model.
+_MODEL_LOCK = threading.Lock()
 
 
 @dataclass
@@ -252,6 +255,12 @@ def _build_tokenizer(model_dir: Path) -> Any:
 
 
 def _load_engine(cfg: EmbedderConfig) -> _Engine:
+    """The process-cached engine for ``cfg``, loaded on first use."""
+    with _MODEL_LOCK:
+        return _load_engine_locked(cfg)
+
+
+def _load_engine_locked(cfg: EmbedderConfig) -> _Engine:
     """Lazily download (once) + process-cache the ONNX engine for ``cfg``.
 
     Files are fetched with ``huggingface_hub.hf_hub_download`` into

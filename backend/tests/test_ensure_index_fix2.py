@@ -4,7 +4,7 @@ get_or_create_index only sets the primary key when it CREATES the index; an
 index that already exists (e.g. an implicit one from a stray document push after
 a volume wipe) keeps whatever primaryKey it had — possibly null, possibly wrong.
 ensure_index now patches a null primaryKey to "id" and refuses loudly on a
-mismatch. upsert_docs also passes primary_key="id" explicitly.
+mismatch. replace_docs also passes primary_key="id" explicitly.
 
 Pure unit tests: the Meili client is faked, _apply_settings is stubbed to a
 no-op so only the primary-key logic is under test.
@@ -79,7 +79,7 @@ class _CapturingIndex:
     def __init__(self):
         self.calls = []
 
-    async def update_documents(self, documents, primary_key=None):
+    async def add_documents(self, documents, primary_key=None):
         self.calls.append((documents, primary_key))
 
 
@@ -97,8 +97,8 @@ class _CapturingClient:
         return self._index
 
 
-async def test_upsert_docs_passes_primary_key_id(monkeypatch):
+async def test_replace_docs_passes_primary_key_id(monkeypatch):
     idx = _CapturingIndex()
     monkeypatch.setattr(search, "client", lambda: _CapturingClient(idx))
-    await search.upsert_docs([{"id": "1", "title": "x"}])
+    await search.replace_docs([{"id": "1", "title": "x"}])
     assert idx.calls == [([{"id": "1", "title": "x"}], "id")]

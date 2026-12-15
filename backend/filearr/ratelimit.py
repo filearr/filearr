@@ -97,6 +97,9 @@ async def register_failure(username: str | None, ip: str | None) -> bool:
     buckets = _buckets(username, ip)
     if not buckets:
         return False
+    from sqlalchemy import select
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+
     from filearr import db
     from filearr.models import AuthRateLimit
 
@@ -106,29 +109,32 @@ async def register_failure(username: str | None, ip: str | None) -> bool:
     newly_locked = False
     async with db.SessionLocal() as s:
         for b in buckets:
-            row = await s.get(AuthRateLimit, (b.kind, b.key))
-            if row is None:
-                row = AuthRateLimit(
-                    bucket_kind=b.kind,
-                    bucket_key=b.key,
-                    window_start=now,
-                    attempts=1,
-                    locked_until=None,
+            # Make sure the row exists, then lock it: parallel guesses must each
+            # count, not all read the same value. (The username bucket always comes
+            # first, so two attempts cannot deadlock.)
+            await s.execute(
+                pg_insert(AuthRateLimit)
+                .values(bucket_kind=b.kind, bucket_key=b.key, window_start=now, attempts=0)
+                .on_conflict_do_nothing()
+            )
+            row = (
+                await s.execute(
+                    select(AuthRateLimit)
+                    .where(
+                        AuthRateLimit.bucket_kind == b.kind,
+                        AuthRateLimit.bucket_key == b.key,
+                    )
+                    .with_for_update()
                 )
-                s.add(row)
-                locked_active = False
+            ).scalar_one()
+            locked_active = row.locked_until is not None and now < _aware(row.locked_until)
+            if now - _aware(row.window_start) >= window and not locked_active:
+                # Stale window (and no live lock) → start a fresh window.
+                row.window_start = now
+                row.attempts = 1
+                row.locked_until = None
             else:
-                locked_active = (
-                    row.locked_until is not None and now < _aware(row.locked_until)
-                )
-                window_elapsed = now - _aware(row.window_start) >= window
-                if window_elapsed and not locked_active:
-                    # Stale window (and no live lock) → start a fresh window.
-                    row.window_start = now
-                    row.attempts = 1
-                    row.locked_until = None
-                else:
-                    row.attempts = (row.attempts or 0) + 1
+                row.attempts = (row.attempts or 0) + 1
             if not locked_active and row.attempts >= settings.auth_ratelimit_max_attempts:
                 row.locked_until = now + lock
                 newly_locked = True

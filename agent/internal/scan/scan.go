@@ -179,7 +179,8 @@ func Scan(ctx context.Context, store *index.Store, opts Options) (Result, error)
 
 	stopRequested := false
 	walked := 0 // entries the walk yielded, BEFORE the category gate (§19 guard)
-	walkErr := Walk(root, scope, spec, func(e WalkEntry) error {
+	var unreadable []string
+	walkErr := Walk(root, scope, spec, &unreadable, func(e WalkEntry) error {
 		if err := ctx.Err(); err != nil {
 			return err // hard cancel
 		}
@@ -245,7 +246,7 @@ func Scan(ctx context.Context, store *index.Store, opts Options) (Result, error)
 	}
 
 	if !stopRequested {
-		if err := detectAndTombstone(ctx, store, root, rootID, existing, seen, scope, newItems, &res); err != nil {
+		if err := detectAndTombstone(ctx, store, root, rootID, existing, seen, scope, unreadable, newItems, &res); err != nil {
 			return Result{}, err
 		}
 	}
@@ -400,7 +401,7 @@ func diffEntry(
 func detectAndTombstone(
 	ctx context.Context, store *index.Store, libraryRef, rootID string,
 	existing map[string]*index.Item, seen map[string]bool, scope string,
-	newItems []*index.Item, res *Result,
+	unreadable []string, newItems []*index.Item, res *Result,
 ) error {
 	tx, err := store.Begin(ctx)
 	if err != nil {
@@ -412,11 +413,21 @@ func detectAndTombstone(
 		}
 	}()
 
+	// What lies below an unreadable folder is unknown, not gone.
+	readable := func(rel string) bool {
+		for _, dir := range unreadable {
+			if underScope(rel, dir) {
+				return false
+			}
+		}
+		return true
+	}
+
 	// Candidates: prior-scan rows that vanished from their rel_path AND carry a
 	// quick_hash (sidecars have none, so they are excluded).
 	var candidates []*index.Item
 	for rel, item := range existing {
-		if underScope(rel, scope) && !seen[rel] && item.Status == index.StatusActive && item.QuickHash != "" {
+		if underScope(rel, scope) && !seen[rel] && item.Status == index.StatusActive && item.QuickHash != "" && readable(rel) {
 			candidates = append(candidates, item)
 		}
 	}
@@ -434,7 +445,7 @@ func detectAndTombstone(
 	// repointed onto a seen rel_path, so item.RelPath ∈ seen and it is skipped.
 	missing := 0
 	for rel, item := range existing {
-		if underScope(rel, scope) && !seen[rel] && !seen[item.RelPath] && item.Status == index.StatusActive {
+		if underScope(rel, scope) && !seen[rel] && !seen[item.RelPath] && item.Status == index.StatusActive && readable(rel) {
 			item.Status = index.StatusMissing
 			if err := index.UpdateItem(ctx, tx, item); err != nil {
 				return err

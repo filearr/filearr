@@ -65,7 +65,10 @@ func assertScannableRoot(root string) error {
 //     skips just that directory, mirroring the walk's except PermissionError.
 //
 // A visit callback returning a non-nil error aborts the walk with that error.
-func Walk(root, startRel string, spec *Spec, visit func(WalkEntry) error) error {
+//
+// unreadable (optional) collects the directories that exist but could not be
+// read: what is below them is unknown, not deleted.
+func Walk(root, startRel string, spec *Spec, unreadable *[]string, visit func(WalkEntry) error) error {
 	stack := []string{startRel}
 	for len(stack) > 0 {
 		relDir := stack[len(stack)-1]
@@ -78,7 +81,15 @@ func Walk(root, startRel string, spec *Spec, visit func(WalkEntry) error) error 
 		entries, err := os.ReadDir(current)
 		if err != nil {
 			if errors.Is(err, fs.ErrPermission) {
+				if unreadable != nil {
+					*unreadable = append(*unreadable, relDir)
+				}
 				continue // skip an unreadable directory, like except PermissionError
+			}
+			// Deleted since its parent was listed: normal on a busy folder. The
+			// root itself vanishing is not, and must never read as "empty".
+			if errors.Is(err, fs.ErrNotExist) && relDir != startRel {
+				continue
 			}
 			return err
 		}

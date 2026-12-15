@@ -53,12 +53,8 @@ async def _scan_rels(session, library) -> set[str]:
     async def _noop_defer(item_ids, scan_run_id=None):
         return None
 
-    async def _noop_reindex(sess, lib_id):
-        return None
-
-    orig_defer, orig_reindex = scan_mod._defer_extract_batch, scan_mod._reindex_library
+    orig_defer = scan_mod._defer_extract_batch
     scan_mod._defer_extract_batch = _noop_defer
-    scan_mod._reindex_library = _noop_reindex
     try:
         run = ScanRun(library_id=library.id, stats={})
         session.add(run)
@@ -66,7 +62,6 @@ async def _scan_rels(session, library) -> set[str]:
         await scan_mod._scan_body(session, library, run)
     finally:
         scan_mod._defer_extract_batch = orig_defer
-        scan_mod._reindex_library = orig_reindex
 
     rows = (
         await session.execute(select(Item.rel_path).where(Item.library_id == library.id))

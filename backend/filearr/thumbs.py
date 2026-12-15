@@ -40,6 +40,7 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 
 from filearr import imaging
@@ -671,7 +672,39 @@ _MODEL3D_MAX_SAMPLES = 900_000
 
 
 def generate_model3d_thumb(src_path: str, tier: int, settings) -> ThumbBytes | None:
-    """Render a shaded isometric preview of a 3D model into a WebP thumbnail.
+    """A preview of a 3D model, rendered in a child process.
+
+    trimesh's pure-Python loaders cannot be interrupted, so a hung parse has to be
+    killable (the same reason ``tasks.model3d`` runs in a child). Any failure,
+    including the timeout, means no thumbnail."""
+    ext = os.path.splitext(src_path)[1].lstrip(".").lower()
+    if ext not in MODEL3D_RENDER_EXTS:
+        return None
+    try:
+        if os.path.getsize(src_path) > settings.model3d_max_bytes:
+            return None
+        if ext == "3mf":
+            from filearr.tasks.documents import guard_decompression
+
+            guard_decompression(src_path, decompressed_max=settings.model3d_max_bytes)
+        proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            [
+                sys.executable, "-m", "filearr.thumbs", src_path,
+                str(spec_for(settings, tier).max_edge),
+            ],
+            capture_output=True,
+            timeout=settings.thumb_ffmpeg_timeout_s,
+            check=False,
+        )
+    except Exception:  # noqa: BLE001 - unreadable, over a guard, or timed out
+        return None
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    return generate_thumb_from_bytes(proc.stdout, tier, settings)
+
+
+def _render_model3d(src_path: str, max_edge: int) -> bytes | None:
+    """Render a shaded isometric preview of a 3D model as PNG bytes.
 
     HEADLESS BY CONSTRUCTION: trimesh's own ``save_image`` needs a GL context
     (pyglet/xvfb) — a non-starter in the worker container — so this is a small
@@ -682,19 +715,9 @@ def generate_model3d_thumb(src_path: str, tier: int, settings) -> ThumbBytes | N
     WebP ladder downscale/encode. Fully vectorized numpy — no per-face Python
     loop, so cost is bounded by the SAMPLE count, not the face count.
 
-    Bounded like every other generator: source size capped by
-    ``model3d_max_bytes`` (trimesh loads the whole mesh into RAM), every
-    failure (unloadable, no faces, degenerate extents) returns ``None``.
+    Every failure (unloadable, no faces, degenerate extents) returns ``None``; the
+    size guards are the caller's.
     """
-    ext = os.path.splitext(src_path)[1].lstrip(".").lower()
-    if ext not in MODEL3D_RENDER_EXTS:
-        return None
-    try:
-        if os.path.getsize(src_path) > settings.model3d_max_bytes:
-            return None
-    except OSError:
-        return None
-
     try:
         import numpy as np
         import trimesh
@@ -712,8 +735,7 @@ def generate_model3d_thumb(src_path: str, tier: int, settings) -> ThumbBytes | N
             return None
         mesh = meshes[0] if len(meshes) == 1 else trimesh.util.concatenate(meshes)
 
-        spec = spec_for(settings, tier)
-        res = min(1600, spec.max_edge * 2)
+        res = min(1600, max_edge * 2)
         n_samples = int(min(_MODEL3D_MAX_SAMPLES, max(_MODEL3D_MIN_SAMPLES, res * res // 3)))
         pts, face_idx = trimesh.sample.sample_surface(mesh, n_samples)
         normals = mesh.face_normals[face_idx]
@@ -778,14 +800,18 @@ def generate_model3d_thumb(src_path: str, tier: int, settings) -> ThumbBytes | N
             # at the quality floor vs the preview tier's 60 KB cap (bring-up
             # measurement); blurred it fits at the STARTING quality (~35 KB).
             img = img.filter(ImageFilter.GaussianBlur(res / 800))
-            return _encode_webp_capped(
-                img,
-                spec,
-                quality_floor=settings.thumbnail_quality_floor,
-                quality_step=settings.thumbnail_quality_step,
-            )
+            out = io.BytesIO()
+            img.save(out, format="PNG", compress_level=1)
+            return out.getvalue()
         finally:
             img.close()
     except Exception:
         # Unloadable/hostile/degenerate model -> no thumbnail, never an error.
         return None
+
+
+if __name__ == "__main__":  # python -m filearr.thumbs <model> <max_edge>: PNG on stdout
+    _png = _render_model3d(sys.argv[1], int(sys.argv[2]))
+    if _png is None:
+        raise SystemExit(1)
+    sys.stdout.buffer.write(_png)

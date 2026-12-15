@@ -52,6 +52,16 @@ async def main() -> None:
             await proc_app.schema_manager.apply_schema_async()
     else:
         print("filearr: procrastinate schema already present, skipping")
+    # The scheduler looks for a library's queued/running scan every minute, and
+    # procrastinate has no index for that: each look read the whole job history.
+    async with engine.connect() as conn:
+        await conn.execution_options(isolation_level="AUTOCOMMIT")
+        await conn.execute(
+            text(
+                "CREATE INDEX CONCURRENTLY IF NOT EXISTS filearr_live_jobs_by_task "
+                "ON procrastinate_jobs (task_name) WHERE status IN ('todo', 'doing')"
+            )
+        )
     # P4-T1: seed the code-shipped metadata profiles (idempotent).
     await seed_profiles_to_db()
     # P2-T7: mirror the builtin exclusion presets into preset_bundles (idempotent).
