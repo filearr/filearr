@@ -31,6 +31,7 @@ export { default as Toast } from "./Toast.svelte";
 export { default as Tabs } from "./Tabs.svelte";
 export { default as SubNav } from "./SubNav.svelte";
 export { default as Popover } from "./Popover.svelte";
+export { default as Menu, type MenuItem } from "./Menu.svelte";
 export { default as DataTable } from "./DataTable.svelte";
 export { default as ScrollRegion } from "./ScrollRegion.svelte";
 export { default as RefreshCue } from "./RefreshCue.svelte";

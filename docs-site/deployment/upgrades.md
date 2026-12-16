@@ -319,6 +319,19 @@ Agents, from their next update:
 - Pipes, sockets, devices and Windows junctions are no longer listed as files. Those already in
   the catalog are marked missing by the agent's next scan.
 
+## Upgrading: a tidier Libraries page and Reports list {#release-tidier-console}
+
+- **Libraries:** each row keeps **Scan** and **Browse**. Everything else, with Delete
+  last, is in the **⋯** menu. Schedules are shown in your local time; point at one for the
+  stored UTC expression.
+- **Buttons a role may not use are no longer shown** on the Libraries page. Viewers only
+  browse; users can also scan, retry and diagnose; adding, editing and deleting a library
+  needs an administrator. The server always refused these, so no access changes.
+- **Reports are grouped** into catalog health, space and duplicates, and permissions, with one
+  line each. The full explanation is under **About this report**.
+- **Clearer names:** "Targeted…" is now **Scan a folder…**, and "Reap now" on the Jobs page is
+  **Clear stuck jobs**. API paths have not changed.
+
 ## Migration behavior (Alembic)
 
 The bootstrap, `scripts/init_db.py`, is **idempotent** and handles every state:

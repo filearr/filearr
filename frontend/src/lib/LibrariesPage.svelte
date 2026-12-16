@@ -11,7 +11,7 @@
     type Live,
   } from "./libraryScanState";
   import { toast } from "./ui/toast.svelte";
-  import { describeSchedule, parseCron } from "./schedule";
+  import { describeSchedule, parseCron, shortSchedule } from "./schedule";
   import { DELETE_SUCCESS_NOTE, deleteBlockedReason, deleteImpactDetails } from "./libraryDelete";
   import {
     cancelScan, clearFailedJobs, forceClearScan, stopScan, failedJobs, libraryErrors,
@@ -22,21 +22,27 @@
     libraryStats,
     type FailedJob, type FailingItem, type Library, type LibraryDeleteImpact, type LibraryHashStatus, type LibraryStatsResponse,
     type PresetsResponse, type ScanRun, type ShareMapEntry, type TaxonomyNode,
-    errorMessage,
+    errorMessage, type AuthPrincipal,
   } from "./api";
+  import { canSeePanel } from "./access";
   import { liveness } from "./agentsFleet";
   import LibraryEditModal from "./LibraryEditModal.svelte";
   import LibraryDiagnoseModal from "./LibraryDiagnoseModal.svelte";
   import { gotoBrowse } from "./routes";
   import { focusPanel, focusRowButton } from "./rowPanel";
   import { cachedPresets, invalidateLibraries } from "./configCache";
-  import { Alert, Badge, Button, Checkbox, DataTable, Field, Input, Modal, Skeleton, StateBlock, confirm, toneForStatus, type Tone } from "./ui";
+  import { Alert, Badge, Button, Checkbox, DataTable, Field, Input, Menu, Modal, Skeleton, StateBlock, confirm, toneForStatus, type MenuItem, type Tone } from "./ui";
 
   // Libraries tab (split out of the Admin page 2026-08-19): everything about
   // the catalog's libraries — the list/scan controls, agent libraries, recent
   // scans and failed jobs. Users / roles / keys / sessions / audit, custom
   // fields and exclusion presets live on the Admin tab (P9 ruling 6).
-  // Nothing on this page is gated by the principal, so it takes no props.
+
+  // What this role may do here: the server refuses the rest, so it is not drawn.
+  let { me = null, authDisabled = false }: { me?: AuthPrincipal | null; authDisabled?: boolean } = $props();
+  const canScan = $derived(canSeePanel("libraryScan", me, authDisabled));
+  const canManage = $derived(canSeePanel("libraryManage", me, authDisabled));
+  const canClearJobs = $derived(canSeePanel("jobControls", me, authDisabled));
 
   let libraries = $state<Library[]>([]);
   // First-load flag: the libraries query joins scan/stat data and can take a
@@ -792,6 +798,34 @@
     }
   }
 
+  function moreActions(lib: Library): MenuItem[] {
+    const items: MenuItem[] = [];
+    if (canScan && !lib.source_agent_id) {
+      items.push({
+        label: "Scan a folder…",
+        title: "Scan one folder or file of this library, not all of it",
+        onSelect: () => openTargeted(lib),
+      });
+    }
+    if (canManage) items.push({ label: "Edit…", onSelect: () => (editing = lib) });
+    if (canScan) {
+      items.push({
+        label: "Diagnose…",
+        title: "Why is this library failing? Checks the path, the last scans, errors, jobs and logs",
+        onSelect: () => (diagnosing = lib),
+      });
+    }
+    if (canManage) {
+      items.push({
+        label: "Delete…",
+        danger: true,
+        disabled: deletingId !== null,
+        onSelect: () => void removeLibrary(lib),
+      });
+    }
+    return items;
+  }
+
   let safety: Poller | undefined;
   onMount(() => {
     void refresh();
@@ -860,7 +894,7 @@
       onclick={() => toggleErrors(lib.id)}>
       <Badge tone={ec > 0 ? "danger" : "neutral"}>{ec}</Badge>
     </button>
-    {#if ec > 0}
+    {#if ec > 0 && canScan}
       <Button
         size="sm"
         variant="ghost"
@@ -873,19 +907,16 @@
   </span>
 {/snippet}
 
+<!-- Browse stays a button; the rest is used now and then and sits in the menu,
+     Delete last and apart. -->
 {#snippet commonActions(lib: Library)}
+  {@const more = moreActions(lib)}
   <Button size="sm" onclick={() => gotoBrowse(lib.id, "")}>Browse</Button>
-  {#if !lib.source_agent_id}
-    <Button size="sm" title="Rescan a specific file or folder under this library (no full scan)" onclick={() => openTargeted(lib)}>Targeted…</Button>
+  {#if deletingId === lib.id}
+    <span class="text-xs text-muted" role="status">Deleting…</span>
+  {:else if more.length}
+    <Menu label="More actions for {lib.name}" items={more} />
   {/if}
-  <Button size="sm" onclick={() => (editing = lib)}>Edit</Button>
-  <Button
-    size="sm"
-    title="Why is this library failing? Probe the path, read the last scans, errors, jobs and logs"
-    onclick={() => (diagnosing = lib)}>Diagnose</Button>
-  <Button size="sm" variant="danger" disabled={deletingId !== null} onclick={() => removeLibrary(lib)}>
-    {deletingId === lib.id ? "Deleting…" : "Delete"}
-  </Button>
 {/snippet}
 
 {#snippet deleteErrorAlert(lib: Library)}
@@ -902,13 +933,16 @@
   </div>
 {/snippet}
 
-<!-- Scan settings in one column: schedule (cron verbatim on one line, its
-     meaning in the title) and watch, then file types and hash policy only
+<!-- Scan settings in one column: schedule (in local time, the stored cron in
+     the title) and watch, then file types and hash policy only
      when they differ from the defaults ("all types", "auto"). -->
 {#snippet settingsCell(lib: Library)}
   <span class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted">
     {#if lib.scan_cron}
-      <span class="whitespace-nowrap font-mono" title={describeSchedule(parseCron(lib.scan_cron))}>{lib.scan_cron}</span>
+      {@const when = parseCron(lib.scan_cron)}
+      <span
+        class={when.mode === "advanced" ? "font-mono" : ""}
+        title="{describeSchedule(when)} Stored as {lib.scan_cron} (UTC).">{shortSchedule(when)}</span>
     {:else}
       <span class="whitespace-nowrap" title="No automatic scans (manual only).">manual</span>
     {/if}
@@ -933,14 +967,14 @@
       <span title="Items whose stored hashes were computed by an older algorithm">
         <Badge tone="warn">{hsr.stale.toLocaleString()} stale</Badge>
       </span>
-      <Button
+      {#if canScan}<Button
         size="sm"
         variant="ghost"
         title="Recompute this library's file hashes only — no metadata extraction, thumbnails or embeddings"
         disabled={hsr.rehash_pending || rehashing[lib.id]}
         onclick={() => runRehash(lib.id)}>
         {hsr.rehash_pending ? "updating…" : "update hashes"}
-      </Button>
+      </Button>{/if}
     </span>
   {/if}
 {/snippet}
@@ -1039,7 +1073,7 @@
   <!-- Capped width: the buttons wrap onto a second row instead of widening
        the table past its frame. -->
   <div class="ml-auto flex max-w-[16rem] flex-wrap items-center justify-end gap-1">
-    {#if isRunning && scan}
+    {#if isRunning && scan && canScan}
       <Button
         size="sm"
         disabled={scanActing[lib.id]}
@@ -1062,17 +1096,16 @@
       <!-- FIX-15: escape hatch for a scan wedged in 'stopping' (worker died /
            stop never observed). Drives it terminal; the server refuses (409)
            if a live worker is still draining it. -->
-      <Button
+      {#if canManage}<Button
         size="sm"
         variant="danger"
         disabled={scanActing[lib.id]}
         title="Force this stuck scan to a terminal state. Use only if it has been 'stopping' for a while with no progress (its worker likely died). Refused if a live worker is still processing it."
         onclick={() => scanAction(lib, scan, "force")}>
         Force clear
-      </Button>
+      </Button>{/if}
     {/if}
-    {@render commonActions(lib)}
-    <Button size="sm" variant="primary" disabled={busy[lib.id] || isRunning || stopping} onclick={() => runScan(lib)}>
+    {#if canScan}<Button size="sm" variant="primary" disabled={busy[lib.id] || isRunning || stopping} onclick={() => runScan(lib)}>
       {#if busy[lib.id]}
         Starting…
       {:else if isQueued(lib.id)}
@@ -1080,7 +1113,8 @@
       {:else}
         Scan
       {/if}
-    </Button>
+    </Button>{/if}
+    {@render commonActions(lib)}
   </div>
   {#if scanActionError[lib.id]}
     <Alert
@@ -1128,11 +1162,11 @@
     <!-- The traceback used to live in a hover title; a disclosure reaches
          touch and keyboard users too. -->
     <details class="max-w-[24rem]">
-      <summary class="cursor-pointer truncate font-mono text-xs text-danger">{j.error ?? "—"}</summary>
+      <summary class="cursor-pointer truncate font-mono text-xs text-danger">{j.error ?? "no reason recorded"}</summary>
       <pre class="mt-1 max-h-64 overflow-auto whitespace-pre-wrap rounded-control bg-surface-3 p-2 font-mono text-2xs">{j.traceback}</pre>
     </details>
   {:else}
-    <span class="block max-w-[24rem] truncate font-mono text-xs text-danger" title={j.error ?? undefined}>{j.error ?? "—"}</span>
+    <span class="block max-w-[24rem] truncate font-mono text-xs text-danger" title={j.error ?? "Nothing was recorded, usually because the worker was restarted while the job ran."}>{j.error ?? "no reason recorded"}</span>
   {/if}
 {/snippet}
 
@@ -1259,7 +1293,7 @@
         </span>
         <span class="flex gap-2">
           {#if statsError}<Button size="sm" onclick={loadStats}>Reload counts</Button>{/if}
-          {#if errorTotal === 0}
+          {#if errorTotal === 0 && canScan}
             <Button size="sm" disabled={retryingAll} onclick={retryAllFailed}>
               {retryingAll ? "requeuing…" : "Retry all failed"}
             </Button>
@@ -1268,7 +1302,7 @@
       </div>
     </Alert>
   {/if}
-  {#if staleHashRows.length}
+  {#if staleHashRows.length && canScan}
     <Alert tone="warn" class="mt-3" title="Stored hashes need updating">
       <p class="mt-0.5 text-xs">
         {staleHashTotal.toLocaleString()} item{staleHashTotal === 1 ? "" : "s"} across
@@ -1287,11 +1321,11 @@
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
           <span class="font-semibold">{fmtCount(errorTotal)} item{errorTotal === 1 ? "" : "s"} failed extraction.</span>
-          <span class="text-xs"> Expand a library's Errors count for details, or requeue everything at once.</span>
+          <span class="text-xs"> Expand a library's Errors count for details{canScan ? ", or requeue everything at once" : ""}.</span>
         </div>
-        <Button size="sm" disabled={retryingAll} onclick={retryAllFailed}>
+        {#if canScan}<Button size="sm" disabled={retryingAll} onclick={retryAllFailed}>
           {retryingAll ? "requeuing…" : "Retry all failed"}
-        </Button>
+        </Button>{/if}
       </div>
     </Alert>
   {/if}
@@ -1330,7 +1364,7 @@
     reserve="min-h-[32rem] md:min-h-[50rem] lg:min-h-0"
     error={loaded ? null : loadError || null}
     onRetry={refresh}
-    emptyMessage="No libraries yet — add one below."
+    emptyMessage={canManage ? "No libraries yet. Add one below." : "No libraries yet. An administrator can add one."}
   />
   {#if rowError}
     <Alert tone="danger" class="mt-2" onDismiss={() => (rowError = "")}>{rowError}</Alert>
@@ -1398,9 +1432,13 @@
     {/each}
   {/if}
 
-  <div class="mt-6">
-    <Button variant="primary" onclick={() => (adding = true)}>Add library…</Button>
-  </div>
+  <!-- After the rows: drawn earlier, all of this jumped when they arrived. -->
+  {#if loaded || loadError}
+  {#if canManage}
+    <div class="mt-6">
+      <Button variant="primary" onclick={() => (adding = true)}>Add library…</Button>
+    </div>
+  {/if}
 
   <!-- Recent scans: on demand (open / Refresh), never polled (B15). -->
   <div class="mt-8 flex flex-wrap items-center gap-3">
@@ -1454,13 +1492,13 @@
       <h2 class="text-lg font-semibold">Failed jobs</h2>
       <span class="text-xs text-muted">{fmtCount(failedTotal)} total</span>
       <div class="grow"></div>
-      <Button
+      {#if canClearJobs}<Button
         size="sm"
         variant="danger"
         onclick={clearFailed}
         disabled={clearingFailed}
         title="Delete every failed job history row now. Does not affect queued or running work; failed rows also age out automatically on retention.">
-        {clearingFailed ? "Clearing…" : "Clear failed history"}</Button>
+        {clearingFailed ? "Clearing…" : "Clear failed history"}</Button>{/if}
     </div>
     {#if clearFailedError}
       <Alert tone="danger" class="mt-2" onDismiss={() => (clearFailedError = "")}>{clearFailedError}</Alert>
@@ -1487,8 +1525,9 @@
       <Button size="sm" onclick={() => failedPage(-1)} disabled={failedOffset === 0}>Prev</Button>
       <Button size="sm" onclick={() => failedPage(1)} disabled={failedOffset + FAILED_PAGE >= failedTotal}>Next</Button>
       <span class="grow"></span>
-      <span>Expand an error for its traceback. Failures from before the error-capture middleware show "—" (worker logs only).</span>
+      <span>Expand an error for its traceback. A job cut off by a worker restart has no reason recorded.</span>
     </div>
+  {/if}
   {/if}
 </div>
 
@@ -1521,8 +1560,8 @@
 <Modal
   open={!!targeting}
   onClose={() => (targeting = null)}
-  title="Targeted scan — {targeting?.name ?? ''}"
-  description="Rescan one file or folder under this library. The path need not be in the catalog yet, but must exist on disk (e.g. a freshly created folder)."
+  title="Scan a folder or file in {targeting?.name ?? ''}"
+  description="Only this path is scanned, not the whole library. It can be new, but has to exist on disk."
   size="md"
 >
   {#snippet children({ close })}

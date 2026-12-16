@@ -17,6 +17,7 @@ import {
   parseTimeInput,
   scheduleCron,
   scheduleIssue,
+  shortSchedule,
   type Schedule,
 } from "../src/lib/schedule.ts";
 
@@ -270,4 +271,14 @@ test("B32: a non-integer or out-of-range value never reaches the cron", () => {
   assert.equal(scheduleIssue({ mode: "hourly", minute: 60 }, 0)?.code, "minute-range");
   assert.equal(scheduleIssue({ mode: "daily", hour: 24, minute: 0 }, 0)?.code, "time-range");
   assert.equal(scheduleIssue({ mode: "monthly", hour: 3, minute: 0, dayOfMonth: 32 }, 0)?.code, "day-range");
+});
+
+test("the short form fits a table cell and is local, except a raw cron", () => {
+  const short = (cron: string | null, offset = 360) => shortSchedule(parseCron(cron, offset));
+  assert.equal(short("0 8 * * 3"), "Wed 02:00");
+  assert.equal(short("0 8 * * *"), "Daily 02:00");
+  assert.equal(short("15 * * * *"), "Hourly at :15");
+  assert.equal(short("0 8 1 * *"), "Day 1, 02:00");
+  assert.equal(short("*/5 * * * 1-5"), "*/5 * * * 1-5 UTC");
+  assert.equal(short(null), "manual");
 });

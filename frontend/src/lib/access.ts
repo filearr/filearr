@@ -38,6 +38,10 @@ export const PANEL_ACCESS = {
   // the panel exists to write.
   customFields: "admin",
   presets: "admin",
+  // Libraries page: scan, stop, retry, re-hash and Diagnose are `write`; adding,
+  // editing and deleting a library and force-clearing a scan are admin.
+  libraryScan: "write",
+  libraryManage: "admin",
   // Jobs page
   updates: "admin", // update-check
   logs: "admin", // /system/logs

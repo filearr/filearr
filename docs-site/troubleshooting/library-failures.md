@@ -21,7 +21,7 @@ every verdict it can produce.
 | **Errors** column (count) | Items that were seen and indexed by name/path but whose *extraction* (ffprobe, exiftool, PDF text …) failed. Clicking the count opens the per-item list with an error kind per item. | Missing tool / corrupt file / safety ceiling / I/O |
 | **Failed jobs** (Jobs page) | Background jobs referencing the library that exhausted their retries. Their recorded error text is the sharpest evidence for a crash. | Worker-side crash |
 
-The **Diagnose** button on the library row runs one read-only pass over all
+**Diagnose…** in the library row's **⋯** menu runs one read-only pass over all
 of it — a bounded probe of the root path from *inside* the container, the
 recent scan runs, the extraction-error summary, failed jobs, the owning agent
 (if any) and recent warning-level log lines — and turns the findings into
@@ -29,7 +29,7 @@ ordered **verdicts**.
 
 ## Running Diagnose and reading verdicts {#running-diagnose}
 
-1. Libraries → library row → **Diagnose**. The dialog probes and renders in a few
+1. Libraries → library row → **⋯** → **Diagnose…**. The dialog probes and renders in a few
    seconds; a hung mount is capped at 8 s and becomes a verdict itself.
 2. **Verdicts** are listed first, worst first: `error` → `warning` → `info` →
    `ok`. Each card has a plain-language cause, a **What to do** list, an

@@ -44,8 +44,9 @@ test("agents that stopped calling in are not shown as fine", async ({ page }) =>
   await expect(page.getByRole("main")).toContainText("offline");
 });
 
-test("a viewer sees no admin controls and gets no errors", async ({ browser, baseURL }) => {
-  const ctx = await browser.newContext({ baseURL, storageState: "e2e/.state/viewer.json", serviceWorkers: "block" });
+for (const [who, rowActions] of [["viewer", null], ["member", ["Scan a folder…", "Diagnose…"]]] as const)
+test(`a ${who} sees only what the role may do and gets no errors`, async ({ browser, baseURL }) => {
+  const ctx = await browser.newContext({ baseURL, storageState: `e2e/.state/${who}.json`, serviceWorkers: "block" });
   const page = await ctx.newPage();
   const refused: string[] = [];
   page.on("response", (r) => {
@@ -56,6 +57,17 @@ test("a viewer sees no admin controls and gets no errors", async ({ browser, bas
     await page.waitForTimeout(800);
   }
   expect(refused).toEqual([]);
+  await page.goto("/#/libraries");
+  await expect(page.getByRole("button", { name: "Browse" }).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add library…" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Scan", exact: true })).toHaveCount(rowActions ? 1 : 0);
+  const more = page.getByRole("button", { name: /^More actions/ });
+  await expect(more).toHaveCount(rowActions ? 1 : 0);
+  if (rowActions) {
+    await more.click();
+    await expect(page.getByRole("menuitem")).toHaveText([...rowActions]);
+    await page.keyboard.press("Escape");
+  }
   await page.goto("/#/admin/users");
   await expect(page.getByRole("main")).toContainText(/admin/i);
   await expect(page.getByRole("button", { name: /create user|add user/i })).toHaveCount(0);
@@ -148,4 +160,40 @@ test("a report streams to disk under its own name", async ({ page }) => {
   const started = page.waitForEvent("download");
   await page.getByRole("menuitem", { name: /CSV/i }).or(page.getByRole("button", { name: /CSV/i })).first().click();
   expect((await started).suggestedFilename()).toMatch(/^filearr-library_health-\d{8}\.csv$/);
+});
+
+test("a library's rarer actions sit in a menu, by mouse and keyboard", async ({ page }) => {
+  await page.goto("/#/libraries");
+  const more = page.getByRole("button", { name: /^More actions for/ }).first();
+  await more.click();
+  await expect(page.getByRole("menuitem")).toHaveText(["Scan a folder…", "Edit…", "Diagnose…", "Delete…"]);
+  await page.getByRole("menuitem", { name: "Edit…" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  // Focus is inside the dialog, not back on the button that opened the menu.
+  await expect.poll(() => dialog.evaluate((d) => d.contains(document.activeElement))).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  await more.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("menuitem", { name: "Scan a folder…" })).toBeFocused();
+  // The menu settles its focus over a few frames after opening; a key pressed
+  // within them, faster than anyone types, can be undone.
+  await expect(async () => {
+    await page.keyboard.press("End");
+    await expect(page.getByRole("menuitem", { name: "Delete…" })).toBeFocused({ timeout: 200 });
+  }).toPass();
+  await page.keyboard.press("Escape");
+  await expect(more).toBeFocused();
+});
+
+test("reports are grouped and explain themselves once chosen", async ({ page }) => {
+  await page.goto("/#/reports");
+  await expect(page.getByRole("complementary").getByRole("heading", { level: 3 })).toHaveText(
+    ["Catalog health", "Space and duplicates", "Permissions"]);
+  await page.getByRole("button", { name: /^Changes \(drift\)/ }).click();
+  await expect(page.getByRole("heading", { name: "Permissions: changes (drift)" })).toBeVisible();
+  await page.getByText("About this report").click();
+  await expect(page.getByText(/consecutive permission snapshots/)).toBeVisible();
 });

@@ -319,7 +319,7 @@
           class="shrink-0"
           aria-expanded={showScanForm}
           title="Rescan this folder, or a specific path under this library, without a full library scan"
-          onclick={() => (showScanForm = !showScanForm)}>Targeted scan</Button>
+          onclick={() => (showScanForm = !showScanForm)}>Scan a folder…</Button>
       {/if}
     </div>
 
@@ -360,7 +360,7 @@
       <StateBlock
         state="empty"
         class="mt-6"
-        message="This folder is empty. Add files to it on disk, then run a targeted scan to index them." />
+        message="This folder is empty. Add files to it on disk, then scan the folder to index them." />
     {/if}
 
     {#if tree.folders.length > 0}

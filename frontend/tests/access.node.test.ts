@@ -174,3 +174,9 @@ test("unknown subs, other pages' subs and pages without subs are never open", ()
   assert.deepEqual(allowedSubs("search", admin), []);
   assert.equal(firstAllowedSub("libraries", admin), null);
 });
+
+test("the Libraries page offers scans to writers and changes to admins", () => {
+  assert.deepEqual([viewer, editor, admin].map((me) => canSeePanel("libraryScan", me)), [false, true, true]);
+  assert.deepEqual([viewer, editor, admin].map((me) => canSeePanel("libraryManage", me)), [false, false, true]);
+  assert.equal(canSeePanel("libraryManage", null, true), true);
+});

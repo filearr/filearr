@@ -706,11 +706,11 @@ export class JobsController {
       const r: ReapResult = await reapStalledJobs();
       this.reapMsg =
         r.reaped === 0 && r.pruned_workers === 0
-          ? "Nothing stalled"
-          : `Reaped ${r.reaped} (retried ${r.retried}, failed ${r.failed}), pruned ${r.pruned_workers} worker${r.pruned_workers === 1 ? "" : "s"}`;
+          ? "No stuck jobs"
+          : `Cleared ${r.reaped} stuck job${r.reaped === 1 ? "" : "s"} (${r.retried} will run again, ${r.failed} failed) and ${r.pruned_workers} lost worker${r.pruned_workers === 1 ? "" : "s"}`;
       await this.refresh({ force: true });
     } catch (e) {
-      this.reapError = `Reap failed: ${errorMessage(e)}`;
+      this.reapError = `Could not clear stuck jobs: ${errorMessage(e)}`;
     } finally {
       this.reaping = false;
     }

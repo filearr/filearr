@@ -176,6 +176,38 @@ class ReportParams:
     threshold_days: int | None = None
 
 
+_HEALTH = "Catalog health"
+_SPACE = "Space and duplicates"
+_PERMISSIONS = "Permissions"
+
+#: How the console lists the reports: the heading and one line for each, in this
+#: order. The ``description`` has the details.
+LISTING: dict[str, tuple[str, str]] = {
+    "library_health": (_HEALTH, "One row per library: last scan, missing files and errors."),
+    "corrupt_media": (_HEALTH, "Files whose contents could not be read, and why."),
+    "sidecar_hygiene": (_HEALTH, "Companion files without a main file, or with nothing in them."),
+    "empty_files": (_HEALTH, "Files of zero bytes."),
+    "bad_mtime": (_HEALTH, "Files with a modified date in the future."),
+    "unmapped_extensions": (_HEALTH, "File extensions that belong to no category yet."),
+    "low_quality_video": (_HEALTH, "Videos with a low resolution, old codec or poor bitrate."),
+    "largest_files": (_SPACE, "The biggest files."),
+    "largest_folders": (_SPACE, "The biggest folders, subfolders included."),
+    "duplicate_files": (_SPACE, "Identical files, by the space the extra copies take."),
+    "largest_duplicates": (_SPACE, "The biggest files that exist more than once."),
+    "duplicate_files_detail": (_SPACE, "Every copy on its own row, for use in a script."),
+    "stale_files": (_SPACE, "Files that have not changed for a long time."),
+    "permissions_broad_access": (_PERMISSIONS, "Where everyone, or every account, can write."),
+    "permissions_share_vs_fs": (
+        _PERMISSIONS, "Where a share and its files disagree about who can read.",
+    ),
+    "permissions_by_principal": (_PERMISSIONS, "Who was given access by hand, and to what."),
+    "permissions_explicit_outliers": (
+        _PERMISSIONS, "Access that differs from the folder above.",
+    ),
+    "permission_changes": (_PERMISSIONS, "What changed between two inventories."),
+}
+
+
 @dataclass(frozen=True)
 class CannedReport:
     """One canned report: metadata + a query builder + a row serializer."""
@@ -244,6 +276,8 @@ class CannedReport:
             "id": self.id,
             "title": self.title,
             "description": self.description,
+            "group": LISTING[self.id][0] if self.id in LISTING else "Other",
+            "summary": LISTING[self.id][1] if self.id in LISTING else self.description,
             "columns": list(self.columns),
             "supports_library": self.supports_library,
             "is_capped": self.is_capped,
@@ -2047,7 +2081,13 @@ CANNED_REPORTS: dict[str, CannedReport] = {r.id: r for r in _REPORTS}
 
 def list_reports() -> list[dict]:
     """Registry listing (metadata only, no query executed)."""
-    return [r.meta() for r in _REPORTS]
+    order = list(LISTING)
+    return [
+        r.meta()
+        for r in sorted(
+            _REPORTS, key=lambda r: order.index(r.id) if r.id in LISTING else len(order)
+        )
+    ]
 
 
 def get_report(report_id: str) -> CannedReport | None:

@@ -625,7 +625,7 @@
       onRetry={reset} />
   {/snippet}
   {#if page === "libraries"}
-    {#await loadPage("libraries")}{@render pageLoading()}{:then m}<m.default />{:catch}{@render pageLoadFailed()}{/await}
+    {#await loadPage("libraries")}{@render pageLoading()}{:then m}<m.default {me} authDisabled={authMode === "disabled"} />{:catch}{@render pageLoadFailed()}{/await}
   {:else if !canOpenPage(page, me, authMode === "disabled") || noSubAllowed}
     <StateBlock state="empty" message={NEEDS_ADMIN_MESSAGE} />
   {:else if page === "admin"}

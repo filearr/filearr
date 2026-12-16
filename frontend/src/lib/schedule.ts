@@ -349,6 +349,26 @@ export function fmtTime(hour: number, minute: number): string {
   return `${pad2(hour)}:${pad2(minute)}`;
 }
 
+/** The schedule in a few words for a table, in local time (a raw cron stays UTC
+ *  and says so): "Wed 02:00". */
+export function shortSchedule(s: Schedule): string {
+  const at = fmtTime(s.hour ?? 0, s.minute ?? 0);
+  switch (s.mode) {
+    case "off":
+      return "manual";
+    case "hourly":
+      return `Hourly at :${pad2(s.minute ?? 0)}`;
+    case "daily":
+      return `Daily ${at}`;
+    case "weekly":
+      return `${sortedUniq(s.daysOfWeek ?? []).map((d) => DOW_LABELS[d] ?? "?").join(", ")} ${at}`;
+    case "monthly":
+      return `Day ${s.dayOfMonth ?? 1}, ${at}`;
+    case "advanced":
+      return `${(s.cron ?? "").trim()} UTC`;
+  }
+}
+
 /**
  * One-line, human, LOCAL-time summary of a builder schedule. Advanced echoes the
  * raw cron and is labelled UTC. Never interpolates untrusted markup — callers

@@ -39,6 +39,7 @@
   // aggregate extension/hash row deep-links into a pre-filtered search.   //
   // ------------------------------------------------------------------ //
 
+  const uid = $props.id();
   let reports = $state<ReportMeta[]>([]);
   let libs = $state<Library[]>([]);
   let selected = $state<ReportMeta | null>(null);
@@ -252,6 +253,19 @@
   // for it: a live registry is thousands of px tall, so anything rendered
   // under it first would be shoved off-screen when it lands (CLS). Once it has
   // landed those panels mount below the fold, where nothing visible moves.
+  // The registry's order, under the headings in the order they first appear.
+  const groups = $derived.by(() => {
+    const by = new Map<string, ReportMeta[]>();
+    for (const r of reports) by.set(r.group, [...(by.get(r.group) ?? []), r]);
+    return [...by];
+  });
+  // "Permissions: changes (drift)" reads "Changes (drift)" under that heading.
+  function titleIn(group: string, title: string): string {
+    if (!title.startsWith(`${group}: `)) return title;
+    const rest = title.slice(group.length + 2);
+    return rest.charAt(0).toUpperCase() + rest.slice(1);
+  }
+
   let listSettled = $state(false);
   async function loadRegistry() {
     listError = "";
@@ -307,7 +321,8 @@
 {/snippet}
 
 <div class="grid grid-cols-1 gap-6 lg:grid-cols-[20rem_1fr]">
-  <!-- registry list: report tiles are bespoke selectable surfaces -->
+  <!-- registry list: name and one line each; the full description shows with the
+       selected report -->
   <aside class="space-y-2">
     <h2 class="text-lg font-semibold">Reports</h2>
     {#if listError}
@@ -316,18 +331,24 @@
       <!-- reserve: about two report tiles, so the panels below stay put. -->
       <StateBlock state="loading" message="Loading reports…" compact reserve="min-h-38" />
     {/if}
-    {#each reports as r (r.id)}
-      <button
-        type="button"
-        class="w-full rounded-control border px-3 py-2 text-left text-sm transition
-          {selected?.id === r.id
-          ? 'border-accent bg-accent/10'
-          : 'border-border hover:border-border-strong'}"
-        aria-pressed={selected?.id === r.id}
-        onclick={() => select(r)}>
-        <div class="font-medium">{r.title}</div>
-        <div class="mt-0.5 text-xs text-muted">{r.description}</div>
-      </button>
+    {#each groups as [group, entries], i (group)}
+      <section aria-labelledby="{uid}-group-{i}">
+        <h3 id="{uid}-group-{i}" class="mt-4 mb-1 text-sm font-semibold text-muted">{group}</h3>
+        <ul class="divide-y divide-border overflow-hidden rounded-control border border-border">
+          {#each entries as r (r.id)}
+            <li>
+              <button
+                type="button"
+                class="w-full px-3 py-2 text-left text-sm {selected?.id === r.id ? 'bg-accent/10' : 'hover:bg-surface-3'}"
+                aria-pressed={selected?.id === r.id}
+                onclick={() => select(r)}>
+                <span class="block font-medium {selected?.id === r.id ? 'text-accent-text' : ''}">{titleIn(group, r.title)}</span>
+                <span class="mt-0.5 block text-xs text-muted">{r.summary}</span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      </section>
     {/each}
   </aside>
 
@@ -428,6 +449,13 @@
           {/each}
         </Popover>
       </div>
+      {#key selected.id}
+        <p class="text-sm text-muted">{selected.summary}</p>
+        <details class="mb-3 mt-1 max-w-3xl text-sm">
+          <summary class="cursor-pointer text-accent-text">About this report</summary>
+          <p class="mt-1 text-muted">{selected.description}</p>
+        </details>
+      {/key}
       {#if dlError}
         <Alert tone="danger" class="mb-3" onDismiss={() => (dlError = "")}>{dlError}</Alert>
       {/if}

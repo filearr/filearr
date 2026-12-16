@@ -106,7 +106,7 @@
         onclick={() => c.reap()}
         disabled={c.reaping}
         title="Requeue or fail jobs orphaned by a dead worker (also runs automatically every 5 minutes)">
-        {c.reaping ? "Reaping…" : "Reap now"}</Button>
+        {c.reaping ? "Clearing…" : "Clear stuck jobs"}</Button>
     {/if}
     <Button size="sm" onclick={() => c.refresh()} disabled={c.loading}>Refresh</Button>
   </div>

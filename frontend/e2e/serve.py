@@ -80,7 +80,7 @@ async def seed() -> None:
     from sqlalchemy import text
 
     async with SessionLocal() as s:
-        for name, role in (("admin", "admin"), ("viewer", "user")):
+        for name, role in (("admin", "admin"), ("member", "user"), ("viewer", "viewer")):
             p = Principal(kind="user", global_role=role)
             s.add(p)
             await s.flush()

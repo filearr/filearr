@@ -51,3 +51,12 @@ async def test_map_points_ask_for_little(client, monkeypatch):  # noqa: F811
     assert "attributes_to_highlight" not in asked and "crop_length" not in asked
     assert "attributes_to_search_on" in asked
     assert "points" not in search_api.SEARCH_PARAM_NAMES
+
+
+async def test_every_report_is_listed_under_a_heading(client):  # noqa: F811
+    from filearr.reports import CANNED_REPORTS, LISTING
+
+    assert set(LISTING) == set(CANNED_REPORTS)
+    listed = (await client.get("/api/v1/reports")).json()["reports"]
+    assert [r["id"] for r in listed] == list(LISTING)
+    assert all(len(r["summary"]) < 80 for r in listed)

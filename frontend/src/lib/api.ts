@@ -2297,6 +2297,9 @@ export interface ReportMeta {
   id: string;
   title: string;
   description: string;
+  /** Heading the report is listed under, and its one-line description. */
+  group: string;
+  summary: string;
   columns: string[];
   supports_library: boolean;
   is_capped: boolean;
