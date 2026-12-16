@@ -10,20 +10,10 @@
   A `danger` item sits below a line, in red text. For anything that is not a
   list of actions (filters, forms), use Popover.
 -->
-<script lang="ts" module>
-  export type MenuItem = {
-    label: string;
-    onSelect: () => void;
-    /** A longer explanation, as the item's tooltip. */
-    title?: string;
-    danger?: boolean;
-    disabled?: boolean;
-  };
-</script>
-
 <script lang="ts">
   import { DropdownMenu } from "bits-ui";
   import Button from "./Button.svelte";
+  import type { MenuItem } from "./menuItem.ts";
 
   let { label, items, disabled = false }: {
     /** Accessible name of the button, naming what the actions apply to. */
