@@ -11,7 +11,7 @@ const axe = readFileSync(createRequire(import.meta.url).resolve("axe-core/axe.mi
 const CLS_LIMIT = 0.1;
 
 const ROUTES = [
-  "search", "search?q=photo", "libraries", "alerts", "timeline", "reports", "taxonomy",
+  "search", "search?q=photo", "libraries", "health", "alerts", "timeline", "reports", "taxonomy",
   "filter-builder", "help", "about", "account",
   ...Object.entries(SUBROUTES).flatMap(([page, subs]) => subs.map((sub) => `${page}/${sub}`)),
 ];

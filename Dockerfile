@@ -49,7 +49,12 @@ WORKDIR /docs
 RUN pip install --no-cache-dir mkdocs-material
 COPY mkdocs.yml ./
 COPY docs-site/ ./docs-site/
-RUN python -m mkdocs build --strict
+# The manual brings its own copy of mermaid: a pinned release, checked against the
+# committed sha512. Then the built site is checked to load no script from elsewhere.
+COPY scripts/docs_mermaid.py ./scripts/
+RUN python scripts/docs_mermaid.py fetch \
+ && python -m mkdocs build --strict \
+ && python scripts/docs_mermaid.py check site
 
 # ---- backend runtime ----
 # python:3.14.6-slim: every pinned C-extension dep ships cp314 wheels

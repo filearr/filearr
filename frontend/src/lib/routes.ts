@@ -41,6 +41,7 @@ export function gotoBrowse(libraryId: string, path = ""): void {
 export type Page =
   | "search"
   | "libraries"
+  | "health"
   | "admin"
   | "jobs"
   | "alerts"
@@ -60,6 +61,8 @@ export type Page =
 const PAGE_LABELS: Record<Page, string> = {
   search: "Search",
   libraries: "Libraries",
+  // What needs attention across the whole installation.
+  health: "Health",
   admin: "Admin",
   jobs: "Jobs",
   alerts: "Alerts",

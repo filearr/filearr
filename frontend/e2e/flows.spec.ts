@@ -133,3 +133,19 @@ test.describe("service worker", () => {
     }
   });
 });
+
+test("a report streams to disk under its own name", async ({ page }) => {
+  await page.goto("/#/reports");
+  const [status, name] = await page.evaluate(async () => {
+    const r = await fetch("/api/v1/reports/library_health?format=csv", { method: "HEAD" });
+    return [r.status, r.headers.get("content-disposition")];
+  });
+  expect(status).toBe(200);
+  expect(name).toMatch(/^attachment; filename="filearr-library_health-\d{8}\.csv"$/);
+
+  await page.getByText("Library health", { exact: false }).first().click();
+  await page.getByRole("button", { name: /^Download/ }).first().click();
+  const started = page.waitForEvent("download");
+  await page.getByRole("menuitem", { name: /CSV/i }).or(page.getByRole("button", { name: /CSV/i })).first().click();
+  expect((await started).suggestedFilename()).toMatch(/^filearr-library_health-\d{8}\.csv$/);
+});

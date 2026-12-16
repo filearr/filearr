@@ -25,8 +25,8 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import Response, StreamingResponse
 from psycopg.errors import QueryCanceled
 from sqlalchemy import case, func, literal, select, text
 from sqlalchemy.exc import OperationalError
@@ -35,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from filearr import db as _db
 from filearr.config import get_settings
 from filearr.db import get_session
+from filearr.downloads import content_disposition
 from filearr.models import Item, ItemStatus, Library
 from filearr.reports import (
     ALL_FORMATS,
@@ -331,8 +332,13 @@ async def _folder_tree_children(
 
 
 @router.get("/{report_id}")
+# P10-T6 (ruling 12): the console probes with HEAD before its anchor download.
+# Same dependencies and validation as GET; answers the headers WITHOUT running
+# the report (no stream, no temp file, no query). Report runs are not audited.
+@router.head("/{report_id}", include_in_schema=False)
 async def run_report(
     report_id: str,
+    request: Request,
     format: str = Query("json", description=_FORMAT_DOC),
     limit: int | None = None,
     offset: int = 0,
@@ -353,12 +359,16 @@ async def run_report(
         ctx.require_capability("download")
         scope_clause = ctx.sql_clause(action="download")
         params, cap = _stream_params(report, limit, library_id, threshold_days)
+        if request.method == "HEAD":
+            return head_response(format, report.id)
         if format == XLSX_FORMAT:
             return xlsx_response(report, params, cap, scope_clause=scope_clause)
         return export_response(report, params, format, cap, scope_clause=scope_clause)
 
     # JSON page: visibility scope (a denied row never appears).
     scope_clause = ctx.sql_clause()
+    if request.method == "HEAD":
+        return head_response(format, report.id)
     eff_limit = report.default_limit if limit is None else limit
     params = ReportParams(
         library_id=library_id, limit=eff_limit, threshold_days=threshold_days
@@ -437,6 +447,27 @@ async def _json_page(
     return fetched[:limit], has_more
 
 
+def export_filename(fid: str, fmt: str) -> str:
+    """``filearr-<fid>-<UTC day>.<ext>``: the download name of every report stream."""
+    stamp = datetime.now(UTC).strftime("%Y%m%d")
+    return f"filearr-{fid}-{stamp}.{FORMAT_EXTENSION[fmt]}"
+
+
+def head_response(fmt: str, filename_id: str) -> Response:
+    """A HEAD answer for a report run (P10-T6): the headers the GET would send
+    (Content-Type, and Content-Disposition for a download format), no body and
+    nothing executed. No Content-Length: the stream's length is unknown."""
+    if fmt in EXPORT_FORMATS:
+        resp = Response(
+            media_type=FORMAT_CONTENT_TYPE[fmt],
+            headers={"Content-Disposition": content_disposition(export_filename(filename_id, fmt))},
+        )
+    else:
+        resp = Response(media_type="application/json")
+    del resp.headers["content-length"]
+    return resp
+
+
 def export_response(
     report: CannedReport,
     params: ReportParams,
@@ -453,9 +484,7 @@ def export_response(
     (which may already be closed when the generator runs), so we open our own
     session for the cursor."""
     columns = list(report.columns)
-    stamp = datetime.now(UTC).strftime("%Y%m%d")
-    fid = filename_id or report.id
-    filename = f"filearr-{fid}-{stamp}.{FORMAT_EXTENSION[fmt]}"
+    filename = export_filename(filename_id or report.id, fmt)
     generated = datetime.now(UTC).isoformat()
 
     async def _rows():
@@ -471,7 +500,7 @@ def export_response(
     return StreamingResponse(
         body,
         media_type=FORMAT_CONTENT_TYPE[fmt],
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": content_disposition(filename)},
     )
 
 
@@ -499,9 +528,7 @@ def xlsx_response(
     from filearr.config import get_settings
 
     columns = list(report.columns)
-    stamp = datetime.now(UTC).strftime("%Y%m%d")
-    fid = filename_id or report.id
-    filename = f"filearr-{fid}-{stamp}.{FORMAT_EXTENSION[XLSX_FORMAT]}"
+    filename = export_filename(filename_id or report.id, XLSX_FORMAT)
     tmpdir = tempfile.gettempdir()
     settings = get_settings()
     diskguard.guard_write(tmpdir, settings)  # FIX-11 fail-closed pre-write
@@ -531,7 +558,7 @@ def xlsx_response(
     return StreamingResponse(
         _body(),
         media_type=FORMAT_CONTENT_TYPE[XLSX_FORMAT],
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": content_disposition(filename)},
     )
 
 

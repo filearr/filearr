@@ -12,7 +12,7 @@
   import { fmtDateTime } from "./format";
   import { safeHref } from "./pathlinks";
   import DiagnoseSection from "./DiagnoseSection.svelte";
-  import { Alert, Badge, Button, Modal, StateBlock, toneForStatus, type Tone } from "./ui";
+  import { Alert, Badge, Button, Modal, RefreshCue, StateBlock, toneForStatus, type Tone } from "./ui";
 
   let { library, onClose }: { library: Library; onClose: () => void } = $props();
 
@@ -89,7 +89,7 @@
     </div>
   </div>
 
-  <!-- Re-run keeps a report already on screen (dimmed, aria-busy) rather
+  <!-- Re-run keeps a report already on screen (refresh cue, aria-busy) rather
        than blanking it; the loading/error blocks stand in only when there
        is no report yet. A failed re-run says so above the kept report. -->
   {#if loading && !report}
@@ -100,7 +100,8 @@
     {#if error}
       <Alert tone="danger" class="mt-3" onDismiss={() => (error = "")}>Re-run failed: {error}</Alert>
     {/if}
-    <div aria-busy={loading} class={loading ? "opacity-60" : ""}>
+    <div aria-busy={loading} class="relative">
+    <RefreshCue active={loading} />
     <!-- Verdicts -->
     <ul class="mt-4 space-y-2">
       {#each report.verdicts as v, i (v.code + i)}

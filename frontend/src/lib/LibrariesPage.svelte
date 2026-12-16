@@ -1,7 +1,7 @@
 <script lang="ts">
   import { fmtBytes, fmtDateTime, fmtUtc, relTime } from "./format";
   import { onDestroy, onMount } from "svelte";
-  import { usePolling, type Poller } from "./polling";
+  import { pollResult, usePolling, type Poller } from "./polling";
   import { latest } from "./latest";
   import { connectSse } from "./sse";
   import {
@@ -808,7 +808,8 @@
       .then((t) => (taxonomyTree = t.tree))
       .catch(() => (taxonomyTree = []));
     // Light safety-net refresh (/libraries + running set); paused while hidden.
-    safety = usePolling(refresh, 30000);
+    // A failed refresh (inline loadError) rejects to the poller, which backs off.
+    safety = usePolling(() => pollResult(refresh(), () => loadError), 30000);
   });
   onDestroy(() => {
     destroyed = true;
@@ -1308,7 +1309,7 @@
        on the table while it loads (dropped once the rows are in, so a short
        list leaves no gap). -->
   <DataTable
-    class="mt-3 {loaded ? '' : 'lg:min-h-64'}"
+    class="mt-3 {loaded || loadError ? '' : 'lg:min-h-64'}"
     caption="Libraries"
     captionHidden
     stackBelow="lg"

@@ -95,7 +95,9 @@
 {/snippet}
 {#snippet ipCell(e: SecurityEvent)}<span class="font-mono text-xs text-muted">{e.ip ?? "—"}</span>{/snippet}
 {#snippet detailsCell(e: SecurityEvent)}
-  <span class="text-xs text-muted">{e.details ? JSON.stringify(e.details) : ""}</span>
+  <!-- JSON has no spaces to wrap at: break anywhere so one long token never
+       widens the table (P10 fix wave, I2). -->
+  <span class="text-xs text-muted [overflow-wrap:anywhere]">{e.details ? JSON.stringify(e.details) : ""}</span>
 {/snippet}
 
 <section class="mt-8">

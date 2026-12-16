@@ -45,6 +45,13 @@ theme:
         icon: material/weather-sunny
         name: Switch to light mode
 
+# Mermaid is vendored (scripts/docs_mermaid.py fetch, a pinned and
+# integrity-checked release) and loaded here: mkdocs-material skips its CDN
+# loader when a global `mermaid` exists, so the manual needs no third-party
+# script origin under the app's CSP, and offline installs get diagrams too.
+extra_javascript:
+  - assets/vendor/mermaid.min.js
+
 markdown_extensions:
   - admonition
   - attr_list

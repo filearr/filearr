@@ -1,6 +1,8 @@
 // The last few errors this tab ran into, for "Copy as Markdown" on the About page:
 // a bug report otherwise arrives without the one line that explains it. Memory only,
-// never sent anywhere. DOM-free apart from watchErrors().
+// never sent anywhere, and redacted, because such a report is often public. DOM-free apart from watchErrors().
+
+import { redact } from "./redact.ts";
 
 export interface LoggedError {
   at: string;
@@ -12,12 +14,16 @@ const MAX = 20;
 const entries: LoggedError[] = [];
 
 export function describeError(e: unknown): string {
-  const text = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
+  // An object that is no error may be a server answer: name its type only.
+  const raw = e instanceof Error ? `${e.name}: ${e.message}`
+    : typeof e === "object" && e !== null ? "an object was thrown" : String(e);
+  // Cut long before the limit matters, so a huge message stays cheap to redact.
+  const text = redact(raw.slice(0, 2000));
   return text.length > 500 ? `${text.slice(0, 500)}…` : text;
 }
 
 export function logError(where: string, e: unknown, now = new Date()): void {
-  entries.push({ at: now.toISOString(), where, message: describeError(e) });
+  entries.push({ at: now.toISOString(), where: redact(where), message: describeError(e) });
   if (entries.length > MAX) entries.shift();
 }
 

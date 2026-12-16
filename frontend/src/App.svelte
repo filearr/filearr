@@ -18,6 +18,7 @@
     reports: () => import("./lib/ReportsPage.svelte"),
     agents: () => import("./lib/AgentsPage.svelte"),
     taxonomy: () => import("./lib/TaxonomyPage.svelte"),
+    health: () => import("./lib/HealthPage.svelte"),
     "filter-builder": () => import("./lib/FilterBuilderPage.svelte"),
     help: () => import("./lib/HelpPage.svelte"),
     about: () => import("./lib/AboutPage.svelte"),
@@ -68,6 +69,9 @@
   import { debounced, mergePreferences } from "./lib/preferences";
   import { routeFromHash, pageTitle, subHash, hashQuery, subChange, SUBROUTES, SUB_LABELS, type SubSeen } from "./lib/routes";
   import { canOpenPage, canOpenSub, firstAllowedSub, NEEDS_ADMIN_MESSAGE } from "./lib/access";
+  import { health, loadHealth, clearHealth } from "./lib/health.svelte";
+  import { navBadge } from "./lib/health";
+  import { usePolling } from "./lib/polling";
   import { announcement, announce } from "./lib/announce.svelte";
   // Direct paths, not the ./lib/ui barrel: ToastHost has no bits-ui
   // dependency, and ConfirmHost (which does) is imported lazily below.
@@ -77,6 +81,7 @@
   import { toast } from "./lib/ui/toast.svelte";
   import StateBlock from "./lib/ui/StateBlock.svelte";
   import Skeleton from "./lib/ui/Skeleton.svelte";
+  import Badge from "./lib/ui/Badge.svelte";
   import Button from "./lib/ui/Button.svelte";
   // The account menu is a kit Popover (bits-ui), so it is a lazy chunk like
   // ConfirmHost: imported eagerly it tripled the entry chunk. Requested now, in
@@ -399,6 +404,7 @@
     ([
       { page: "search", label: "Search", show: true },
       { page: "libraries", label: "Libraries", show: true },
+      { page: "health", label: "Health", show: canOpenPage("health", me, authOff) },
       { page: "admin", label: "Admin", show: canOpenPage("admin", me, authOff) },
       { page: "jobs", label: "Jobs", show: true },
       { page: "alerts", label: "Alerts", show: true },
@@ -408,6 +414,20 @@
       { page: "filter-builder", label: "Filter builder", show: true },
     ] satisfies { page: Page; label: string; show: boolean }[]).filter((i) => i.show),
   );
+
+  // The count beside "Health": a fault has to be noticed without opening the page.
+  const HEALTH_POLL_MS = 5 * 60_000;
+  const showsHealth = $derived(authState === "ready" && !gated && canOpenPage("health", me, authOff));
+  const healthBadge = $derived(showsHealth ? navBadge(health.report) : null);
+  $effect(() => {
+    if (!showsHealth) return;
+    // The page reports a failed load; here the last known count stays.
+    const poller = usePolling(() => loadHealth(), HEALTH_POLL_MS, { immediate: true });
+    return () => {
+      poller.stop();
+      clearHealth();
+    };
+  });
 
   let stopWatchingTheme: (() => void) | undefined;
   onMount(() => {
@@ -486,7 +506,7 @@
         <a
           href="#/{item.page}"
           aria-current={page === item.page ? "page" : undefined}
-          class="rounded-lg px-3 py-1 text-sm {page === item.page ? 'bg-accent font-semibold text-accent-fg' : 'text-muted hover:text-accent-text'}">{item.label}</a>
+          class="rounded-lg px-3 py-1 text-sm {page === item.page ? 'bg-accent font-semibold text-accent-fg' : 'text-muted hover:text-accent-text'}">{item.label}{@render navCount(item.page)}</a>
       {/each}
     </nav>
     <div class="grow"></div>
@@ -529,10 +549,12 @@
     <button
       bind:this={menuButton}
       type="button"
-      class="inline-flex min-h-10 items-center gap-1.5 rounded-control border border-border-strong px-3 text-sm font-medium text-fg hover:bg-surface-3 sm:hidden"
+      class="relative inline-flex min-h-10 items-center gap-1.5 rounded-control border border-border-strong px-3 text-sm font-medium text-fg hover:bg-surface-3 sm:hidden"
       aria-expanded={menuOpen}
       aria-controls="primary-menu"
-      onclick={() => (menuOpen = !menuOpen)}>Menu<span aria-hidden="true">{menuOpen ? "▴" : "▾"}</span></button>
+      onclick={() => (menuOpen = !menuOpen)}>Menu<span aria-hidden="true">{menuOpen ? "▴" : "▾"}</span>{#if healthBadge && !menuOpen}
+        <span class="absolute -right-1.5 -top-2"><Badge tone={healthBadge.tone}><span aria-hidden="true">{healthBadge.count}</span><span class="sr-only">{healthBadge.spoken}</span></Badge></span>
+      {/if}</button>
     <nav
       bind:this={menuPanel}
       id="primary-menu"
@@ -546,7 +568,7 @@
               href="#/{item.page}"
               aria-current={page === item.page ? "page" : undefined}
               onclick={() => (menuOpen = false)}
-              class="flex min-h-10 items-center rounded-control px-3 text-sm {page === item.page ? 'bg-accent font-semibold text-accent-fg' : 'text-fg hover:bg-surface-3'}">{item.label}</a>
+              class="flex min-h-10 items-center rounded-control px-3 text-sm {page === item.page ? 'bg-accent font-semibold text-accent-fg' : 'text-fg hover:bg-surface-3'}">{item.label}{@render navCount(item.page)}</a>
           </li>
         {/each}
       </ul>
@@ -586,6 +608,11 @@
        its loading skeleton. min-h-svh: the footer starts below the fold, so
        pages growing as their data arrives never push it across the screen
        (P9 ruling 11, CLS budget). -->
+  {#snippet navCount(p: Page)}
+    {#if p === "health" && healthBadge}
+      <Badge tone={healthBadge.tone} class="ml-1.5"><span aria-hidden="true">{healthBadge.count}</span><span class="sr-only">{healthBadge.spoken}</span></Badge>
+    {/if}
+  {/snippet}
   <main id="main" tabindex="-1" class="flow-root min-h-svh outline-none" bind:this={mainEl}>
   <!-- A page that throws while rendering takes itself down, not the navigation.
        Keyed by page, so opening another one starts clean. -->
@@ -603,6 +630,8 @@
     <StateBlock state="empty" message={NEEDS_ADMIN_MESSAGE} />
   {:else if page === "admin"}
     {#await loadPage("admin")}{@render pageLoading()}{:then m}<m.default {me} authDisabled={authMode === "disabled"} sub={shownSub} />{:catch}{@render pageLoadFailed()}{/await}
+  {:else if page === "health"}
+    {#await loadPage("health")}{@render pageLoading()}{:then m}<m.default />{:catch}{@render pageLoadFailed()}{/await}
   {:else if page === "jobs"}
     {#await loadPage("jobs")}{@render pageLoading()}{:then m}<m.default {me} authDisabled={authMode === "disabled"} sub={shownSub} />{:catch}{@render pageLoadFailed()}{/await}
   {:else if page === "alerts"}

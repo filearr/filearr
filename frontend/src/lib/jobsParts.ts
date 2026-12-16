@@ -48,3 +48,41 @@ export function elapsedSecs(start: Instant, end: Instant | null | undefined, now
   if (Number.isNaN(t0) || Number.isNaN(t1)) return null;
   return Math.max((t1 - t0) / 1000, 0);
 }
+
+// --- poll cadence (P10 ruling 13) ---------------------------------------------
+
+/** Poll period while anything is running or queued: the dashboard is live. */
+export const JOBS_BUSY_POLL_MS = 4000;
+/** Poll period while the job system is idle. */
+export const JOBS_IDLE_POLL_MS = 15_000;
+
+/** The summary fields that say whether work is in progress (a structural
+ *  subset of `JobsSummary`, so the test needs no full fixture). */
+export type JobsBusySignals = {
+  /** Procrastinate counts per queue and status: `todo` = queued, `doing` = running. */
+  queues?: Record<string, Record<string, number>>;
+  running?: readonly unknown[];
+  scans_running?: readonly unknown[];
+  extract?: { depth?: number; running?: number };
+};
+
+/** True while any queue has a queued (`todo`) or running (`doing`) job, any
+ *  job or scan is running, or the extract stage has work. */
+export function jobsBusy(s: JobsBusySignals): boolean {
+  for (const counts of Object.values(s.queues ?? {})) {
+    if ((counts.todo ?? 0) > 0 || (counts.doing ?? 0) > 0) return true;
+  }
+  return (
+    (s.running?.length ?? 0) > 0 ||
+    (s.scans_running?.length ?? 0) > 0 ||
+    (s.extract?.depth ?? 0) > 0 ||
+    (s.extract?.running ?? 0) > 0
+  );
+}
+
+/** The Jobs poll period for the latest summary. With no summary yet (the
+ *  first load is pending or failed) it is the busy rate: idleness is unknown,
+ *  and the poller's error backoff slows a failing endpoint on its own. */
+export function jobsPollInterval(s: JobsBusySignals | null | undefined): number {
+  return !s || jobsBusy(s) ? JOBS_BUSY_POLL_MS : JOBS_IDLE_POLL_MS;
+}

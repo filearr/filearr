@@ -19,6 +19,7 @@ export type Capability = "admin" | "write" | "session-admin";
 
 export const PAGE_ACCESS: Partial<Record<Page, Capability>> = {
   admin: "admin", // every panel on it calls /rbac, /audit, /auth/*, keys: admin
+  health: "admin", // GET /system/health-checks names machines, paths and errors
   agents: "admin", // GET /agents (list), fleet commands, rollouts: admin
 };
 

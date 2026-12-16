@@ -88,6 +88,7 @@
     type Seg,
   } from "./searchResults";
   import { semanticEnabled as probeSemantic } from "./semanticProbe";
+  import { readyAfter } from "./readyAfter";
   import {
     MAP_POINT_CAP,
     formatBox,
@@ -252,7 +253,9 @@
   // deep link, or saved search) and stays true for the session.
   let searched = $state(false);
   // First paint (see the {#if pageReady} in the markup): latched true once the
-  // vocabularies have settled and no first search is still in flight.
+  // vocabularies have settled — or VOCAB_WAIT_MS has passed, whichever is
+  // first — and no first search is still in flight.
+  const VOCAB_WAIT_MS = 1000;
   let vocabSettled = false;
   let pageReady = $state(false);
   function maybeReady() {
@@ -1672,7 +1675,10 @@
     // onMount tick, before the query box can receive input.)
     if (Object.keys(initial).length) applyParams(initial, "canonical");
     loadSaved();
-    await Promise.allSettled([loadLibraries(), loadTaxonomy(), loadSemantic()]);
+    // The slowest vocabulary holds first paint for at most VOCAB_WAIT_MS; one
+    // that lands later fills its chips in place (a small, accepted shift).
+    await readyAfter(Promise.allSettled([loadLibraries(), loadTaxonomy(), loadSemantic()]), VOCAB_WAIT_MS);
+    if (destroyed) return;
     vocabSettled = true;
     maybeReady();
   });
@@ -1726,8 +1732,8 @@
 
   <!-- First paint (CLS, P9 fix wave): everything from the category chips to
        the results mounts in one go, once the vocabularies (taxonomy,
-       libraries, the semantic probe) and a deep link's first search have
-       settled. The chip rows take their final shape only then — the taxonomy
+       libraries, the semantic probe) have settled or a second has passed, and
+       a deep link's first search has settled. The chip rows take their final shape only then — the taxonomy
        adds the chips and the facet counts widen them, which re-wraps the row
        on a phone — so anything rendered under them earlier would be pushed
        down twice. Latched: a later search never hides this again. (Not

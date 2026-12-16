@@ -22,7 +22,7 @@
     errorMessage,
   } from "./api";
   import { gotoBrowse } from "./routes";
-  import { StateBlock } from "./ui";
+  import { RefreshCue, StateBlock } from "./ui";
   import {
     fmtBytes,
     labelColor,
@@ -254,8 +254,9 @@
     <!-- Inline SVG. preserveAspectRatio="none" would distort the labels, so the
          viewBox keeps its ratio and the container caps the height. -->
     <div
-      class="mt-2 overflow-hidden rounded-lg border border-border {loading ? 'opacity-60' : ''}"
+      class="relative mt-2 overflow-hidden rounded-lg border border-border"
       aria-busy={loading}>
+      <RefreshCue active={loading} />
       <svg
         viewBox={`0 0 ${VW} ${VH}`}
         class="block h-auto w-full"

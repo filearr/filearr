@@ -21,7 +21,7 @@
 
 import { getContext, setContext } from "svelte";
 import type { AgentsSub } from "../routes";
-import { usePolling, type Poller } from "../polling";
+import { pollResult, usePolling, type Poller } from "../polling";
 import { refreshGate } from "../refreshGate";
 import {
   COMMAND_HISTORY_LIMIT,
@@ -29,19 +29,25 @@ import {
   commandRow,
   createEpochs,
   createRefreshKinds,
-  runKind,
   invalidated,
   partsForSub,
   lastPageStart,
   mergeCommandHead,
   pagedOffset,
+  NO_PARTS,
+  partFailed,
+  partLoaded,
+  partsDismissed,
   purgeCascadeOffer,
-  refreshParts,
+  runParts,
   sameIds,
+  sectionStatus,
   toggledIds,
   type CommandRow,
+  type PartState,
+  type RefreshPart,
 } from "../agentsFleet";
-import { agentsSortArgs, parseAgentsSort, sameSort, withAgentsSort } from "../agentsSort";
+import { agentsSortArgs, reconcileFleetSort, sameSort, withAgentsSort } from "../agentsSort";
 import type { SortState } from "../ui/sort";
 import { COPY_FAILED, copyText } from "../clipboard";
 import { confirm, toast } from "../ui";
@@ -160,18 +166,35 @@ export class AgentsController {
     this.#sub = init.sub;
   }
 
-  // Errors by origin. The page load: a StateBlock in place of the page on the
-  // first load, an Alert over the kept data on a later refresh. Every action
-  // error sits beside the control that raised it, keyed by its row where the
-  // control is per-row, until dismissed or retried.
-  loadError = $state("");
-  /** A FULL run has succeeded: every part is loaded (only a full run sets it;
-   *  until then every run is full — `runKind`). */
-  loaded = $state(false);
+  // Errors by origin. The page load, per part (P10 ruling 15): each part keeps
+  // its own loaded flag and last error (`parts`, agentsFleet.ts). A section
+  // shows an error block with Retry in its place while one of its parts has
+  // never loaded and failed, and an Alert over the kept data when a part that
+  // had loaded fails later (`section`). Every action error sits beside the
+  // control that raised it, keyed by its row where the control is per-row,
+  // until dismissed or retried.
+  parts = $state<PartState>(NO_PARTS);
+  /** `part` has landed at least once (its data is on screen). */
+  partLoaded(part: RefreshPart): boolean {
+    return this.parts.loaded.includes(part);
+  }
+  /** The visible section's state: ready once its parts have loaded, and its
+   *  parts' errors (see `sectionStatus`). */
+  section(sub: AgentsSub | null): { ready: boolean; error: string } {
+    return sectionStatus(this.parts, sub);
+  }
+  /** Dismiss the Alert of `sub`: its loaded parts' errors are cleared. */
+  dismissLoadError(sub: AgentsSub | null) {
+    this.parts = partsDismissed(this.parts, sub);
+  }
   /** The agents table's own page has landed (set as soon as it does, so the
    *  table is not held in its loading state while the summary and sweeps of
    *  the same run are still in flight). */
-  agentsLoaded = $state(false);
+  get agentsLoaded(): boolean {
+    return this.partLoaded("agents");
+  }
+  /** The last run had a part fail: the poller reads it to back off. */
+  #runFailed = false;
   /** Fleet row actions (update … delete, and the re-hash band check), by agent id. */
   rowErr = $state<Record<string, string>>({});
   /** Saving an agent's configuration-group membership, by agent id. */
@@ -222,9 +245,12 @@ export class AgentsController {
   }
 
   /** Adopt the sort the hash asks for when Fleet is shown (first page on a
-   *  change). The load that showing Fleet starts uses it. */
+   *  change). The load that showing Fleet starts uses it. A hash with no sort
+   *  (a SubNav round trip) keeps the held sort and gets it written back —
+   *  replaced, never pushed (reconcileFleetSort). */
   #sortFromHash() {
-    const sort = parseAgentsSort(location.hash);
+    const { sort, writeHash } = reconcileFleetSort(location.hash, this.agentsSort);
+    if (writeHash !== null) history.replaceState(null, "", location.pathname + location.search + writeHash);
     if (sameSort(sort, this.agentsSort)) return;
     this.agentsSort = sort;
     this.agentsOffset = 0;
@@ -255,7 +281,9 @@ export class AgentsController {
   // it shows was fetched after the action and an older poll can never land
   // over it. A full run loads every part; the poll and a sub switch load only
   // the parts the visible sub renders (`refreshParts` / `partsForSub`,
-  // Node-tested).
+  // Node-tested), plus any part that has not loaded yet or whose last load
+  // failed (`runParts`, P10 ruling 15): a failing part is retried alone, and
+  // never holds the parts that did load.
   #refreshKinds = createRefreshKinds();
   #gatedRefresh = refreshGate(() => this.#loadAll());
   refresh = () => {
@@ -264,47 +292,56 @@ export class AgentsController {
   };
 
   async #loadAll() {
-    const kind = runKind(this.#refreshKinds.take(), this.loaded);
-    const parts = refreshParts(kind, this.#sub());
-    this.loadError = "";
-    try {
-      const [page, toks, grps] = await Promise.all([
-        parts.has("agents") ? this.#listAgents() : null,
-        parts.has("tokens") ? listEnrollmentTokens() : null,
-        parts.has("groups") ? listConfigGroups() : null,
-        // Live rollouts feed the rollouts card and the per-group status chip.
-        // Swallowed on failure: a rollout read must not blank the fleet table.
-        parts.has("rollouts") ? this.#reloadRollouts() : null,
-      ]);
-      if (page) {
-        this.agents = page.items;
-        this.agentsTotal = page.total;
-        // A shrink (revoke-purge on the last page) can strand the offset past
-        // the end — snap back and refetch the final page (inside the gate, so
-        // no other refresh interleaves with it).
-        if (this.agentsOffset > 0 && this.agentsOffset >= page.total) {
-          this.agentsOffset = lastPageStart(page.total, AGENTS_PAGE);
-          const last = await this.#listAgents();
-          this.agents = last.items;
-          this.agentsTotal = last.total;
-        }
-        this.agentsLoaded = true;
+    const parts = runParts(this.#refreshKinds.take(), this.#sub(), this.parts);
+    let failed = false;
+    // Each part lands (or fails) on its own: one failing read never blanks
+    // what the others fetched.
+    const load = async (part: RefreshPart, fn: () => Promise<unknown>) => {
+      if (!parts.has(part)) return;
+      try {
+        await fn();
+        this.parts = partLoaded(this.parts, part);
+      } catch (e) {
+        failed = true;
+        this.parts = partFailed(this.parts, part, errorMessage(e));
       }
-      if (toks) this.tokens = toks;
-      if (grps) this.groups = grps;
-      const open =
-        parts.has("expanded") && this.expanded && this.agents.some((a) => a.id === this.expanded)
-          ? this.expanded
-          : null;
-      await Promise.all([
-        parts.has("summary") ? this.#refreshSummary() : null,
-        parts.has("sweeps") ? this.#refreshSweeps() : null,
-        // Own error slots: a failed detail read must not blank the table.
-        ...(open ? [this.loadEffective(open, true), this.refreshCommands(open)] : []),
-      ]);
-      if (kind === "full") this.loaded = true;
-    } catch (e) {
-      this.loadError = errorMessage(e);
+    };
+    await Promise.all([
+      load("agents", () => this.#loadAgentsPage()),
+      load("tokens", async () => {
+        this.tokens = await listEnrollmentTokens();
+      }),
+      load("groups", async () => {
+        this.groups = await listConfigGroups();
+      }),
+      // Live rollouts feed the rollouts card and the per-group status chip.
+      // Swallowed on failure (keeps last-known): an advisory read.
+      load("rollouts", () => this.#reloadRollouts()),
+    ]);
+    const open = this.expanded && this.agents.some((a) => a.id === this.expanded) ? this.expanded : null;
+    await Promise.all([
+      load("summary", () => this.#refreshSummary()),
+      load("sweeps", () => this.#refreshSweeps()),
+      // Own error slots: a failed detail read must not blank the table.
+      load("expanded", async () => {
+        if (open) await Promise.all([this.loadEffective(open, true), this.refreshCommands(open)]);
+      }),
+    ]);
+    this.#runFailed = failed;
+  }
+
+  async #loadAgentsPage() {
+    const page = await this.#listAgents();
+    this.agents = page.items;
+    this.agentsTotal = page.total;
+    // A shrink (revoke-purge on the last page) can strand the offset past the
+    // end — snap back and refetch the final page (inside the gate, so no other
+    // refresh interleaves with it).
+    if (this.agentsOffset > 0 && this.agentsOffset >= page.total) {
+      this.agentsOffset = lastPageStart(page.total, AGENTS_PAGE);
+      const last = await this.#listAgents();
+      this.agents = last.items;
+      this.agentsTotal = last.total;
     }
   }
 
@@ -339,7 +376,10 @@ export class AgentsController {
     // (status, last seen, online, update/suspend badges), the sweep badges and
     // the expanded row; rollouts (the engine promotes on central's own minute
     // tick) on Groups and Rollouts. A tick that lands mid-refresh joins it.
-    this.#poller = usePolling(() => this.#gatedRefresh(), 15000);
+    // A tick whose run had any requested part fail rejects to the poller so
+    // it backs off; the gate, its forced-full/poll kinds and the UI are
+    // unchanged.
+    this.#poller = usePolling(() => pollResult(this.#gatedRefresh(), () => this.#runFailed), 15000);
     this.#clock = setInterval(() => (this.now = Date.now()), 15000);
   }
 

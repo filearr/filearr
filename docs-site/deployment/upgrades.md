@@ -269,6 +269,22 @@ updates. To read those files, use an elevated prompt.
   browser for everyone who had turned them on. A tile server of your own has to use
   `https://`, or share its address with Filearr.
 
+## Upgrading: the Health page {#release-health-page}
+
+- **New page: Health** (administrators). It lists what needs attention, and the navigation
+  shows how many things do. See [the Health page](../operations.md#health-page).
+- **Reports stream straight to disk**, like backups already did, so a report over the
+  whole catalog no longer has to fit in the browser's memory. A custom report is saved
+  under its own name. To stop a download, use the browser's own download list.
+- **The manual and the API pages load nothing from other sites.** Diagrams and the LLM API
+  page (`/api/llm/v1/docs`) now work without internet access. `/api/llm/v1/redoc` is gone.
+- **The Agents page loads in parts**: one failing request no longer blanks the page. The
+  chosen sort order is kept when you switch between sections.
+- **Open tabs ask less often** while the server is failing, and the Jobs page while
+  nothing is running.
+- **"Copy as Markdown" on the About page** removes folder paths, searches and credentials
+  from the error list, since it is often pasted into public bug reports.
+
 ## Migration behavior (Alembic)
 
 The bootstrap, `scripts/init_db.py`, is **idempotent** and handles every state:

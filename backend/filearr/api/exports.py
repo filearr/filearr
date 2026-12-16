@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from filearr import audit
 from filearr.config import get_settings
 from filearr.db import get_session
+from filearr.downloads import content_disposition
 from filearr.models import ReportExport
 from filearr.reports import EXPORT_FORMATS, FORMAT_CONTENT_TYPE
 from filearr.security import PermissionContext, require_permission
@@ -188,6 +189,9 @@ async def get_export(
 
 
 @router.get("/{export_id}/download")
+# P10-T6 (ruling 12): the console probes with HEAD before its anchor download.
+# Every check below runs and FileResponse sends the headers only.
+@router.head("/{export_id}/download", include_in_schema=False)
 async def download_export(
     export_id: uuid.UUID,
     request: Request,
@@ -210,21 +214,28 @@ async def download_export(
         raise HTTPException(410, "export artifact expired")
     if not os.path.exists(ex.artifact_path):
         raise HTTPException(410, "export artifact missing")
-    await audit.emit(
-        audit.REPORT_EXPORT_DOWNLOADED,
-        request=request,
-        principal_id=audit.actor_id(request),
-        details={
-            "export_id": str(ex.id),
-            "format": ex.format,
-            "canned_report_key": ex.canned_report_key,
-            "report_definition_id": (
-                str(ex.report_definition_id) if ex.report_definition_id else None
-            ),
-            "row_count": ex.row_count,
-            "file_size_bytes": ex.file_size_bytes,
-        },
-    )
+    if request.method != "HEAD":  # a HEAD probe serves no body: not a download
+        await audit.emit(
+            audit.REPORT_EXPORT_DOWNLOADED,
+            request=request,
+            principal_id=audit.actor_id(request),
+            details={
+                "export_id": str(ex.id),
+                "format": ex.format,
+                "canned_report_key": ex.canned_report_key,
+                "report_definition_id": (
+                    str(ex.report_definition_id) if ex.report_definition_id else None
+                ),
+                "row_count": ex.row_count,
+                "file_size_bytes": ex.file_size_bytes,
+            },
+        )
     media = FORMAT_CONTENT_TYPE.get(ex.format, "application/octet-stream")
     filename = f"filearr-export-{ex.id}.{ex.format}"
-    return FileResponse(ex.artifact_path, media_type=media, filename=filename)
+    # Explicit header (filearr.headers.content_disposition): the console fetches
+    # this with a plain anchor download (P10 ruling 12), so the name rides here.
+    return FileResponse(
+        ex.artifact_path,
+        media_type=media,
+        headers={"Content-Disposition": content_disposition(filename)},
+    )

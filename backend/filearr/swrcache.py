@@ -170,10 +170,22 @@ class SWRCache:
             self._run(key), name=f"swr-refresh:{self.name}"
         )
 
-    async def get(self, key: Any = None, *, wait_s: float = 0.0) -> Snapshot:
-        """The current snapshot; waits at most ``wait_s`` for a refresh it kicked."""
+    def expire(self, *, min_age_s: float = 0.0) -> None:
+        """Make the next :meth:`get` refresh, unless the value is younger than
+        ``min_age_s``. The old value is still served while that runs."""
+        if self._computed_mono is not None and time.monotonic() - self._computed_mono >= min_age_s:
+            self._computed_mono -= self.ttl_s
+
+    async def get(
+        self, key: Any = None, *, wait_s: float = 0.0, wait_stale: bool = False
+    ) -> Snapshot:
+        """The current snapshot; waits at most ``wait_s`` for a refresh in flight
+        when there is no value yet, or with ``wait_stale`` also when it is stale."""
         self.kick(key)
-        if wait_s > 0 and self._in_flight() and self._snapshot(key).value is None:
+        snap = self._snapshot(key)
+        if wait_s > 0 and self._in_flight() and (
+            snap.value is None or (wait_stale and snap.stale)
+        ):
             assert self._task is not None
             # wait() never cancels the task on timeout — the refresh keeps
             # running in the background and fills the cache for the next call.

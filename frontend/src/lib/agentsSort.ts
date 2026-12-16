@@ -55,3 +55,19 @@ export function agentsSortArgs(sort: SortState): { sort?: AgentSortKey; order?: 
 export function sameSort(a: SortState, b: SortState): boolean {
   return a === b || (a !== null && b !== null && a.key === b.key && a.dir === b.dir);
 }
+
+/** Showing Fleet (P10 ruling 15). A hash that names a `sort` decides the
+ *  order (an unknown one is the default). A hash with no `sort` at all — a
+ *  SubNav round trip lands on bare `#/agents/fleet` — keeps the `held` sort,
+ *  and `writeHash` is the hash to put back with `history.replaceState`
+ *  (never a push) so a reload or a copied link still has it; null when the
+ *  hash needs no change. */
+export function reconcileFleetSort(
+  hash: string,
+  held: SortState,
+): { sort: SortState; writeHash: string | null } {
+  if (splitHash(hash).params.has("sort") || held === null) {
+    return { sort: parseAgentsSort(hash), writeHash: null };
+  }
+  return { sort: held, writeHash: withAgentsSort(hash, held) };
+}

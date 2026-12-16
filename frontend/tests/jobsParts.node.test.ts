@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { ALL_PARTS, partsForSub, refreshParts, elapsedSecs } from "../src/lib/jobsParts.ts";
+import { JOBS_BUSY_POLL_MS, JOBS_IDLE_POLL_MS, jobsBusy, jobsPollInterval } from "../src/lib/jobsParts.ts";
 import { SUBROUTES } from "../src/lib/routes.ts";
 
 test("partsForSub: each sub's own parts, never the summary", () => {
@@ -54,4 +55,47 @@ test("elapsedSecs: from timestamps, never a counter", () => {
   // Unparsable start or end → null (rendered as the dash).
   assert.equal(elapsedSecs("not a date", null, t0), null);
   assert.equal(elapsedSecs(start, "nope", t0), null);
+});
+
+// --- P10 ruling 13: idle cadence ----------------------------------------------
+
+
+type S = Parameters<typeof jobsBusy>[0];
+type Full = Required<S> & { queues: Record<string, Record<string, number>>; extract: { depth: number; running: number } };
+const idle = (): Full => ({
+  queues: { scan: { todo: 0, doing: 0, succeeded: 12, failed: 1 }, thumbs: { succeeded: 4 } },
+  running: [],
+  scans_running: [],
+  extract: { depth: 0, running: 0 },
+});
+
+test("jobsPollInterval: 15 s idle, 4 s while anything runs or is queued", () => {
+  assert.equal(JOBS_BUSY_POLL_MS, 4000);
+  assert.equal(JOBS_IDLE_POLL_MS, 15000);
+  assert.equal(jobsPollInterval(idle()), 15000);
+  const cases: Array<(s: Full) => void> = [
+    (s) => (s.queues.scan.todo = 3), // queued
+    (s) => (s.queues.thumbs = { doing: 1 }), // running, any queue
+    (s) => (s.queues.reports = { todo: 1 }), // a queue outside the fixed order
+    (s) => (s.running = [{}]),
+    (s) => (s.scans_running = [{}]),
+    (s) => (s.extract.depth = 7),
+    (s) => (s.extract.running = 1),
+  ];
+  for (const mut of cases) {
+    const s = idle();
+    mut(s);
+    assert.equal(jobsBusy(s), true, mut.toString());
+    assert.equal(jobsPollInterval(s), 4000, mut.toString());
+  }
+});
+
+test("jobsPollInterval: no summary yet (first load failed) polls at the busy rate", () => {
+  // Until a summary arrives we do not know the system is idle; the poller's
+  // own error backoff slows a failing endpoint down.
+  assert.equal(jobsPollInterval(null), 4000);
+});
+
+test("jobsBusy tolerates missing optional fields", () => {
+  assert.equal(jobsBusy({ queues: {} } as unknown as S), false);
 });

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { fmtBytes, fmtDateTime, fmtUtc } from "./format";
   import { onMount, onDestroy } from "svelte";
-  import { usePolling, type Poller } from "./polling";
+  import { pollResult, usePolling, type Poller } from "./polling";
   import { latest } from "./latest";
   import {
     listExports,
@@ -110,10 +110,12 @@
   onMount(() => {
     refresh();
     // One fast ticker; the gate is read fresh on every tick (and on return to
-    // the tab): every tick while something runs, else once a minute.
+    // the tab): every tick while something runs, else once a minute. A
+    // skipped tick returns undefined (no effect on the backoff); a failed
+    // refresh (inline error) rejects so the poller backs off.
     poller = usePolling(
       () => {
-        if (anyRunning || Date.now() - lastRefresh >= IDLE_MS) return refresh();
+        if (anyRunning || Date.now() - lastRefresh >= IDLE_MS) return pollResult(refresh(), () => error);
       },
       FAST_MS,
       { refreshOnReturn: true },
@@ -170,7 +172,7 @@
 
   <!-- Height held for the rows (CLS), as the schedules table above. -->
   <DataTable
-    class={loaded ? "" : "md:min-h-20"}
+    class={loaded || error ? "" : "md:min-h-20"}
     reserve="min-h-80 md:min-h-0"
     caption="Background exports"
     captionHidden

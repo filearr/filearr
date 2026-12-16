@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Request
@@ -12,6 +13,7 @@ from filearr import __version__, errors
 from filearr.buildinfo import build_info
 from filearr.config import get_settings
 from filearr.db import get_session
+from filearr.downloads import content_disposition
 from filearr.embed_stats import semantic_snapshot
 from filearr.errors import (
     extract_error_counts_by_library,
@@ -379,10 +381,72 @@ async def disk_snapshot(wait_s: float | None = None) -> dict:
     return base
 
 
+async def _health_probe() -> dict:
+    from filearr import health
+
+    return await health.run_checks()
+
+
+HEALTH_TTL_S = 60.0
+#: The first caller waits for the checks; later ones get the last result at once.
+HEALTH_FIRST_WAIT_S = 20.0
+#: "Check now" may not be used to run the checks back to back.
+HEALTH_MIN_AGE_S = 5.0
+
+_health_cache = SWRCache("health", _health_probe, ttl_s=HEALTH_TTL_S, retry_after_s=5.0)
+
+
+class HealthFindingOut(BaseModel):
+    status: Literal["warn", "problem"]
+    text: str
+    detail: str
+    since: datetime | None
+
+
+class HealthCheckOut(BaseModel):
+    key: str
+    title: str
+    status: Literal["ok", "warn", "problem", "unknown"]
+    summary: str
+    findings: list[HealthFindingOut]
+
+
+class HealthReportOut(BaseModel):
+    status: Literal["ok", "warn", "problem", "unknown"]
+    #: How many findings there are, for the count beside "Health" in the navigation.
+    attention: int
+    checked_at: datetime
+    checks: list[HealthCheckOut]
+
+
+@router.get(
+    "/system/health-checks",
+    response_model=HealthReportOut,
+    dependencies=[Depends(require_scope("admin"))],
+)
+async def health_checks_view(refresh: bool = False) -> dict:
+    """What needs attention across the installation (admin): the worker, search,
+    scans, agents, storage, backups, unreadable files, alerts and keys.
+
+    ``status`` is the worst check. A check that could not run is ``unknown``, never
+    ``ok``. The result is at most about a minute old; ``refresh=true`` runs the
+    checks now. Not to be confused with ``/health``, which only says that the
+    server answers."""
+    from fastapi import HTTPException
+
+    if refresh:
+        _health_cache.expire(min_age_s=HEALTH_MIN_AGE_S)
+    snap = await _health_cache.get(wait_s=HEALTH_FIRST_WAIT_S, wait_stale=refresh)
+    if snap.value is None:
+        raise HTTPException(503, "The checks are still running. Try again in a moment.")
+    return {**snap.value, "checked_at": snap.computed_at_iso}
+
+
 def reset_stats_caches() -> None:
     """Drop the process-level /stats caches (tests; harmless at runtime)."""
     from filearr import embed_stats
 
+    _health_cache.reset()
     _disk_cache.reset()
     embed_stats.reset_cache()
 
@@ -1147,6 +1211,13 @@ async def backups_list() -> dict:
     "/system/backups/{name}",
     dependencies=[Depends(require_scope("admin"))],
 )
+# The console asks with HEAD before it starts the download: same checks, no body,
+# and not audited.
+@router.head(
+    "/system/backups/{name}",
+    dependencies=[Depends(require_scope("admin"))],
+    include_in_schema=False,
+)
 async def backup_download(name: str, request: Request):
     """Stream one bundle's Postgres dump (admin).
 
@@ -1179,14 +1250,17 @@ async def backup_download(name: str, request: Request):
     if found is None:
         raise HTTPException(404, "backup not found")
     path, size = found
-    await audit.emit(
-        audit.BACKUP_DOWNLOADED,
-        request=request,
-        principal_id=audit.actor_id(request),
-        details={"bundle": name, "file_size_bytes": size},
-    )
+    if request.method != "HEAD":
+        await audit.emit(
+            audit.BACKUP_DOWNLOADED,
+            request=request,
+            principal_id=audit.actor_id(request),
+            details={"bundle": name, "file_size_bytes": size},
+        )
     return FileResponse(
-        path, media_type="application/octet-stream", filename=os.path.basename(path)
+        path,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": content_disposition(os.path.basename(path))},
     )
 
 

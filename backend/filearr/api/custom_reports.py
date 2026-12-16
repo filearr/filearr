@@ -17,15 +17,16 @@ nullable R7 placeholder.
 
 from __future__ import annotations
 
+import re
 import uuid
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from filearr.api.reports import _json_page, export_response, xlsx_response
+from filearr.api.reports import _json_page, export_response, head_response, xlsx_response
 from filearr.custom_fields import CustomFieldDef, def_from_model
 from filearr.custom_reports import (
     CORE_COLUMNS,
@@ -312,9 +313,22 @@ async def delete_custom_report(
 # --------------------------------------------------------------------------- #
 # Execution                                                                    #
 # --------------------------------------------------------------------------- #
+def download_stem(name: str, report_id: uuid.UUID) -> str:
+    """The filename stem of a custom report's download: an ASCII slug of the
+    report's name (the console's fallback name, ``downloads.ts``
+    ``safeFileStem``), else ``custom-<id>`` when nothing usable is left."""
+    slug = re.sub(r"[^A-Za-z0-9_.-]+", "_", name).strip("._")[:100].strip("._")
+    return slug or f"custom-{report_id}"
+
+
 @router.get("/{report_id}/run")
+# P10-T6 (ruling 12): the console probes with HEAD before its anchor download.
+# Same dependencies and validation as GET; answers the headers WITHOUT running
+# the report (no stream, no temp file, no report query). Runs are not audited.
+@router.head("/{report_id}/run", include_in_schema=False)
 async def run_custom_report(
     report_id: uuid.UUID,
+    request: Request,
     ctx: PermissionContext = Depends(require_permission("search_metadata", coarse="write")),
     format: str = Query(
         "json",
@@ -365,17 +379,20 @@ async def run_custom_report(
         # Streaming exports are full-result, capped only when the caller passes
         # ``limit`` (unlike JSON, where it is the page size).
         params = ReportParams(limit=DEFAULT_LIMIT)
+        stem = download_stem(row.name, row.id)
+        if request.method == "HEAD":
+            return head_response(format, stem)
         if format == XLSX_FORMAT:
             return xlsx_response(
-                report, params, limit, filename_id=f"custom-{row.id}",
-                scope_clause=scope_clause,
+                report, params, limit, filename_id=stem, scope_clause=scope_clause,
             )
         return export_response(
-            report, params, format, limit, filename_id=f"custom-{row.id}",
-            scope_clause=scope_clause,
+            report, params, format, limit, filename_id=stem, scope_clause=scope_clause,
         )
 
     scope_clause = ctx.sql_clause()
+    if request.method == "HEAD":
+        return head_response(format, str(row.id))
     eff_limit = DEFAULT_LIMIT if limit is None else limit
     params = ReportParams(limit=eff_limit)
     rows, has_more = await _json_page(

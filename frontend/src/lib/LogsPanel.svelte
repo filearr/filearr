@@ -6,7 +6,7 @@
   // not a live stream; older pages you paged in are kept).
   import { onDestroy, untrack } from "svelte";
   import { fetchLogs, friendlyError, type LogRow } from "./api";
-  import { usePolling } from "./polling";
+  import { pollResult, usePolling } from "./polling";
   import { mergeLogRefresh } from "./logsMerge";
   import { latest } from "./latest";
   import { Alert, Badge, Button, Checkbox, DataTable, Input, ScrollRegion, Select, StateBlock, type Tone } from "./ui";
@@ -94,8 +94,13 @@
   // cleanup, so no separate onDestroy is needed here.
   $effect(() => {
     if (!auto) return;
-    // Returning the promise lets the poller skip ticks while a fetch is slow.
-    const poller = usePolling(() => (loadingOlder ? undefined : load("refresh")), 10_000);
+    // Returning the promise lets the poller skip ticks while a fetch is slow;
+    // a failed load (inline error) rejects so the poller backs off, and a
+    // tick skipped while older rows load returns undefined (neutral).
+    const poller = usePolling(
+      () => (loadingOlder ? undefined : pollResult(load("refresh"), () => error)),
+      10_000,
+    );
     return () => poller.stop();
   });
 

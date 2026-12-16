@@ -10,6 +10,7 @@ import {
   AGENT_SORT_KEYS,
   agentsSortArgs,
   parseAgentsSort,
+  reconcileFleetSort,
   sameSort,
   withAgentsSort,
 } from "../src/lib/agentsSort.ts";
@@ -101,4 +102,35 @@ test("sameSort: same key and direction", () => {
   assert.equal(sameSort({ key: "name", dir: "asc" }, { key: "name", dir: "desc" }), false);
   assert.equal(sameSort({ key: "name", dir: "asc" }, null), false);
   assert.equal(sameSort(null, { key: "status", dir: "asc" }), false);
+});
+
+// P10 ruling 15: a SubNav round trip lands on bare `#/agents/fleet`; the sort
+// the controller holds survives, written back to the hash (replaceState).
+test("reconcile: a bare hash keeps the held sort and writes it back", () => {
+  const held = { key: "last_seen", dir: "desc" } as const;
+  assert.deepEqual(reconcileFleetSort("#/agents/fleet", held), {
+    sort: held,
+    writeHash: "#/agents/fleet?sort=last_seen&order=desc",
+  });
+  assert.deepEqual(reconcileFleetSort("#/agents/fleet?page=2", held), {
+    sort: held,
+    writeHash: "#/agents/fleet?page=2&sort=last_seen&order=desc",
+  });
+});
+
+test("reconcile: a hash that names a sort wins, with nothing to write", () => {
+  const held = { key: "name", dir: "asc" } as const;
+  assert.deepEqual(reconcileFleetSort("#/agents/fleet?sort=status&order=desc", held), {
+    sort: { key: "status", dir: "desc" },
+    writeHash: null,
+  });
+  // An explicit but unknown sort is the default order, not "no sort query".
+  assert.deepEqual(reconcileFleetSort("#/agents/fleet?sort=created_at", held), {
+    sort: null,
+    writeHash: null,
+  });
+});
+
+test("reconcile: no held sort and a bare hash is the default order", () => {
+  assert.deepEqual(reconcileFleetSort("#/agents/fleet", null), { sort: null, writeHash: null });
 });

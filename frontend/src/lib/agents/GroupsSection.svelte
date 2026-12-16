@@ -104,7 +104,7 @@
        of view on phones until the cards arrive; from md a floor on the table
        while it loads. -->
   <DataTable
-    class="mt-2 {c.loaded ? '' : 'md:min-h-44 lg:min-h-32'}"
+    class="mt-2 {c.partLoaded("groups") ? '' : 'md:min-h-44 lg:min-h-32'}"
     reserve="min-h-[32rem] md:min-h-0"
     caption="Configuration groups"
     captionHidden
@@ -119,7 +119,7 @@
     ]}
     rows={c.groups}
     rowKey={(g) => g.id}
-    loading={!c.loaded}
+    loading={!c.partLoaded("groups")}
     emptyMessage="No configuration groups yet. Create one with New group." />
   <!-- Legends for the Priority and Version columns (formerly header tooltips). -->
   <dl class="mt-2 grid gap-1 text-xs text-muted sm:grid-cols-[auto_1fr] sm:gap-x-3">

@@ -49,3 +49,6 @@ debug.log
 # End-to-end test output
 frontend/e2e/.results/
 frontend/e2e/.state/
+
+# Vendored by scripts/docs_mermaid.py fetch at docs build time (pinned + integrity-checked)
+docs-site/assets/vendor/

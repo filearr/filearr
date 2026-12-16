@@ -21,7 +21,19 @@ import type { About } from "./about";
 // dump are pure, so they are unit-tested on Node.
 import type { AgentAbout } from "./agentAbout";
 import { ApiError, NetworkError, parseRetryAfter } from "./apiErrors.ts";
-import { reportQuery as buildReportQuery, type ReportQueryMeta } from "./reportQuery.ts";
+import { API_BASE } from "./apiBase.ts";
+import {
+  backupDownload,
+  customReportDownload,
+  downloadUrl,
+  exportDownload,
+  reportDownload,
+  reportQueryString,
+  shouldReaskForDetail,
+  type DownloadTarget,
+  type ExportFormat,
+} from "./downloads.ts";
+import type { ReportQueryMeta } from "./reportQuery.ts";
 
 export type { About } from "./about";
 export type {
@@ -63,7 +75,7 @@ export interface SearchResponse {
 }
 
 /** API base path (shared by fetch requests and the SSE EventSource URL). */
-export const API_BASE = "/api/v1";
+export { API_BASE };
 
 /** Browsers keep a thumbnail URL for a year. Bump when already-viewed thumbnails
  *  must be fetched again (2 = photos are turned upright). */
@@ -96,15 +108,15 @@ export type SendOpts = {
   headers?: Record<string, string>;
   signal?: AbortSignal;
   timeoutMs?: number;
-  expect?: "json" | "none" | "blob" | "text" | "response";
+  /** ``headers``: settle on the status line; a 2xx body is cancelled unread
+   *  (a non-2xx still reads its error body). Resolves like ``response``. */
+  expect?: "json" | "none" | "blob" | "text" | "response" | "headers";
 };
 
 /** What ``expect: "response"`` resolves: callers that need a status or a
  *  header (e.g. 200 vs 202, a count header) alongside the body. */
 export type SendResponse<T> = { status: number; headers: Headers; body: T | undefined };
 
-/** Downloads and exports stream large bodies; give them ten minutes. */
-const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
 /** Server-side heavy lifting (report runs, folder walks, live provider tests). */
 export const SLOW_TIMEOUT_MS = 120_000;
 const RECLASSIFY_TIMEOUT_MS = 15 * 60_000;
@@ -144,14 +156,14 @@ const isJsonType = (ct: string | null) => !!ct && /\bjson\b/i.test(ct);
 export async function send<T>(
   method: string,
   path: string,
-  opts: SendOpts & { expect: "response" },
+  opts: SendOpts & { expect: "response" | "headers" },
 ): Promise<SendResponse<T>>;
 // The fallback excludes "response" so a widened `expect` cannot slip a
 // SendResponse past the first overload typed as a bare T.
 export async function send<T>(
   method: string,
   path: string,
-  opts?: SendOpts & { expect?: Exclude<NonNullable<SendOpts["expect"]>, "response"> },
+  opts?: SendOpts & { expect?: Exclude<NonNullable<SendOpts["expect"]>, "response" | "headers"> },
 ): Promise<T>;
 export async function send<T>(method: string, path: string, opts: SendOpts = {}): Promise<T | SendResponse<T>> {
   const { body, signal, timeoutMs, expect = "json" } = opts;
@@ -165,7 +177,9 @@ export async function send<T>(method: string, path: string, opts: SendOpts = {})
       headers["Content-Type"] ??= "application/json";
     }
   }
-  const signals = [signal, AbortSignal.timeout(timeoutMs ?? 30_000)].filter(
+  // ``headers``: once the status line is in, this ends the body transfer.
+  const bodyCtl = expect === "headers" ? new AbortController() : undefined;
+  const signals = [signal, AbortSignal.timeout(timeoutMs ?? 30_000), bodyCtl?.signal].filter(
     (s): s is AbortSignal => s !== undefined,
   );
   let res: Response;
@@ -191,6 +205,12 @@ export async function send<T>(method: string, path: string, opts: SendOpts = {})
     }
     // Ruling 9: every non-2xx carries Retry-After (429 says when to retry).
     throw new ApiError(res.status, await res.text(), parseRetryAfter(res.headers.get("retry-after")));
+  }
+  if (bodyCtl) {
+    // Never read: the browser fetches the file itself (anchor download).
+    bodyCtl.abort();
+    void res.body?.cancel().catch(() => {});
+    return { status: res.status, headers: res.headers, body: undefined };
   }
   // Blob/text callers get the body as-is, even when it is empty.
   if (expect === "blob") return (await res.blob()) as T;
@@ -498,6 +518,37 @@ export async function probeDownload(id: string): Promise<void> {
   });
 }
 
+/** P10 ruling 12: ask whether ``t`` is downloadable without downloading it, so
+ *  a refusal surfaces as an ``ApiError`` (inline) instead of a failed browser
+ *  download. A HEAD: the backend runs the GET's checks and answers the headers
+ *  without serving, running or auditing anything. A HEAD error has no body, so
+ *  a refusal that carries a useful detail (``shouldReaskForDetail``) is re-asked
+ *  once with a GET cancelled at the status line; anything else (401, 429 with
+ *  Retry-After, 5xx, 405) is surfaced as is. See ``downloads.ts``. */
+export async function probeFile(t: DownloadTarget, signal?: AbortSignal): Promise<void> {
+  try {
+    await send("HEAD", t.path, { expect: "headers", signal });
+  } catch (e) {
+    if (!(e instanceof ApiError) || !shouldReaskForDetail(e.status)) throw e;
+    await send("GET", t.path, { expect: "headers", signal, timeoutMs: SLOW_TIMEOUT_MS });
+  }
+}
+
+/** Probe ``t``, then hand it to the browser: a same-origin ``<a download>``
+ *  (no ``target``) so the file streams to disk with the session cookie; no
+ *  Blob, no object URL. A cancel during the probe starts nothing. */
+async function streamDownload(t: DownloadTarget, signal?: AbortSignal): Promise<void> {
+  await probeFile(t, signal);
+  signal?.throwIfAborted();
+  const a = document.createElement("a");
+  a.href = downloadUrl(t);
+  a.download = t.filename;
+  a.rel = "noopener";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
 // P3-T9 — related / near-duplicate items via the semantic vector. Returns 409
 // (thrown as an error by ``request``) when semantic search is disabled server-side
 // or the item is not yet embedded; callers treat that as "unavailable".
@@ -507,34 +558,6 @@ export interface SimilarResponse {
 }
 export const similarItems = (id: string, limit = 10) =>
   request<SimilarResponse>(`/items/${id}/similar?limit=${limit}`);
-
-// P3-T8 — the /stats semantic coverage section (present but disabled=false when
-// FILEARR_SEMANTIC_ENABLED is off). Since 2026-11-02 the counts come from a
-// server-side stale-while-revalidate cache: they are `null` until the first
-// background count finishes (`pending_refresh: true` while it runs) — render
-// that as "computing…", never as 0 — and `computed_at` says how old they are
-// (`stale: true` past the 5-minute TTL or after a failed refresh).
-export interface SemanticStats {
-  enabled: boolean;
-  model: string;
-  embedded_count: number | null;
-  pending: number | null;
-  fp_mismatches: number | null;
-  /** ISO-8601 UTC time the counts were taken; null before the first count. */
-  computed_at: string | null;
-  stale: boolean;
-  pending_refresh: boolean;
-  /** Sanitized reason the last background refresh failed (counts kept). */
-  refresh_error?: string;
-}
-export const semanticStats = async (): Promise<SemanticStats | null> => {
-  try {
-    const r = (await stats()) as { semantic?: SemanticStats };
-    return r.semantic ?? null;
-  } catch {
-    return null;
-  }
-};
 
 // ---- admin ----
 export type HashPolicy = "auto" | "full" | "quick_only";
@@ -1686,11 +1709,10 @@ export const listBackups = () =>
     incomplete_note: string;
   }>("/system/backups");
 
-/** Download one bundle's Postgres dump (admin-scoped). Blob save, like
- *  `downloadExport`, so a failure surfaces as an error instead of a saved
- *  error page. */
+/** Download one bundle's Postgres dump (admin-scoped). Streamed to disk after
+ *  a probe, so a failure surfaces inline instead of as a saved error page. */
 export async function downloadBackup(name: string): Promise<void> {
-  await saveStream(`/system/backups/${encodeURIComponent(name)}`, `${name}.dump`);
+  await streamDownload(backupDownload(name));
 }
 
 /** Override an editable task's schedule and/or toggle it (admin). Pass
@@ -2114,6 +2136,35 @@ export const listAlertEvents = (
   return request<AlertEvent[]>(`/alert-events?${qs}`, { signal });
 };
 
+// ---- Health page ----
+export type HealthStatus = "ok" | "warn" | "problem" | "unknown";
+
+export interface HealthFinding {
+  status: HealthStatus;
+  text: string;
+  detail: string;
+  since: string | null;
+}
+
+export interface HealthCheck {
+  key: string;
+  title: string;
+  status: HealthStatus;
+  summary: string;
+  findings: HealthFinding[];
+}
+
+export interface HealthReport {
+  status: HealthStatus;
+  attention: number;
+  checked_at: string;
+  checks: HealthCheck[];
+}
+
+/** What needs attention (admin). `refresh` runs the checks now. */
+export const getHealth = (refresh = false, signal?: AbortSignal) =>
+  request<HealthReport>(`/system/health-checks${refresh ? "?refresh=true" : ""}`, { signal });
+
 export interface AlertEventSummary {
   delivered: number;
   failed: number;
@@ -2258,7 +2309,7 @@ export interface ReportMeta {
 
 /** The streaming machine-readable export formats (JSON stays the paginated
  *  envelope). Drives the Download dropdown + per-format file extension. */
-export type ExportFormat = "csv" | "ndjson" | "xml" | "xlsx";
+export type { ExportFormat };
 export const EXPORT_FORMATS: ExportFormat[] = ["csv", "ndjson", "xml", "xlsx"];
 
 export interface ReportPage {
@@ -2285,16 +2336,8 @@ export interface ReportRunOpts {
   thresholdDays?: number;
 }
 
-/** Build the query string shared by the JSON-page and CSV-download paths. */
-function reportQuery(opts: ReportRunOpts): string {
-  const qs = new URLSearchParams();
-  if (opts.limit != null) qs.set("limit", String(opts.limit));
-  if (opts.offset != null) qs.set("offset", String(opts.offset));
-  if (opts.libraryId) qs.set("library_id", opts.libraryId);
-  if (opts.thresholdDays != null) qs.set("threshold_days", String(opts.thresholdDays));
-  const s = qs.toString();
-  return s ? `?${s}` : "";
-}
+/** Build the query string shared by the JSON-page and download paths. */
+const reportQuery = reportQueryString;
 
 /** Run a canned report and return one JSON page. */
 export const runReport = (id: string, opts: ReportRunOpts = {}, signal?: AbortSignal) =>
@@ -2344,56 +2387,17 @@ export const folderTree = (
   });
 };
 
-/** Fetch ``path`` as a blob and save it as a download file. Central so every
- *  export goes send -> blob -> object URL -> synthetic click, with the long
- *  download timeout and an ``ApiError`` (not a saved error page) on failure. */
-async function saveBlob(path: string, filename: string, signal?: AbortSignal): Promise<void> {
-  const blob = await send<Blob>("GET", path, { expect: "blob", timeoutMs: DOWNLOAD_TIMEOUT_MS, signal });
-  const url = URL.createObjectURL(blob);
-  clickDownload(url, filename);
-  URL.revokeObjectURL(url);
-}
-
-function clickDownload(url: string, filename: string): void {
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-}
-
-/** Download a file that already exists on the server. The browser writes it to disk
- *  as it arrives (a database backup does not fit in a tab's memory) and shows the
- *  progress. The first byte is asked for beforehand, so a refusal or a deleted file
- *  is an error on the page and not a saved error message. */
-async function saveStream(path: string, filename: string): Promise<void> {
-  await send("GET", path, { headers: { Range: "bytes=0-0" }, expect: "blob" });
-  clickDownload(`${API_BASE}${path}`, filename);
-}
-
-function stampToday(): string {
-  return new Date().toISOString().slice(0, 10).replace(/-/g, "");
-}
-
-/** Download a canned report in a chosen streaming format. Uses a blob fetch so
- *  the streamed body is saved, not rendered. The query comes from
- *  ``reportQuery`` (B2): ``limit`` only for a capped report, so an uncapped
- *  report's file holds the whole result, not one page. ``signal`` cancels a
- *  multi-minute stream. */
+/** Download a canned report in a chosen streaming format, streamed to disk
+ *  after a probe. The query comes from ``reportQuery`` (B2): ``limit`` only for
+ *  a capped report. ``signal`` cancels the probe (once the browser has the
+ *  download, its own download UI cancels it). */
 export async function downloadReport(
   meta: ReportQueryMeta & { id: string },
   format: ExportFormat,
   opts: { libraryId?: string; thresholdDays?: number | null } = {},
   signal?: AbortSignal,
 ): Promise<void> {
-  const q = reportQuery(buildReportQuery(meta, { ...opts, mode: "export" }));
-  const sep = q ? "&" : "?";
-  await saveBlob(
-    `/reports/${meta.id}${q}${sep}format=${format}`,
-    `filearr-${meta.id}-${stampToday()}.${format}`,
-    signal,
-  );
+  await streamDownload(reportDownload(meta, format, opts, new Date()), signal);
 }
 
 // --------------------------------------------------------------------------- //
@@ -2454,9 +2458,9 @@ export const listExports = (signal?: AbortSignal) =>
 
 export const getExport = (id: string) => request<ReportExport>(`/exports/${id}`);
 
-/** Fetch a finished export artifact and save it as a file. */
+/** Download a finished export artifact, streamed to disk after a probe. */
 export async function downloadExport(ex: ReportExport): Promise<void> {
-  await saveStream(`/exports/${ex.id}/download`, `filearr-export-${ex.id}.${ex.format}`);
+  await streamDownload(exportDownload(ex));
 }
 
 // ---- Scheduled reports (P11-T9) ----
@@ -2909,10 +2913,9 @@ export async function downloadCustomReport(
   format: ExportFormat,
   signal?: AbortSignal,
 ): Promise<void> {
-  // The server sets a safe Content-Disposition filename; the client name is only
-  // a friendly default (sanitised for the filesystem).
-  const safe = name.replace(/[^\w.-]+/g, "_") || "report";
-  await saveBlob(`/custom-reports/${id}/run?format=${format}`, `filearr-${safe}-${stampToday()}.${format}`, signal);
+  // The server's Content-Disposition filename wins; the client name is only the
+  // anchor's fallback (sanitised for the filesystem).
+  await streamDownload(customReportDownload(id, name, format, new Date()), signal);
 }
 
 // --------------------------------------------------------------------------- //
@@ -3422,65 +3425,6 @@ export const listAgentCommands = (
 
 export const cancelAgentCommand = (id: string) =>
   request<AgentCommandOut>(`/agent-commands/${id}/cancel`, { method: "POST" });
-
-// --------------------------------------------------------------------------- //
-// P10-T12 — central agent share-maps (admin CRUD, user-mandated). Define how a  //
-// path on an agent maps to a network share so an agent-hosted file still gets a  //
-// network-open link when the agent can't self-report one (P10-T11). Longest-     //
-// local_prefix-wins resolution; an agent-scoped rule outranks a global one.      //
-// All behind the agents feature gate; mutations require admin scope.             //
-// --------------------------------------------------------------------------- //
-export interface ShareLocationOut {
-  url: string | null;
-  unc: string | null;
-}
-
-export interface AgentShareMapOut {
-  id: string;
-  agent_id: string | null; // null = any agent (global fallback)
-  library_id: string | null;
-  local_prefix: string;
-  share_prefix: string;
-  unc: string | null;
-  storage_type: string | null;
-  host: string | null;
-  created_at: string;
-  updated_at: string;
-  location: ShareLocationOut; // both-format preview of local_prefix itself
-}
-
-export interface AgentShareMapCreate {
-  library_id?: string | null;
-  local_prefix: string;
-  share_prefix: string;
-  unc?: string | null;
-  storage_type?: string | null;
-  host?: string | null;
-}
-
-export const listAgentShareMaps = (agentId?: string) =>
-  request<AgentShareMapOut[]>(
-    `/agent-share-maps?${new URLSearchParams(agentId ? { agent_id: agentId } : {})}`,
-  );
-
-export const createAgentShareMap = (agentId: string, body: AgentShareMapCreate) =>
-  request<AgentShareMapOut>(`/agents/${agentId}/share-maps`, {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
-
-export const updateAgentShareMap = (
-  id: string,
-  patch: Partial<AgentShareMapCreate>,
-) =>
-  request<AgentShareMapOut>(`/agent-share-maps/${id}`, {
-    method: "PATCH",
-    body: JSON.stringify(patch),
-  });
-
-export async function deleteAgentShareMap(id: string): Promise<void> {
-  await send("DELETE", `/agent-share-maps/${id}`, { expect: "none" });
-}
 
 // --------------------------------------------------------------------------- //
 // W6-D4 — agent management page: fleet summary tallies, config-group CRUD +     //

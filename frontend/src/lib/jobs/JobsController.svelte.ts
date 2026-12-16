@@ -6,13 +6,14 @@
 // of them when the shell goes away.
 //
 // UI-T10 — live job-system dashboard. Polls ONE composite endpoint
-// (`/system/jobs/summary`) every 4s, but ONLY while this tab is actually
+// (`/system/jobs/summary`) every 4s while any job runs or is queued, else
+// every 15s (P10 ruling 13, jobsPollInterval), ONLY while this tab is actually
 // visible (document.visibilityState) so a backgrounded tab never hammers the
-// API. The poll adds only the parts the visible sub renders (jobsParts.ts); a
+// API; a failing summary backs the poll off (polling.ts). The poll adds only the parts the visible sub renders (jobsParts.ts); a
 // forced refresh after an action loads every part.
 
 import { getContext, setContext } from "svelte";
-import { usePolling, type Poller } from "../polling";
+import { pollResult, usePolling, type Poller } from "../polling";
 import { assessBackup, startTrack, type BackupFetch, type BackupTrack } from "../backupTrack";
 import { latest } from "../latest";
 import { refreshGate, type RefreshOpts } from "../refreshGate";
@@ -20,7 +21,14 @@ import { pushSample, queueEta as etaFor, rateOf, type RateSample } from "../jobs
 import { intOrNull } from "../numInput";
 import { cronProblem } from "../scheduleNext";
 import { canSeePanel, type PanelKey } from "../access";
-import { partsForSub, refreshParts, type JobsPart, type RefreshKind } from "../jobsParts";
+import {
+  JOBS_BUSY_POLL_MS,
+  jobsPollInterval,
+  partsForSub,
+  refreshParts,
+  type JobsPart,
+  type RefreshKind,
+} from "../jobsParts";
 import { focusPanel, focusRowButton } from "../rowPanel";
 import { confirm, promptText } from "../ui";
 import type { JobsSub } from "../routes";
@@ -47,7 +55,8 @@ import {
   errorStatus,
 } from "../api";
 
-export const POLL_MS = 4000;
+/** The busy poll period (the idle one is longer: jobsPollInterval). */
+export const POLL_MS = JOBS_BUSY_POLL_MS;
 // Fixed display order for the queue cards (matches the worker's queue names).
 // `thumbs` sits after `index` (the thumbnail-creation monitor). Any OTHER queue
 // the backend reports (embed / alerts / exports / a future queue) is appended
@@ -572,6 +581,16 @@ export class JobsController {
     }
   });
 
+  /** The poller's call: a refresh in which any part failed that reports
+   *  through `error` (the summary, or the failures page: both throw inside
+   *  the gate's try) rejects, so the poller counts it towards its error
+   *  backoff. Maintenance is best-effort (swallowed, 30 s throttle) and
+   *  backups keep their own `backupsError`; neither counts. refresh() itself
+   *  never rejects; the page shows `error`. */
+  #poll(): Promise<void> {
+    return pollResult(this.refresh(), () => this.error);
+  }
+
   refresh(opts: RefreshOpts = {}): Promise<void> {
     if (opts.force) this.#wantFull = true;
     return this.#gate(opts);
@@ -710,8 +729,11 @@ export class JobsController {
       this.#shownSub = sub;
       void this.refresh();
       // Poll only while the tab is the visible foreground document; the helper
-      // also refreshes immediately when the tab is brought back.
-      this.#poller = usePolling(() => this.refresh(), POLL_MS);
+      // also refreshes immediately when the tab is brought back. The period
+      // is read from the latest summary before every tick (busy 4 s / idle
+      // 15 s); the poll goes through the same gate, so forced full runs and
+      // the per-sub parts are untouched by the cadence.
+      this.#poller = usePolling(() => this.#poll(), () => jobsPollInterval(this.summary));
       return;
     }
     if (sub === this.#shownSub) return;

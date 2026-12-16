@@ -24,6 +24,16 @@ _CSP = (
 )
 
 
+#: The manual and the API pages have inline scripts, but load nothing from elsewhere:
+#: a script from another host would run with the signed-in person's session.
+_DOCS_CSP = "script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; "
+_DOCS_PAGES = ("/api/docs", "/api/llm/v1/docs")
+
+
+def _is_docs(path: str) -> bool:
+    return path in _DOCS_PAGES or path == "/docs" or path.startswith("/docs/")
+
+
 class _ConsoleFiles(StaticFiles):
     def file_response(self, full_path, stat_result, scope, status_code=200) -> Response:
         response = super().file_response(full_path, stat_result, scope, status_code)
@@ -56,8 +66,10 @@ def console_app(directory: str = "static") -> ASGIApp:
 class SecurityHeadersMiddleware:
     """Headers that are right for every response. Header-only: nothing is buffered."""
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, *, cdn_docs: bool = False) -> None:
         self.app = app
+        #: A dev checkout without a build takes Swagger from a CDN.
+        self.cdn_docs = cdn_docs
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -69,8 +81,15 @@ class SecurityHeadersMiddleware:
                 headers = MutableHeaders(scope=message)
                 headers.setdefault("x-content-type-options", "nosniff")
                 headers.setdefault("referrer-policy", "same-origin")
+                headers.setdefault("cross-origin-opener-policy", "same-origin")
                 headers.setdefault(
-                    "content-security-policy", f"frame-ancestors {frame_ancestors()}"
+                    "permissions-policy",
+                    "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+                )
+                docs = not self.cdn_docs and _is_docs(scope.get("path", ""))
+                headers.setdefault(
+                    "content-security-policy",
+                    f"{_DOCS_CSP if docs else ''}frame-ancestors {frame_ancestors()}",
                 )
             await send(message)
 

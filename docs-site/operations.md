@@ -111,6 +111,30 @@ Every `docker compose exec -T postgres psql …` / `docker compose exec app …`
 elsewhere in this guide maps to `docker exec filearr-postgres psql …` /
 `docker exec filearr …` on Unraid.
 
+## The Health page {#health-page}
+
+**Health** (administrators) lists what needs attention, with the reason, since when, and a
+link to the page where you deal with it. The number beside **Health** in the navigation
+is the number of findings: red when something is not working, yellow when it can wait.
+
+| Check | It speaks up when |
+|---|---|
+| Background work | the worker is not running, a nightly task failed, or maintenance mode is on |
+| Search | the search server does not answer, refused updates, or differs from the database by more than 1 % |
+| Scans | the last full scan of a library failed, or a scheduled scan did not start |
+| Agents | an agent has been offline for 2 days (red after 7), cannot renew its certificate, undid an update, or sends no changes |
+| Storage | a disk is below its free-space limit |
+| Backups | there is none, a scheduled one was not made, or the newest is over a week old |
+| File reading | 1 % or more of a library's files (and at least 100) could not be read |
+| Alerts | nobody is told about failed scans, low disk space or offline agents, or alerts could not be delivered |
+| Encryption keys | a key no longer matches the stored data |
+
+A check that could not run says **Unknown**; it is never counted as OK. The checks run
+about once a minute while a console is open, and **Check now** runs them at once. Revoke an
+agent whose machine is gone, and it is no longer listed. Scripts can read the same result
+from `GET /api/v1/system/health-checks` with an admin key. The page needs an open browser:
+to be told when nobody is looking, set up [alerts](alerts.md).
+
 ## Maintenance schedules (Jobs page) {#maintenance-schedules}
 
 The **Scheduled maintenance** panel on the Jobs page lists every housekeeping

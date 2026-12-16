@@ -54,6 +54,9 @@ llm_app = FastAPI(
         "Role-gated tool facade for LLM clients. Authenticate with an LLM "
         "API key: 'Authorization: Bearer <key>'."
     ),
+    # FastAPI's own pages load from a CDN; main.create_app() serves /docs instead.
+    docs_url=None,
+    redoc_url=None,
 )
 
 _SEARCH_ACTION = "search_metadata"

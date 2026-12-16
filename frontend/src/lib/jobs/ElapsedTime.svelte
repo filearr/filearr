@@ -15,7 +15,8 @@
   $effect(() => {
     if (end != null) return;
     now = Date.now();
-    const ticker = usePolling(() => (now = Date.now()), 1000);
+    // A local clock: no jitter and no backoff (it never touches the network).
+    const ticker = usePolling(() => (now = Date.now()), 1000, { fixedCadence: true });
     return () => ticker.stop();
   });
 </script>

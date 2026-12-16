@@ -92,7 +92,7 @@
             checked={c.newGroupNames.includes(g.name)}
             onchange={(e) => c.toggleMintGroup(g.name, e.currentTarget.checked)} />
         {:else}
-          {#if c.loaded}
+          {#if c.partLoaded("groups")}
             <span class="text-muted">No groups beyond Global — the agent enrolls into the fleet-wide baseline.</span>
           {:else}
             <!-- One group chip's shape until the groups arrive, so the row
@@ -209,7 +209,7 @@
   <!-- A floor on the table from md while it loads (CLS): one token row is about the
        loading row's height. -->
   <DataTable
-    class="mt-1 {c.loaded ? '' : 'md:min-h-20'}"
+    class="mt-1 {c.partLoaded("tokens") ? '' : 'md:min-h-20'}"
     caption="Enrollment tokens"
     captionHidden
     columns={[
@@ -221,6 +221,6 @@
     ]}
     rows={c.tokens}
     rowKey={(t) => t.token_hash}
-    loading={!c.loaded}
+    loading={!c.partLoaded("tokens")}
     emptyMessage="No enrollment tokens. Mint one above to enrol an agent." />
 </div>

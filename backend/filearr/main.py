@@ -124,23 +124,33 @@ def create_app() -> FastAPI:
     # immutable.
     swagger_local = Path("static/swagger-ui/swagger-ui-bundle.js").is_file()
 
-    @app.get("/api/docs", include_in_schema=False)
-    async def api_docs():
-        asset_kwargs = (
-            {
-                "swagger_js_url": "/swagger-ui/swagger-ui-bundle.js",
-                "swagger_css_url": "/swagger-ui/swagger-ui.css",
-                "swagger_favicon_url": "/favicon.ico",
-            }
-            if swagger_local
-            else {}
-        )
+    asset_kwargs = (
+        {
+            "swagger_js_url": "/swagger-ui/swagger-ui-bundle.js",
+            "swagger_css_url": "/swagger-ui/swagger-ui.css",
+            "swagger_favicon_url": "/favicon.ico",
+        }
+        if swagger_local
+        else {}
+    )
+
+    def swagger_page(openapi_url: str, title: str):
         return get_swagger_ui_html(
-            openapi_url="/api/openapi.json",
-            title=f"{app.title} - API docs",
+            openapi_url=openapi_url,
+            title=f"{title} - API docs",
             oauth2_redirect_url=None,
             **asset_kwargs,
         )
+
+    @app.get("/api/docs", include_in_schema=False)
+    async def api_docs():
+        return swagger_page("/api/openapi.json", app.title)
+
+    # Registered before the mount below, which would otherwise answer it.
+    @app.get("/api/llm/v1/docs", include_in_schema=False)
+    async def llm_docs():
+        return swagger_page("/api/llm/v1/openapi.json", "Filearr LLM tools")
+
     # Rotated session cookies ride EVERY response (204s, downloads, SSE, error
     # responses) — pure ASGI, header-only, never buffers a body. See
     # security.SessionCookieMiddleware.
@@ -152,7 +162,7 @@ def create_app() -> FastAPI:
     from filearr.origin_check import OriginCheckMiddleware
 
     app.add_middleware(OriginCheckMiddleware)
-    app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(SecurityHeadersMiddleware, cdn_docs=not swagger_local)
     if settings.environment == "development":
         app.add_middleware(
             CORSMiddleware,
