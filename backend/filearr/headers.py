@@ -203,7 +203,7 @@ def security_headers(
 # Inline-script hashing                                                        #
 # --------------------------------------------------------------------------- #
 
-_SCRIPT_RE = re.compile(r"<script\b([^>]*)>(.*?)</script\s*>", re.S | re.I)
+_SCRIPT_RE = re.compile(r"<script\b([^>]*)>(.*?)</script\b[^>]*>", re.S | re.I)
 _TYPE_RE = re.compile(r"""\btype\s*=\s*["']?([^"'\s>]+)""", re.I)
 _JS_TYPES = {"", "module", "text/javascript", "application/javascript"}
 

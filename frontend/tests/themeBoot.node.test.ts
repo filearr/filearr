@@ -104,7 +104,7 @@ test("index.html: theme-boot.js is a blocking external script before any stylesh
   assert.ok(boot > 0 && boot < INDEX.indexOf("</head>"));
   const css = INDEX.search(/<link[^>]+rel="stylesheet"/);
   assert.ok(css === -1 || boot < css);
-  for (const m of INDEX.matchAll(/<script\b([^>]*)>/g)) assert.match(m[1], /\bsrc=/, `inline script: ${m[0]}`);
+  for (const m of INDEX.matchAll(/<script\b([^>]*)>/gi)) assert.match(m[1], /\bsrc=/, `inline script: ${m[0]}`);
 });
 
 test("index.html: color-scheme meta and paired theme-color metas use the --surface values", () => {

@@ -489,7 +489,7 @@ async def test_middleware_keeps_a_route_set_cache_control(site):
         assert r.headers["x-content-type-options"] == "nosniff"
 
 
-_SCRIPT_RE = re.compile(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", re.S)
+_SCRIPT_RE = re.compile(r"<script\b(?![^>]*\bsrc\s*=)[^>]*>(.*?)</script\b[^>]*>", re.S | re.I)
 
 
 def _sha(s: str) -> str:
