@@ -57,6 +57,7 @@ async def db(pg, monkeypatch):
         return None
 
     monkeypatch.setattr(index_sync.sync_items, "defer_async", _noop_defer)
+    monkeypatch.setattr(index_sync, "queue_for_search", _noop_defer)
     # Keep extract_item on the direct path: no staged reschedule gate, no thumbnail
     # ride-along defer (irrelevant to the metadata assertions here).
     settings = get_settings()

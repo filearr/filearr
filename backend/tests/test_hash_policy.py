@@ -422,19 +422,18 @@ async def _run_extract(Session, item_id):
     import filearr.tasks.index_sync as index_sync
 
     orig_session = extract_mod.SessionLocal
-    orig_defer = index_sync.sync_items.defer_async
+    orig_queue = index_sync.queue_for_search
     extract_mod.SessionLocal = Session
 
     async def _noop_defer(**_kw):
         return None
 
-    index_sync.sync_items.defer_async = _noop_defer
+    index_sync.queue_for_search = _noop_defer
     try:
         await extract_mod.extract_item(item_id)
     finally:
         extract_mod.SessionLocal = orig_session
-        index_sync.sync_items.defer_async = _noop_defer  # leave patched harmlessly
-        index_sync.sync_items.defer_async = orig_defer
+        index_sync.queue_for_search = orig_queue
 
 
 @pytest.fixture

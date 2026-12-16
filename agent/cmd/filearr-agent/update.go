@@ -67,6 +67,7 @@ func newUpdater(certStore *enroll.CertStore, dataDir, centralURL, agentID string
 		// re-exec (and could end up running two instances). Interactive `run` keeps
 		// the historic self-re-exec path.
 		ServiceManaged: serviceManaged,
+		Contact:        syncStatus.updateContact,
 		// Containerized agents (Docker/Unraid) update by image pull: never
 		// swap the binary in place — central also suppresses the offer once
 		// it has seen the `container` capability on a command poll.

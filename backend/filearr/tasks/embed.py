@@ -74,9 +74,9 @@ async def embed_item(item_id: str) -> bool:
         item.metadata_ = {**item.metadata_, EMBEDDING_KEY: vec, FINGERPRINT_KEY: fp}
         await session.commit()
 
-    from filearr.tasks.index_sync import sync_items
+    from filearr.tasks.index_sync import queue_for_search
 
-    await sync_items.defer_async(item_ids=[item_id])
+    await queue_for_search(item_ids=[item_id])
     return True
 
 
@@ -101,7 +101,15 @@ async def _outstanding_embed_jobs(session) -> int:
     )
 
 
-@proc_app.task(queue="embed", name="filearr.tasks.embed.embed_missing", retry=2)
+@proc_app.task(
+    queue="embed",
+    name="filearr.tasks.embed.embed_missing",
+    # No retry: it runs again in 10 minutes. Runs used to pile up behind a
+    # long embed queue, then start together: each found the queue empty and queued
+    # the same items (seen live: 16 runs in one second, 80,000 jobs for 5,000 items).
+    lock="embed-missing",
+    queueing_lock="embed-missing",
+)
 async def embed_missing() -> int:
     """Backfill embeddings for active items lacking a CURRENT-fingerprint vector,
     capped at ``FILEARR_EMBED_BACKFILL_BATCH`` per run (P3-T8).
@@ -148,8 +156,10 @@ async def embed_missing() -> int:
         queue=settings.queue_embed,
         priority=settings.embed_priority,
     )
-    for iid in rows:
-        await deferrer.defer_async(item_id=str(iid))
+    for start in range(0, len(rows), 1000):
+        await deferrer.batch_defer_async(
+            *({"item_id": str(iid)} for iid in rows[start : start + 1000])
+        )
     if rows:
         logger.info("embed_missing: deferred %d embed_item job(s)", len(rows))
     return len(rows)

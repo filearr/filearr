@@ -487,16 +487,27 @@ command. Attaching releases to the config tier engine (§9.3) is a roadmap item.
    `confirmed_count` and a per-agent `agent_version` rollup — the §6.3 "which
    version has each agent confirmed" query. An agent reports its running version
    on every manifest poll; that report IS the confirmed-version signal (a polling
-   agent has, by definition, booted + passed its 60s health window).
+   agent has, by definition, booted and passed its trial, §8.3).
 6. **Widen** by moving machines into the enabled group, or by flipping the
    Global `auto_update` back on once the first wave is healthy.
 
 ### 8.3 Rollback semantics
 
-A newly-swapped binary is on trial: the agent writes a boot-counter, then on each
-launch runs a 60s health window (local index opens + a central contact succeeds
-or fails cleanly, no panic). On pass it clears the counter, deletes the `.old`
-binary, and confirms its version. If the new binary crashes through **3 launch
+A newly-swapped binary is on trial. It must run for 60 seconds without crashing,
+and then central must accept a request from it. Only then does the agent delete
+the `.old` binary and confirm its version.
+
+* **Central is down, busy or out of reach:** the trial stays open and the old
+  binary is kept. An offline agent is never rolled back for being offline.
+* **Central is there but keeps refusing the new version for 15 minutes** (failed
+  sign-in, failed TLS, rejected requests): the agent restores the previous binary
+  and restarts into it.
+
+After a rollback the agent does not install that version again by itself. The
+Agents page shows **update undone** with the reason; the per-agent update button
+or `filearr-agent update` tries it once more. A newer version installs normally.
+
+If the new binary crashes through **3 launch
 attempts** without ever passing, the next launch **automatically restores the
 previous binary** and re-execs it (systemd-boot boot-assessment pattern, research
 §5.3). Run the agent under a service manager with restart-on-failure (systemd
@@ -1199,7 +1210,10 @@ Semantics and safety:
 - The schedule re-resolves every tick from the cached policy: a policy edit
   applies within ~a minute of the next poll — no service restart.
 - One scan at a time: a fire that lands while the previous scan is still
-  running is skipped (logged), never queued or overlapped.
+  running is skipped (logged), never queued or overlapped. This holds between
+  processes too: a scan started by hand, or one left over from before a restart,
+  holds `scan.lock` in the data folder, and a second scan ends with "another scan
+  is already running on this machine". The lock goes away with its process.
 - **Containers are unaffected by default**: the Docker entrypoint keeps its
   own `FILEARR_AGENT_SCAN_INTERVAL` loop and the in-daemon scheduler stays
   off unless policy/env arms it — do not enable both, or you'll double-scan.

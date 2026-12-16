@@ -50,6 +50,8 @@ async def test_security_headers(console, monkeypatch):
     async with console as c:
         csp = (await c.get("/")).headers["content-security-policy"]
         assert "script-src 'self';" in csp and "frame-ancestors 'self'" in csp
+        # The map's optional background tiles come from a host each person picks.
+        assert "img-src 'self' data: blob: https:;" in csp and "connect-src 'self';" in csp
         # The manual and Swagger run inline scripts; every response still says who
         # may frame it and how to treat its type.
         for path in ("/docs/", "/api/docs", "/api/v1/nope"):

@@ -248,6 +248,27 @@ updates. To read those files, use an elevated prompt.
 - Downloads of backups and stored exports go straight to disk and show the
   browser's own progress.
 
+## Upgrading: faster search updates and safer agents {#release-agent-safety}
+
+- **Search updates are written in batches.** Each extracted file used to wait for its
+  own search update, which on a large catalog kept nearly every worker slot waiting.
+  Large retries, first scans and the semantic backfill finish much sooner. The change
+  adds one small table; nothing needs rebuilding.
+- **The semantic backfill no longer queues the same items several times over.**
+  Duplicate jobs left from before the upgrade finish quickly, since each finds its
+  item already done.
+- **New alert: System: agent certificate expiring.** It fires when an agent cannot
+  renew its certificate and less than 12 hours are left. Like the other system alerts
+  it starts disabled: attach a channel and enable it under **Alerts**.
+- **Agent updates are checked against the server.** A new agent version is kept only
+  once the server has accepted a request from it. If the server keeps refusing it for
+  15 minutes, the agent goes back to the previous version and the Agents page shows
+  **update undone**. This applies from the next agent update on.
+- **An agent runs one scan at a time**, including scans started by hand.
+- **The map's background tiles work again.** The previous release blocked them in the
+  browser for everyone who had turned them on. A tile server of your own has to use
+  `https://`, or share its address with Filearr.
+
 ## Migration behavior (Alembic)
 
 The bootstrap, `scripts/init_db.py`, is **idempotent** and handles every state:

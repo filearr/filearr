@@ -451,6 +451,7 @@ async def env(pg_uri, tmp_path, monkeypatch):
     import filearr.tasks.thumbs as thumbs_mod
 
     monkeypatch.setattr(extract_mod, "SessionLocal", maker)
+    monkeypatch.setattr("filearr.tasks.index_sync.SessionLocal", maker)
     monkeypatch.setattr(thumbs_mod, "SessionLocal", maker)
 
     get_settings.cache_clear()

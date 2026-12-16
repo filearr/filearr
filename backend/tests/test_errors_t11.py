@@ -200,6 +200,7 @@ async def test_per_run_counter_increments_atomically(wired, monkeypatch):
         return None
 
     monkeypatch.setattr(index_sync.sync_items, "defer_async", _noop)
+    monkeypatch.setattr(index_sync, "queue_for_search", _noop)
 
     lib = await _mk_library(maker)
     async with maker() as s:
@@ -246,6 +247,7 @@ async def test_extract_error_is_sanitized_in_metadata(wired, monkeypatch):
         return None
 
     monkeypatch.setattr(index_sync.sync_items, "defer_async", _noop)
+    monkeypatch.setattr(index_sync, "queue_for_search", _noop)
 
     lib = await _mk_library(maker)
     iid = await _mk_item(maker, lib, "c.mp4")

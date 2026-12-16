@@ -21,6 +21,7 @@ from sqlalchemy import (
     Identity,
     Index,
     Integer,
+    Sequence,
     SmallInteger,
     Text,
     UniqueConstraint,
@@ -691,6 +692,23 @@ class CustomField(Base):
     required: Mapped[bool] = mapped_column(server_default=text("false"))  # display-only hint (R3)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()")
+    )
+
+
+search_pending_seq = Sequence("search_pending_seq", metadata=Base.metadata)
+
+
+class SearchPending(Base):
+    """An item whose search document must be written again. One row per item, however
+    often it changes; ``seq`` moves on with every change, so the writer can tell that
+    the item changed once more while it was being written. No foreign key: a row for
+    a deleted item is simply dropped when its turn comes."""
+
+    __tablename__ = "search_pending"
+
+    item_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    seq: Mapped[int] = mapped_column(
+        BigInteger, search_pending_seq, server_default=search_pending_seq.next_value(), index=True
     )
 
 

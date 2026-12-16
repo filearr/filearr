@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/filearr/filearr/agent/internal/outbox"
 	"github.com/filearr/filearr/agent/internal/pathspec"
 	"github.com/filearr/filearr/agent/internal/reconcile"
+	"github.com/filearr/filearr/agent/internal/update"
 )
 
 // Command-poller env fallbacks (flags are not plumbed for this loop — it is a
@@ -36,7 +38,7 @@ const (
 // stat_check / rehash_check against local disk, reusing the shared bearer-auth +
 // mTLS HTTP client. It returns a done-channel so the daemon waits for a clean
 // stop, mirroring startReplication / startPoller.
-func startCommandPoller(ctx context.Context, dataDir string, idx *index.Store, certStore *enroll.CertStore, centralURL, agentID string, httpClient *http.Client, onAuthError func(), updTrigger updateTriggerFn, ops *opState, sup *reconcile.Supervisor) <-chan struct{} {
+func startCommandPoller(ctx context.Context, dataDir string, idx *index.Store, certStore *enroll.CertStore, centralURL, agentID string, httpClient *http.Client, onAuthError func(), updTrigger updateTriggerFn, ops *opState, sup *reconcile.Supervisor, renewal func() enroll.RenewStatus) <-chan struct{} {
 	log := newLogger()
 	poller := commands.NewPoller(commands.Config{
 		BaseURL:      centralURL,
@@ -58,7 +60,7 @@ func startCommandPoller(ctx context.Context, dataDir string, idx *index.Store, c
 		// stores on the agent row and the console renders per agent — plus the
 		// running version, so central stays current even when the self-update
 		// subsystem (the historical version channel) is disabled.
-		Health:       agentHealthProvider(idx, dataDir, time.Now(), ops),
+		Health:       agentHealthProvider(idx, dataDir, time.Now(), ops, renewal),
 		Version:      Version,
 		MaxCommands:  envInt(envCommandPollMax, 10),
 		Interval:     envDuration(envCommandPollInterval, 60*time.Second),
@@ -130,7 +132,7 @@ func startCommandPoller(ctx context.Context, dataDir string, idx *index.Store, c
 // read simply omits its key; the poll must never depend on health assembly.
 // Central stores the map VERBATIM (size-capped) with an arrival stamp; the
 // fleet console renders it per agent.
-func agentHealthProvider(idx *index.Store, dataDir string, startedAt time.Time, ops *opState) func(ctx context.Context) map[string]any {
+func agentHealthProvider(idx *index.Store, dataDir string, startedAt time.Time, ops *opState, renewal func() enroll.RenewStatus) func(ctx context.Context) map[string]any {
 	readJSON := func(name string) map[string]any {
 		b, err := os.ReadFile(filepath.Join(dataDir, name))
 		if err != nil {
@@ -162,6 +164,27 @@ func agentHealthProvider(idx *index.Store, dataDir string, startedAt time.Time, 
 			if ops.LocalScanPaused() {
 				h["local_scan_paused"] = true
 			}
+		}
+		// Central warns from these while the agent can still talk to it: once the
+		// certificate has lapsed there is no more word from here.
+		if renewal != nil {
+			st := renewal()
+			if !st.NotAfter.IsZero() {
+				h["cert_not_after"] = st.NotAfter.UTC().Format(time.RFC3339)
+			}
+			if !st.FailingSince.IsZero() {
+				h["cert_renew_failing_since"] = st.FailingSince.UTC().Format(time.RFC3339)
+				msg := st.LastError
+				if len(msg) > 300 {
+					msg = strings.ToValidUTF8(msg[:300], "")
+				}
+				h["cert_renew_error"] = msg
+			}
+		}
+		// What this machine rolled back, so "why is it still on the old version"
+		// has an answer in the console.
+		if rej := update.LoadRejected(dataDir); rej != nil {
+			h["update_rejected"] = map[string]any{"version": rej.Version, "reason": rej.Reason}
 		}
 		// Local schedule overrides / local root edits: an operator changed this
 		// agent's setup ON THE MACHINE (under the local_* permissions), so the

@@ -55,9 +55,8 @@ async def test_retry_cap_map_matches_source_constants():
         == MEILI_RETRY_MAX_ATTEMPTS
     )
 
-    # embed tasks are decorated with a literal ``retry=2`` (no named constant).
+    # decorated with a literal ``retry=2`` (no named constant).
     assert TASK_RETRY_CAPS["filearr.tasks.embed.embed_item"] == 2
-    assert TASK_RETRY_CAPS["filearr.tasks.embed.embed_missing"] == 2
 
 
 async def test_retry_cap_for_lookups():

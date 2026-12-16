@@ -1,6 +1,6 @@
 <script lang="ts">
   import { fmtDateTime } from "../format";
-  import { actionGate, commandRow, lastSeenText, onlineState, type CommandRow } from "../agentsFleet";
+  import { actionGate, certWarning, commandRow, lastSeenText, onlineState, rejectedUpdate, type CommandRow } from "../agentsFleet";
   import {
     Alert,
     Badge,
@@ -61,6 +61,7 @@
       }
       if (typeof h.outbox_pending === "number") lines.push(`replication backlog ${h.outbox_pending} event${h.outbox_pending === 1 ? "" : "s"}`);
       if (typeof h.index_items === "number") lines.push(`local index ${h.index_items.toLocaleString()} items`);
+      if (typeof h.cert_not_after === "string") lines.push(`certificate valid until ${fmtDateTime(h.cert_not_after)}`);
       const scan = h.scan as Record<string, unknown> | undefined;
       if (scan && typeof scan.status === "string") {
         lines.push(`scan: ${scan.status}${typeof scan.seen === "number" ? ` (${scan.seen} seen)` : ""}`);
@@ -230,6 +231,8 @@
 
 {#snippet agentOnlineCell(a: AgentOut)}
   {@const online = onlineState(a)}
+  {@const cert = a.status === "active" ? certWarning(a.health, online === "online", c.now) : null}
+  {@const rej = rejectedUpdate(a.health)}
   <div class="flex flex-wrap items-center gap-1" title={healthTitle(a)}>
     <!-- Offline only matters for an active agent; a pending or revoked one is
          expected to be offline, and its Status badge already says why. -->
@@ -237,6 +240,12 @@
     <span
       class="text-xs tabular-nums text-muted"
       title="Last heartbeat: every authenticated request from the agent (command poll ~60s, update poll, replication) refreshes it.">{lastSeenText(a.last_seen_at, c.now)}</span>
+    {#if cert}
+      <span title={cert.title}><Badge tone={cert.tone}>{cert.label}</Badge></span>
+    {/if}
+    {#if rej}
+      <span title="This agent installed {rej.version} and went back to its previous version{rej.reason ? `: ${rej.reason}` : ''}. It will not install {rej.version} again by itself; “Update now” tries it once more."><Badge tone="warn">update undone</Badge></span>
+    {/if}
     {#if a.health?.suspended}
       <span title="Operator-suspended: this agent is not scanning or replicating (self-reported at its last check-in). It still polls for commands — resume it with the actions on the right."><Badge tone="warn">suspended</Badge></span>
     {/if}

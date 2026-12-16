@@ -535,6 +535,7 @@ async def test_extract_reschedules_while_scan_walks(env, tmp_path, monkeypatch):
         return None
 
     monkeypatch.setattr(index_sync.sync_items, "defer_async", _noop)
+    monkeypatch.setattr(index_sync, "queue_for_search", _noop)
 
     f = tmp_path / "f.bin"
     f.write_bytes(b"payload")
@@ -565,6 +566,7 @@ async def test_extract_proceeds_when_no_scan_walking(env, tmp_path, monkeypatch)
         return None
 
     monkeypatch.setattr(index_sync.sync_items, "defer_async", _noop)
+    monkeypatch.setattr(index_sync, "queue_for_search", _noop)
 
     f = tmp_path / "g.bin"
     f.write_bytes(b"payload-2")

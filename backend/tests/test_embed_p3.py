@@ -496,6 +496,7 @@ async def test_embed_item_stores_vector_and_syncs(db, monkeypatch):
         synced.append(kw["item_ids"])
 
     monkeypatch.setattr(index_sync.sync_items, "defer_async", _defer)
+    monkeypatch.setattr(index_sync, "queue_for_search", _defer)
 
     lib = await _mk_lib(db)
     iid = await _mk_item(db, lib, "a.pdf")
@@ -548,8 +549,8 @@ async def test_embed_missing_caps_and_skips_current(db, monkeypatch):
     recorded: list = []
 
     class _Deferrer:
-        async def defer_async(self, **kw):
-            recorded.append(kw["item_id"])
+        async def batch_defer_async(self, *jobs):
+            recorded.extend(j["item_id"] for j in jobs)
 
     monkeypatch.setattr(embed_task.proc_app, "configure_task", lambda *a, **k: _Deferrer())
 
@@ -603,8 +604,8 @@ async def test_embed_missing_waits_while_a_full_batch_is_queued(db, monkeypatch)
     recorded: list = []
 
     class _Deferrer:
-        async def defer_async(self, **kw):
-            recorded.append(kw["item_id"])
+        async def batch_defer_async(self, *jobs):
+            recorded.extend(j["item_id"] for j in jobs)
 
     monkeypatch.setattr(embed_task.proc_app, "configure_task", lambda *a, **k: _Deferrer())
     lib = await _mk_lib(db)

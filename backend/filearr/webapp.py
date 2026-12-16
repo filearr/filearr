@@ -13,10 +13,12 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from filearr.config import get_settings
 
 #: The console runs only its own scripts. Inline STYLES are allowed because Svelte
-#: writes ``style=`` attributes; ``blob:`` is for downloads and image previews.
+#: writes ``style=`` attributes; ``blob:`` is for downloads and image previews. Images
+#: may come from any https host: the map's background tiles do, from the server each
+#: person picks (off until they turn it on).
 _CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-    "img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; "
+    "img-src 'self' data: blob: https:; connect-src 'self'; worker-src 'self'; "
     "manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; "
     "frame-ancestors {ancestors}"
 )

@@ -40,6 +40,48 @@ export function liveness(
   return { label: "offline", tone: "danger" };
 }
 
+/** The warning for an agent's certificate, from its own last report; null when all
+ *  is well. A certificate with little time left is normal (that is when it is
+ *  renewed), so only a failing renewal or a lapsed certificate counts. */
+export function certWarning(
+  health: Record<string, unknown> | null | undefined,
+  online: boolean,
+  now: number,
+): { label: string; tone: "warn" | "danger"; title: string } | null {
+  const raw = health?.cert_not_after;
+  const end = typeof raw === "string" ? Date.parse(raw) : NaN;
+  if (Number.isNaN(end)) return null;
+  const failing = typeof health?.cert_renew_failing_since === "string";
+  if (end <= now && !online) {
+    return {
+      label: "certificate expired",
+      tone: "danger",
+      title:
+        `This agent's certificate expired ${fmtDateTime(raw as string)} and it has not been heard from since. ` +
+        "A running agent renews it by itself when it can reach the certificate server. If it stays offline, run " +
+        "\"filearr-agent reissue\" on that machine.",
+    };
+  }
+  if (!failing) return null;
+  const why = typeof health?.cert_renew_error === "string" ? ` Last error: ${health.cert_renew_error}` : "";
+  return {
+    label: "certificate not renewing",
+    tone: "warn",
+    title:
+      `This agent cannot renew its certificate, which expires ${fmtDateTime(raw as string)}. ` +
+      `After that it goes offline. Check that it can reach the certificate server.${why}`,
+  };
+}
+
+/** The version this agent installed and then undid, with the reason. */
+export function rejectedUpdate(
+  health: Record<string, unknown> | null | undefined,
+): { version: string; reason: string } | null {
+  const r = health?.update_rejected as Record<string, unknown> | null | undefined;
+  if (!r || typeof r !== "object" || typeof r.version !== "string") return null;
+  return { version: r.version, reason: typeof r.reason === "string" ? r.reason : "" };
+}
+
 /** The relative "last seen" text, against the page's ticking `now`. */
 export function lastSeenText(iso: string | null, now: number): string {
   return iso ? relTime(iso, now) : "never";

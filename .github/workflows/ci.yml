@@ -245,6 +245,27 @@ jobs:
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/filearr-agent
           CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/filearr-agent
 
+  # Folder permissions, file locks and swapping a running binary behave
+  # differently on Windows, and cross-compiling only proves that they build.
+  agent-windows:
+    name: agent (Windows tests)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: agent/go.mod
+          cache-dependency-path: agent/go.sum
+
+      - name: Test
+        run: go test ./internal/install ./internal/filelock ./internal/update ./internal/enroll
+
   alembic-check:
     name: alembic drift check
     runs-on: ubuntu-latest

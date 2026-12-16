@@ -1,15 +1,20 @@
 """Meilisearch projection sync — the index is disposable and rebuildable."""
 
+import logging
+import time
 import uuid
 
-from sqlalchemy import select
+from procrastinate.exceptions import AlreadyEnqueued
+from sqlalchemy import delete, select, tuple_
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from filearr.config import get_settings
 from filearr.db import SessionLocal, scalars_where_in
-from filearr.models import Item, ItemStatus, Library
+from filearr.models import Item, ItemStatus, Library, SearchPending, search_pending_seq
 from filearr.permission_projection import permission_summary_map
 from filearr.retrying import MEILI_RETRY
 from filearr.search import (
+    MeiliWriteFailed,
     build_doc,
     delete_docs,
     load_projection_defs,
@@ -19,6 +24,8 @@ from filearr.search import (
 )
 from filearr.worker import proc_app
 
+logger = logging.getLogger("filearr.tasks.index_sync")
+
 
 @proc_app.task(
     queue="index",
@@ -27,6 +34,11 @@ from filearr.worker import proc_app
     priority=get_settings().index_priority,  # UI-T14 default lane
 )
 async def sync_items(item_ids: list[str]) -> None:
+    await _write_items(item_ids)
+
+
+async def _write_items(item_ids: list[str]) -> None:
+    """Bring the search documents of ``item_ids`` in line with their rows."""
     async with SessionLocal() as session:
         items = await scalars_where_in(session, select(Item), Item.id, item_ids)
         # P4-T6: facetable/sortable custom fields, loaded once per batch.
@@ -44,6 +56,116 @@ async def sync_items(item_ids: list[str]) -> None:
         # back to active between enqueue and execution would be wrongly purged —
         # a TOCTOU gap. Explicit ids delete exactly what was diffed, nothing else.
         await delete_docs(gone)
+
+
+#: Items per write of the pending list. Vectors make a document several KB.
+PENDING_BATCH = 500
+#: Pause before the next attempt when Meilisearch cannot be reached.
+PENDING_RETRY_SECONDS = 30
+#: A run hands over to a fresh job after this long, so that a long backlog neither
+#: looks like a stuck job nor holds up a worker shutdown.
+PENDING_RUN_SECONDS = 60.0
+
+
+async def queue_for_search(item_ids: list[str]) -> None:
+    """Have the search documents of these items written soon, together with whatever
+    else is waiting.
+
+    For work that handles one item at a time. A job per item held a worker slot each
+    while waiting for Meilisearch, which takes as long for one document as for
+    hundreds: with 1.7M documents nearly every slot sat waiting and extraction ran at
+    35 files a minute. Call it after the commit."""
+    if not item_ids:
+        return
+    async with SessionLocal() as session:
+        stmt = pg_insert(SearchPending).values(
+            # Sorted: two writers must not take the same rows in opposite order.
+            [{"item_id": uuid.UUID(str(i))} for i in sorted(set(map(str, item_ids)))]
+        )
+        await session.execute(
+            stmt.on_conflict_do_update(
+                index_elements=[SearchPending.item_id],
+                set_={"seq": search_pending_seq.next_value()},
+            )
+        )
+        await session.commit()
+    await _defer_pending()
+
+
+async def _defer_pending(in_seconds: int = 0) -> None:
+    # The lock covers waiting jobs only: one that is running may already have read
+    # the list, so an item added now still gets a job of its own.
+    try:
+        job = sync_pending
+        if in_seconds:
+            job = sync_pending.configure(schedule_in={"seconds": in_seconds})
+        await job.defer_async()
+    except AlreadyEnqueued:
+        pass
+
+
+@proc_app.task(
+    queue="index",
+    name="filearr.tasks.index_sync.sync_pending",
+    # No retry: going back to waiting would collide with a job queued meanwhile
+    # under the same lock. It schedules the next attempt itself.
+    lock="search-pending",
+    queueing_lock="search-pending",
+    priority=get_settings().index_priority,
+)
+async def sync_pending() -> int:
+    """Write the waiting search documents, oldest first. Rows leave the list only
+    after their write, so a crash or an unreachable Meilisearch loses nothing."""
+    done = 0
+    stop_at = time.monotonic() + PENDING_RUN_SECONDS
+    while True:
+        async with SessionLocal() as session:
+            rows = (
+                await session.execute(
+                    select(SearchPending.item_id, SearchPending.seq)
+                    .order_by(SearchPending.seq)
+                    .limit(PENDING_BATCH)
+                )
+            ).all()
+        if not rows:
+            return done
+        ids = [str(r.item_id) for r in rows]
+        try:
+            await _write_items(ids)
+        except MeiliWriteFailed as exc:
+            # Meilisearch refused the batch, which one bad document is enough for.
+            # On their own, only that one keeps failing, and it is listed as failed.
+            logger.warning("search write of %d items refused, retrying singly: %s", len(ids), exc)
+            await sync_items.batch_defer_async(*({"item_ids": [i]} for i in ids))
+        except Exception as exc:  # noqa: BLE001 - the rows stay listed
+            logger.warning(
+                "search write of %d items failed, next attempt in %ds: %s",
+                len(ids), PENDING_RETRY_SECONDS, exc,
+            )
+            await _defer_pending(PENDING_RETRY_SECONDS)
+            return done
+        async with SessionLocal() as session:
+            await session.execute(
+                delete(SearchPending).where(
+                    tuple_(SearchPending.item_id, SearchPending.seq).in_(
+                        [(r.item_id, r.seq) for r in rows]
+                    )
+                )
+            )
+            await session.commit()
+        done += len(rows)
+        if time.monotonic() >= stop_at:
+            await _defer_pending()
+            return done
+
+
+async def resume_pending() -> None:
+    """Start the writer if items wait without a job, e.g. because the worker died
+    between listing an item and queueing the job."""
+    async with SessionLocal() as session:
+        waiting = (await session.execute(select(SearchPending.item_id).limit(1))).first()
+    if waiting:
+        await _defer_pending()
 
 
 @proc_app.task(

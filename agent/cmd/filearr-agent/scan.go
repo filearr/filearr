@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/filearr/filearr/agent/internal/agentlog"
 	agentcfg "github.com/filearr/filearr/agent/internal/config"
+	"github.com/filearr/filearr/agent/internal/filelock"
 	"github.com/filearr/filearr/agent/internal/index"
 	"github.com/filearr/filearr/agent/internal/scan"
 	"github.com/filearr/filearr/agent/internal/shares"
@@ -60,6 +62,13 @@ func newShareResolver(dataDir string) *shares.Resolver {
 // records the roots, effective presets, and the content-hash ceiling so a
 // scheduled/`--watch` run reproduces the same walk without re-passing flags.
 const scanConfigName = "scan.json"
+
+// scanLockName is the file whose lock the running scan holds.
+const scanLockName = "scan.lock"
+
+const scanLockRetry = 15 * time.Second
+
+var errScanRunning = errors.New("another scan is already running on this machine")
 
 // indexDBName is the local SQLite catalog under the data dir.
 const indexDBName = "index.db"
@@ -198,7 +207,18 @@ func runScan(args []string) error {
 		ForceEmpty: *forceEmpty,
 	}
 
-	scanAll := func() {
+	scanAll := func() error {
+		// One scanner at a time, across processes: a scan left over from before a
+		// restart, or started by hand, would compare the same folders against its
+		// own older picture of the index and contradict this one.
+		lock, err := filelock.TryAcquire(filepath.Join(cfg.DataDir, scanLockName))
+		if errors.Is(err, filelock.ErrLocked) {
+			return errScanRunning
+		}
+		if err != nil {
+			return err
+		}
+		defer lock.Release()
 		for _, root := range sc.Roots {
 			activeScanRoot.Store(root)
 			started := time.Now().UTC()
@@ -242,15 +262,36 @@ func runScan(args []string) error {
 				DurationSeconds: int64(finished.Sub(started).Seconds()),
 			})
 		}
-	}
-
-	scanAll()
-	if !*watch {
 		return nil
 	}
 
+	if !*watch {
+		return scanAll()
+	}
+	rescanWhenFree(ctx, scanAll, scanLockRetry)
+
 	fmt.Printf("watching %d root(s) (settle %s); Ctrl-C to stop\n", len(sc.Roots), *settle)
-	return watchRoots(ctx, sc.Roots, *settle, scanAll)
+	return watchRoots(ctx, sc.Roots, *settle, func() { rescanWhenFree(ctx, scanAll, scanLockRetry) })
+}
+
+// rescanWhenFree runs a rescan after a change. A busy lock is waited out, not
+// skipped: the running scan may already have passed the folder that changed.
+func rescanWhenFree(ctx context.Context, scan func() error, retry time.Duration) {
+	for {
+		err := scan()
+		if err == nil {
+			return
+		}
+		if !errors.Is(err, errScanRunning) {
+			newLogger().Error("rescan failed", "err", err)
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(retry):
+		}
+	}
 }
 
 // watchRoots runs a settle-coalesced watcher per root, each triggering a full

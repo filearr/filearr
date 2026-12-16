@@ -1,7 +1,7 @@
 """P8-T11: periodic agent-offline + replication-stall monitor.
 
 A single 5-minutely maintenance tick — the diskmon sibling — that evaluates the
-distributed-agent fleet and fires the two SEEDED (disabled-by-default) system
+distributed-agent fleet and fires the three SEEDED (disabled-by-default) system
 alert rules through the existing P8 ops-alert machinery:
 
   1. **"System: agent offline"** (``filearr.alerts.ops.emit_agent_offline``) —
@@ -21,6 +21,11 @@ alert rules through the existing P8 ops-alert machinery:
      batch, then "never started" alerts exactly like "stopped" (a re-enrolled
      agent that silently never resumed was invisible under the old
      guard-out-forever rule — live 2026-08-02).
+  3. **"System: agent certificate expiring"**
+     (``filearr.alerts.ops.emit_agent_certificate``) — a live agent reports that
+     renewing its certificate fails and less than
+     ``FILEARR_AGENT_CERT_ALERT_SECONDS`` (default 12h) is left on it. A short
+     remaining life alone is normal: that is when an agent renews.
 
 Stall is only evaluated for a live agent: an offline agent's replication is
 obviously quiet, and offline is already the (softer) signal — we never double-
@@ -51,7 +56,7 @@ from filearr.worker import proc_app
 
 log = logging.getLogger("filearr.agentmon")
 
-# (kind, agent_id) -> bool  where kind in {"offline", "stall"}. Module-level so a
+# (kind, agent_id) -> bool  where kind in {"offline", "stall", "cert"}. Module-level so a
 # condition that persists across ticks is not re-alerted; reset on worker restart
 # (the alert layer's hourly-window dedup still prevents a storm regardless).
 _STATE: dict[tuple[str, str], bool] = {}
@@ -60,6 +65,18 @@ _STATE: dict[tuple[str, str], bool] = {}
 def _reset_state() -> None:
     """Clear the transition memory (tests)."""
     _STATE.clear()
+
+
+def _health_time(health: dict, key: str) -> datetime | None:
+    """An RFC 3339 time from the agent's own report, or None if it is not one."""
+    raw = health.get(key)
+    if not isinstance(raw, str):
+        return None
+    try:
+        t = datetime.fromisoformat(raw)
+        return t.astimezone(UTC) if t.tzinfo is not None else None
+    except (ValueError, OverflowError):
+        return None
 
 
 async def run_agent_monitor(
@@ -73,7 +90,11 @@ async def run_agent_monitor(
     Returns ``{evaluated, offline, offline_recovered, stalled, stall_recovered}``
     for observability/tests. ``session_factory``/``state`` are injectable for unit
     tests; production uses the app ``SessionLocal`` and the module ``_STATE``."""
-    from filearr.alerts.ops import emit_agent_offline, emit_agent_replication_stall
+    from filearr.alerts.ops import (
+        emit_agent_certificate,
+        emit_agent_offline,
+        emit_agent_replication_stall,
+    )
     from filearr.db import SessionLocal
     from filearr.models import Agent, AgentReplicationLog
 
@@ -84,6 +105,7 @@ async def run_agent_monitor(
 
     offline_after = timedelta(seconds=settings.agent_offline_alert_seconds)
     stall_after = timedelta(seconds=settings.agent_replication_stall_alert_seconds)
+    cert_within = timedelta(seconds=settings.agent_cert_alert_seconds)
 
     result = {
         "evaluated": 0,
@@ -91,6 +113,8 @@ async def run_agent_monitor(
         "offline_recovered": 0,
         "stalled": 0,
         "stall_recovered": 0,
+        "cert_expiring": 0,
+        "cert_recovered": 0,
     }
 
     async with factory() as session:
@@ -173,6 +197,40 @@ async def run_agent_monitor(
                 # Offline is already signalled (softer). Do not double-alert; leave
                 # the stall state as-is so it re-evaluates cleanly on reappearance.
                 continue
+
+            # --- certificate about to lapse -------------------------------
+            health = agent.health if isinstance(agent.health, dict) else {}
+            not_after = _health_time(health, "cert_not_after")
+            failing = _health_time(health, "cert_renew_failing_since") is not None
+            expiring = failing and not_after is not None and not_after - now < cert_within
+            prev_expiring = st.get(("cert", aid), False)
+            # Over only once renewal works again, not when the report is missing.
+            renewed = prev_expiring and not failing
+            if (expiring and not prev_expiring) or renewed:
+                cert_error = health.get("cert_renew_error")
+                try:
+                    if await emit_agent_certificate(
+                        session,
+                        agent_id=aid,
+                        name=agent.name,
+                        hostname=agent.hostname,
+                        not_after=not_after,
+                        error=cert_error if isinstance(cert_error, str) else None,
+                        status="recovered" if renewed else "expiring",
+                        now=now,
+                    ):
+                        result["cert_recovered" if renewed else "cert_expiring"] += 1
+                except Exception:  # noqa: BLE001 - alert must not break monitor
+                    log.warning("agent-certificate alert emit failed for %s", aid, exc_info=True)
+                    await session.rollback()
+                if renewed:
+                    log.info("agent %s (%s) renewed its certificate", agent.name, aid)
+                else:
+                    log.warning(
+                        "agent %s (%s) cannot renew its certificate, which expires %s",
+                        agent.name, aid, not_after,
+                    )
+            st[("cert", aid)] = expiring or (prev_expiring and not renewed)
 
             newest_applied = (
                 await session.execute(
@@ -265,5 +323,7 @@ async def monitor_agents(timestamp: int) -> dict:
             "offline_recovered": 0,
             "stalled": 0,
             "stall_recovered": 0,
+            "cert_expiring": 0,
+            "cert_recovered": 0,
         }
     return await run_agent_monitor(now=datetime.fromtimestamp(timestamp, tz=UTC))

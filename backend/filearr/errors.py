@@ -52,7 +52,6 @@ TASK_RETRY_CAPS: dict[str, int] = {
     "filearr.tasks.index_sync.reproject_library": 4,  # retrying.MEILI_RETRY_MAX_ATTEMPTS
     "filearr.tasks.index_sync.delete_documents": 4,  # retrying.MEILI_RETRY_MAX_ATTEMPTS
     "filearr.tasks.embed.embed_item": 2,            # embed.py retry=2
-    "filearr.tasks.embed.embed_missing": 2,         # embed.py retry=2
 }
 
 

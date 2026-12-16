@@ -166,6 +166,47 @@ func TestRunRetriesThenRecovers(t *testing.T) {
 	}
 }
 
+func TestStatusReportsFailingRenewal(t *testing.T) {
+	store := NewCertStore(t.TempDir())
+	r := &Renewer{Store: store}
+	if st := r.Status(); !st.NotAfter.IsZero() || !st.FailingSince.IsZero() {
+		t.Fatalf("no certificate yet: %+v", st)
+	}
+	now := time.Now()
+	key, leaf := selfSignedValidity(t, "v1", now.Add(-50*time.Second), now.Add(10*time.Second))
+	_, root := selfSigned(t, "root")
+	if err := store.SaveIdentity(Identity{Key: key, Leaf: leaf, Roots: []*x509.Certificate{root}, State: State{AgentID: "a"}}); err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeRC{failFor: 1 << 30}
+	r.BackoffMin, r.BackoffMax = time.Millisecond, time.Millisecond
+	r.clientFactory = func(_, _ string) (RenewClient, error) { return fake, nil }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = r.Run(ctx) }()
+	for i := 0; i < 500 && atomic.LoadInt32(&fake.calls) < 5; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	st := r.Status()
+	if !st.NotAfter.Equal(leaf.NotAfter) {
+		t.Fatalf("not after = %v, want %v", st.NotAfter, leaf.NotAfter)
+	}
+	if st.FailingSince.IsZero() || st.LastError == "" {
+		t.Fatalf("failure not reported: %+v", st)
+	}
+	first := st.FailingSince
+	r.recordOutcome(errFakeTransient)
+	if !r.Status().FailingSince.Equal(first) {
+		t.Fatal("a repeated failure moved the start of the outage")
+	}
+	r.recordOutcome(nil)
+	if st := r.Status(); !st.FailingSince.IsZero() || st.LastError != "" {
+		t.Fatalf("success did not clear it: %+v", st)
+	}
+}
+
 // TestRenewOnceExpiredUsesToken: an expired leaf cannot complete an mTLS
 // handshake, so renewOnce must switch to the renew-after-expiry token, signed
 // by the current key with the claims step-ca checks.

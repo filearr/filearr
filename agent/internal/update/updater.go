@@ -22,6 +22,11 @@ const (
 	defaultInterval     = 6 * time.Hour   // long interval — updates are not urgent
 	defaultTimeout      = 5 * time.Minute // per HTTP call (a download can be large)
 	defaultHealthWindow = 60 * time.Second
+	// defaultRefusedLimit is how long central may keep refusing a freshly
+	// updated agent before the update is undone. Long enough for an expired
+	// certificate to be renewed and bound again first.
+	defaultRefusedLimit = 15 * time.Minute
+	contactPollEvery    = 5 * time.Second
 	maxBackoff          = 30 * time.Minute
 )
 
@@ -69,6 +74,14 @@ type Config struct {
 	Interval     time.Duration
 	HealthWindow time.Duration
 
+	// Contact reports how this process is getting on with central. An update is
+	// confirmed only once central has answered; nil skips that check.
+	Contact func() Contact
+	// RefusedLimit: see defaultRefusedLimit.
+	RefusedLimit time.Duration
+	// contactEvery is the test seam for contactPollEvery.
+	contactEvery time.Duration
+
 	// ServiceManaged marks the process as running under an OS service manager
 	// (systemd/launchd/Windows SCM). When set, ApplyUpdate and a rollback exit the
 	// process (with ServiceRestartExitCode) after the A/B swap instead of
@@ -92,6 +105,19 @@ type Config struct {
 	// exit is called after a successful swap/rollback re-exec. nil => os.Exit.
 	exit func(int)
 }
+
+// Contact is what the health check needs to know about the link to central.
+type Contact int
+
+const (
+	// ContactNone: no verdict. Nothing tried yet, or central is down, busy or
+	// out of reach, none of which is this binary's doing.
+	ContactNone Contact = iota
+	// ContactOK: central accepted an authenticated request from this process.
+	ContactOK
+	// ContactRefused: central is there, but requests from this process fail.
+	ContactRefused
+)
 
 // Updater performs the fetch/verify/download/swap + boot-count rollback cycle.
 type Updater struct {
@@ -120,6 +146,12 @@ func New(cfg Config) *Updater {
 	}
 	if cfg.HealthWindow <= 0 {
 		cfg.HealthWindow = defaultHealthWindow
+	}
+	if cfg.RefusedLimit <= 0 {
+		cfg.RefusedLimit = defaultRefusedLimit
+	}
+	if cfg.contactEvery <= 0 {
+		cfg.contactEvery = contactPollEvery
 	}
 	if cfg.Platform == "" {
 		cfg.Platform = CurrentPlatform()
@@ -329,38 +361,7 @@ func (u *Updater) BootCheck(ctx context.Context) (healthPending bool, err error)
 	case DecisionNone:
 		return false, nil
 	case DecisionRollback:
-		exe := u.cfg.ExePath
-		if exe == "" {
-			p, e := os.Executable()
-			if e != nil {
-				return false, fmt.Errorf("rollback: resolve executable: %w", e)
-			}
-			exe = p
-		}
-		u.log.Warn("update failed health checks; rolling back",
-			"new_version", st.NewVersion, "attempts", st.Attempts, "previous", st.PreviousBinaryPath)
-		if _, statErr := os.Stat(st.PreviousBinaryPath); statErr != nil {
-			// Nothing to roll back to; clear and continue on the current binary.
-			u.log.Error("rollback target missing; clearing state and continuing", "err", statErr)
-			_ = ClearState(u.cfg.DataDir)
-			return false, nil
-		}
-		if err := Restore(st.PreviousBinaryPath, exe); err != nil {
-			return false, fmt.Errorf("rollback restore: %w", err)
-		}
-		_ = ClearState(u.cfg.DataDir)
-		if u.cfg.ServiceManaged {
-			// As with ApplyUpdate: hand the restart to the service manager rather
-			// than self-re-execing the restored binary.
-			u.log.Warn("rolled back to previous binary; exiting for service-managed restart", "exit_code", ServiceRestartExitCode)
-			u.cfg.exit(ServiceRestartExitCode)
-			return false, nil // unreachable in production
-		}
-		if err := u.cfg.reExec(exe, os.Args); err != nil {
-			return false, fmt.Errorf("rollback re-exec: %w", err)
-		}
-		u.cfg.exit(0)
-		return false, nil // unreachable in production
+		return false, u.rollBack(st, "the new version kept crashing")
 	default: // DecisionHealthCheck
 		if err := SaveState(u.cfg.DataDir, *next); err != nil {
 			return false, err
@@ -379,6 +380,7 @@ func (u *Updater) ConfirmHealthy(ctx context.Context) {
 	if st != nil && st.PreviousBinaryPath != "" {
 		_ = os.Remove(st.PreviousBinaryPath)
 	}
+	_ = ClearRejected(u.cfg.DataDir)
 	if err := ClearState(u.cfg.DataDir); err != nil {
 		u.log.Warn("clear update state after healthy boot failed", "err", err)
 	}
@@ -390,19 +392,109 @@ func (u *Updater) ConfirmHealthy(ctx context.Context) {
 	u.log.Info("update confirmed healthy", "version", u.cfg.CurrentVersion)
 }
 
-// RunHealthWindow waits HealthWindow (or until ctx is cancelled) and, on a clean
-// pass (no crash/cancel), calls ConfirmHealthy. Run in a goroutine after
-// BootCheck returns healthPending=true.
+// rollBack restores the previous binary and restarts into it; in production it
+// returns only when there was nothing to restore, or on failure. The version is
+// remembered so the poll loop does not install it again a few hours later.
+func (u *Updater) rollBack(st *State, reason string) error {
+	exe := u.cfg.ExePath
+	if exe == "" {
+		p, err := os.Executable()
+		if err != nil {
+			return fmt.Errorf("rollback: resolve executable: %w", err)
+		}
+		exe = p
+	}
+	u.log.Warn("update failed health checks; rolling back", "reason", reason,
+		"new_version", st.NewVersion, "attempts", st.Attempts, "previous", st.PreviousBinaryPath)
+	if _, err := os.Stat(st.PreviousBinaryPath); err != nil {
+		// Nothing to roll back to; clear and continue on the current binary.
+		u.log.Error("rollback target missing; clearing state and continuing", "err", err)
+		_ = ClearState(u.cfg.DataDir)
+		return nil
+	}
+	if err := Restore(st.PreviousBinaryPath, exe); err != nil {
+		return fmt.Errorf("rollback restore: %w", err)
+	}
+	if err := SaveRejected(u.cfg.DataDir, Rejected{Version: st.NewVersion, Reason: reason}); err != nil {
+		u.log.Warn("could not remember the rejected version; it may be installed again", "err", err)
+	}
+	_ = ClearState(u.cfg.DataDir)
+	if u.cfg.ServiceManaged {
+		// As with ApplyUpdate: hand the restart to the service manager rather
+		// than self-re-execing the restored binary.
+		u.log.Warn("rolled back to previous binary; exiting for service-managed restart", "exit_code", ServiceRestartExitCode)
+		u.cfg.exit(ServiceRestartExitCode)
+		return nil // unreachable in production
+	}
+	if err := u.cfg.reExec(exe, os.Args); err != nil {
+		return fmt.Errorf("rollback re-exec: %w", err)
+	}
+	u.cfg.exit(0)
+	return nil // unreachable in production
+}
+
+// RunHealthWindow decides whether a freshly swapped-in binary stays. It has to
+// survive HealthWindow, and then central has to accept a request from it. While
+// central is merely unreachable the trial stays open and the previous binary is
+// kept: an agent that is offline has proved nothing either way. If central keeps
+// refusing it for RefusedLimit, the previous binary is restored. Run in a
+// goroutine after BootCheck returns healthPending=true.
 func (u *Updater) RunHealthWindow(ctx context.Context) {
-	t := time.NewTimer(u.cfg.HealthWindow)
+	// Shutdown before the window closes leaves the state file, so the next boot
+	// re-trials (it did not prove itself healthy).
+	if !sleepFor(ctx, u.cfg.HealthWindow) {
+		return
+	}
+	if u.cfg.Contact == nil {
+		u.ConfirmHealthy(context.WithoutCancel(ctx))
+		return
+	}
+	// It did not crash. Restarts while central is away must not use up the
+	// attempts, which count crashes.
+	st, err := LoadState(u.cfg.DataDir)
+	if err != nil || st == nil {
+		u.log.Warn("update state disappeared during the trial; keeping the current binary", "err", err)
+		return
+	}
+	st.Attempts = 0
+	if err := SaveState(u.cfg.DataDir, *st); err != nil {
+		u.log.Warn("could not reset the crash counter", "err", err)
+	}
+
+	var refusedSince time.Time
+	for {
+		switch u.cfg.Contact() {
+		case ContactOK:
+			u.ConfirmHealthy(context.WithoutCancel(ctx))
+			return
+		case ContactRefused:
+			now := u.clock()
+			if refusedSince.IsZero() {
+				refusedSince = now
+			} else if now.Sub(refusedSince) >= u.cfg.RefusedLimit {
+				if err := u.rollBack(st, "central refused the new version"); err != nil {
+					u.log.Error("rollback failed; staying on the current binary", "err", err)
+				}
+				return
+			}
+		default:
+			refusedSince = time.Time{}
+		}
+		if !sleepFor(ctx, u.cfg.contactEvery) {
+			return
+		}
+	}
+}
+
+// sleepFor waits for d; false when ctx ended first.
+func sleepFor(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
 	case <-ctx.Done():
-		// Shutdown before the window closed: leave the state file so the next
-		// boot re-trials (it did not prove itself healthy).
-		return
+		return false
 	case <-t.C:
-		u.ConfirmHealthy(context.WithoutCancel(ctx))
+		return true
 	}
 }
 
@@ -491,6 +583,13 @@ func (u *Updater) checkAndApply(ctx context.Context) error {
 		return err
 	}
 	if !ok {
+		return nil
+	}
+	// Only the automatic path skips it: the console button and the command line
+	// may still install it.
+	if rej := LoadRejected(u.cfg.DataDir); rej != nil && rej.Version == m.Version {
+		u.log.Warn("skipping an update that was rolled back earlier; use \"update now\" to try it again",
+			"version", m.Version, "reason", rej.Reason)
 		return nil
 	}
 	u.log.Info("update available", "version", m.Version, "current", u.cfg.CurrentVersion)

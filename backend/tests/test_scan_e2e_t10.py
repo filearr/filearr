@@ -89,6 +89,7 @@ async def test_e2e_scan_extract_all_types_and_sidecars(engine, media_tree, monke
         return None
 
     monkeypatch.setattr(index_sync.sync_items, "defer_async", _noop_defer)
+    monkeypatch.setattr(index_sync, "queue_for_search", _noop_defer)
 
     async with Session() as session:
         lib = Library(

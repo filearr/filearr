@@ -70,6 +70,9 @@ REPORT_DELIVERY_EVENT = "report_delivery_failed"
 # never via the write API.
 AGENT_OFFLINE_EVENT = "agent_offline"
 AGENT_STALL_EVENT = "agent_replication_stalled"
+# The agent reports that renewing its certificate fails and the certificate is
+# about to lapse. After that it can no longer report anything.
+AGENT_CERT_EVENT = "agent_certificate_expiring"
 # P10-T3: agent stat_check/rehash_check verification mismatch. Fired inline by the
 # verify-completion reconcile path (filearr.verify) when an agent reports that a
 # hosted item is gone (deleted) or has changed (size/mtime/hash drift) versus the
@@ -88,6 +91,7 @@ LOW_SPACE_RULE_NAME = "System: low disk space"
 REPORT_DELIVERY_RULE_NAME = "System: scheduled report delivery failure"
 AGENT_OFFLINE_RULE_NAME = "System: agent offline"
 AGENT_STALL_RULE_NAME = "System: agent replication stalled"
+AGENT_CERT_RULE_NAME = "System: agent certificate expiring"
 AGENT_VERIFY_RULE_NAME = "System: agent verification mismatch"
 PERMISSION_CHANGE_RULE_NAME = "System: permission change"
 
@@ -144,6 +148,12 @@ async def seed_system_alert_rules(session_factory=None) -> None:
         {
             "name": AGENT_STALL_RULE_NAME,
             "event_types": [AGENT_STALL_EVENT],
+            "threshold_count": None,
+            "threshold_window_s": None,
+        },
+        {
+            "name": AGENT_CERT_RULE_NAME,
+            "event_types": [AGENT_CERT_EVENT],
             "threshold_count": None,
             "threshold_window_s": None,
         },
@@ -664,6 +674,73 @@ async def emit_agent_replication_stall(
             event_type=AGENT_STALL_EVENT,
             dedup_key=dedup_key,
             payload=payload,
+            occurred_at=now,
+        )
+        .on_conflict_do_nothing()
+        .returning(AlertEvent.id)
+    )
+    inserted = (await session.execute(stmt)).first() is not None
+    await session.commit()
+    return inserted
+
+
+async def emit_agent_certificate(
+    session,
+    *,
+    agent_id: str,
+    name: str,
+    hostname: str,
+    not_after: datetime | None,
+    error: str | None,
+    status: str,
+    now: datetime | None = None,
+) -> bool:
+    """Persist an ``alert_events`` row for the agent-certificate system rule.
+
+    No-op (returns ``False``) when the rule is absent or disabled. ``status`` is
+    ``expiring`` | ``recovered``; deduplicated per agent, hour and status like the
+    other agent alerts. Must be called wrapped. Everything the agent supplied goes
+    through ``sanitize_error``."""
+    now = now or datetime.now(UTC)
+    rule = await _first_enabled_system_rule(session, AGENT_CERT_EVENT)
+    if rule is None:
+        return False
+    window_start = assign_window(now, "hourly")
+    dedup_key = compute_dedup_key(
+        AGENT_CERT_EVENT, agent_id, str(rule.id), window_start
+    ) + f":{status}"
+    safe_name = sanitize_error(name)
+    safe_host = sanitize_error(hostname)
+    safe_error = sanitize_error(error) if error else None
+    if status == "recovered":
+        message = f"agent {safe_name} ({safe_host}) renewed its certificate"
+    else:
+        message = (
+            f"agent {safe_name} ({safe_host}) cannot renew its certificate, which "
+            f"expires {not_after.isoformat() if not_after else 'soon'}; "
+            "after that it goes offline"
+        )
+        if safe_error:
+            message += f" ({safe_error})"
+    stmt = (
+        pg_insert(AlertEvent)
+        .values(
+            rule_id=rule.id,
+            item_id=None,
+            library_id=None,
+            event_type=AGENT_CERT_EVENT,
+            dedup_key=dedup_key,
+            payload={
+                "event_type": AGENT_CERT_EVENT,
+                "rule_name": rule.name,
+                "agent_id": agent_id,
+                "agent_name": safe_name,
+                "hostname": safe_host,
+                "cert_not_after": not_after.isoformat() if not_after else None,
+                "cert_status": status,
+                "error": safe_error,
+                "message": message,
+            },
             occurred_at=now,
         )
         .on_conflict_do_nothing()

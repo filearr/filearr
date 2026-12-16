@@ -12,6 +12,9 @@ import (
 // right before an A/B swap and cleared once the new version proves healthy.
 const updateStateFile = "update-state.json"
 
+// rejectedFile names the version that was rolled back, if any.
+const rejectedFile = "update-rejected.json"
+
 // DefaultMaxAttempts is the boot-count budget (research §5.3): after this many
 // launches of the new binary WITHOUT a healthy window, the next boot rolls back.
 const DefaultMaxAttempts = 3
@@ -105,4 +108,42 @@ func ClearState(dir string) error {
 		return fmt.Errorf("update: clear state: %w", err)
 	}
 	return nil
+}
+
+// Rejected is a version that was installed and then rolled back.
+type Rejected struct {
+	Version string `json:"version"`
+	Reason  string `json:"reason"`
+}
+
+// LoadRejected returns the rolled-back version, or nil when there is none or the
+// file cannot be used (the worst outcome is one more attempt at that version).
+func LoadRejected(dir string) *Rejected {
+	buf, err := os.ReadFile(filepath.Join(dir, rejectedFile))
+	if err != nil {
+		return nil
+	}
+	var r Rejected
+	if json.Unmarshal(buf, &r) != nil || r.Version == "" {
+		return nil
+	}
+	return &r
+}
+
+// SaveRejected records a rolled-back version.
+func SaveRejected(dir string, r Rejected) error {
+	buf, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	return atomicWrite(filepath.Join(dir, rejectedFile), buf, 0o644)
+}
+
+// ClearRejected forgets the rolled-back version.
+func ClearRejected(dir string) error {
+	err := os.Remove(filepath.Join(dir, rejectedFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }

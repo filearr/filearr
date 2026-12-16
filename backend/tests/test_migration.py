@@ -17,7 +17,7 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 # table. Its predecessor c7d2e4a91b38 adds the session-rotation grace columns.
 # NOTE: this constant has gone stale on nearly every migration since W8 — bump it
 # in the SAME commit as any new revision, or the suite fails on the next batch.
-HEAD = "4d8b2f6e1c93"
+HEAD = "7a1e5c93d04b"
 # Head adds the items.content_hash and permission_snapshots.item_id indexes; its
 # predecessor adds ix_items_embedding_fp (CONCURRENTLY, /stats semantic counts); its
 # predecessor 7e2c4b9a1d36 adds the nullable libraries.description, whose

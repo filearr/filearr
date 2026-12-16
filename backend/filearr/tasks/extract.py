@@ -1311,9 +1311,9 @@ async def _extract_item_impl(
             )
             await session.commit()
 
-    from filearr.tasks.index_sync import sync_items
+    from filearr.tasks.index_sync import queue_for_search
 
-    await sync_items.defer_async(item_ids=[item_id])
+    await queue_for_search(item_ids=[item_id])
 
     # P3-T8: when semantic search is enabled, defer the LOWEST-priority embed
     # stage AFTER the commit above (invariant 5 — never race an uncommitted row).
@@ -1354,7 +1354,7 @@ async def _extract_item_impl(
             # (invariant 1), so a transient enqueue failure must never fail an
             # extract that already committed + indexed -- the item still gets a
             # thumbnail later (lazy serve-path generation, or the next rescan).
-            # This is deliberately more forgiving than the sync_items/embed
+            # This is deliberately more forgiving than the search/embed
             # defers above, which are load-bearing for searchability.
             try:
                 await proc_app.configure_task(

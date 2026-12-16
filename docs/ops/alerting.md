@@ -84,8 +84,8 @@ Only the HMAC signature differs: it is added for `generic` and omitted for
 ## Distributed-agent health alerts (P8-T11)
 
 When the agent fleet is enabled (`FILEARR_AGENTS_ENABLED=true`), a 5-minutely
-monitor (`filearr.tasks.agentmon`, the low-disk `diskmon` sibling) evaluates two
-built-in **system** alert rules. Both are **seeded disabled** — they exist so an
+monitor (`filearr.tasks.agentmon`, the low-disk `diskmon` sibling) evaluates three
+built-in **system** alert rules. All are **seeded disabled** — they exist so an
 operator can attach a channel and turn them on, exactly like *System: low disk
 space*.
 
@@ -93,6 +93,7 @@ space*.
 | ----------------------------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------- | ----------------- |
 | **System: agent offline**           | `agent_offline`              | a cert-bound, non-revoked agent's `last_seen_at` is older than the threshold                                | **48h** (`FILEARR_AGENT_OFFLINE_ALERT_SECONDS=172800`) |
 | **System: agent replication stalled** | `agent_replication_stalled` | the agent **is alive** (seen within the offline window) but its newest replication watermark is older than the threshold | **6h** (`FILEARR_AGENT_REPLICATION_STALL_ALERT_SECONDS=21600`) |
+| **System: agent certificate expiring** | `agent_certificate_expiring` | the agent reports that renewing its certificate fails, and less than the threshold is left on it. Once the certificate lapses the agent goes offline | **12h** (`FILEARR_AGENT_CERT_ALERT_SECONDS=43200`) |
 
 Why the offline default is so generous: **offline is a normal agent state**. A
 laptop agent that sleeps every night, or a desktop powered off over a long
@@ -109,8 +110,9 @@ Guards baked in:
 * **A fresh enrollee never stalls** — an agent with zero ledger rows *and* no
   reconcile has never replicated, so it cannot have *stalled*.
 * **No double-alert** — an offline agent does not also fire the stall rule.
-* Both recovery-clear (a `recovered` event) when the agent reappears / replication
-  resumes, and both dedup to at most one firing + one recovery per agent per hour.
+* All three recovery-clear (a `recovered` event) when the agent reappears / replication
+  resumes / the certificate is
+  renewed, and dedup to at most one firing + one recovery per agent per hour.
 * The whole monitor is a **no-op** when `FILEARR_AGENTS_ENABLED` is false or the
   agent tables are absent.
 
@@ -119,8 +121,8 @@ Guards baked in:
 Seeding creates the rules **disabled with no channel**, so nothing dispatches
 until you:
 
-1. **Admin → Alerts → Rules** — open *System: agent offline* and/or *System: agent
-   replication stalled*.
+1. **Admin → Alerts → Rules** — open *System: agent offline*, *System: agent
+   replication stalled* and/or *System: agent certificate expiring*.
 2. Attach a notification **channel** (the same webhook / email / Apprise channels
    used everywhere else).
 3. **Enable** the rule. Optionally tune the two thresholds via the environment

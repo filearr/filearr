@@ -57,14 +57,18 @@ async def maker(pg_uri):
 
 
 async def _seed_and_enable(maker):
-    """Seed the ops rules and flip the two P8-T11 agent rules to enabled."""
+    """Seed the ops rules and enable the agent ones."""
     await ops.seed_system_alert_rules(maker)
     async with maker() as s:
         await s.execute(
             update(RuleRow)
             .where(
                 RuleRow.name.in_(
-                    [ops.AGENT_OFFLINE_RULE_NAME, ops.AGENT_STALL_RULE_NAME]
+                    [
+                        ops.AGENT_OFFLINE_RULE_NAME,
+                        ops.AGENT_STALL_RULE_NAME,
+                        ops.AGENT_CERT_RULE_NAME,
+                    ]
                 )
             )
             .values(enabled=True)
@@ -81,6 +85,7 @@ async def _mk_agent(
     revoked=False,
     last_seen_at=None,
     last_reconcile_at=None,
+    health=None,
 ):
     async with maker() as s:
         agent = Agent(
@@ -91,6 +96,7 @@ async def _mk_agent(
             cert_fingerprint=(uuid4().hex if bound else None),
             last_seen_at=last_seen_at,
             last_reconcile_at=last_reconcile_at,
+            health=health,
             revoked_at=(NOW if revoked else None),
         )
         s.add(agent)
@@ -305,6 +311,59 @@ async def test_stall_dedup_two_ticks_one_event(maker):
 # --- rule gating -----------------------------------------------------------
 
 
+# --- certificate -----------------------------------------------------------
+
+
+def _cert_health(left: timedelta, *, failing: bool):
+    h = {"cert_not_after": (NOW + left).isoformat()}
+    if failing:
+        h["cert_renew_failing_since"] = (NOW - timedelta(hours=4)).isoformat()
+        h["cert_renew_error"] = "dial tcp: connection refused"
+    return h
+
+
+async def _mk_reporting(maker, health):
+    return await _mk_agent(maker, last_seen_at=NOW, last_reconcile_at=NOW, health=health)
+
+
+async def test_certificate_alert_and_recovery(maker):
+    await _seed_and_enable(maker)
+    agent = await _mk_reporting(maker, _cert_health(timedelta(hours=11), failing=True))
+    state: dict = {}
+    res = await agentmon.run_agent_monitor(maker, now=NOW, state=state)
+    assert res["cert_expiring"] == 1
+    again = await agentmon.run_agent_monitor(maker, now=NOW, state=state)
+    assert again["cert_expiring"] == 0
+    (ev,) = await _events(maker, event_type=ops.AGENT_CERT_EVENT)
+    assert ev.payload["cert_status"] == "expiring"
+    assert "connection refused" in ev.payload["message"]
+
+    async with maker() as s:
+        row = await s.get(Agent, agent.id)
+        row.health = _cert_health(timedelta(hours=48), failing=False)
+        await s.commit()
+    res = await agentmon.run_agent_monitor(maker, now=NOW, state=state)
+    assert res["cert_recovered"] == 1
+
+
+@pytest.mark.parametrize(
+    "health",
+    [
+        _cert_health(timedelta(hours=5), failing=False),  # renewing on schedule
+        _cert_health(timedelta(hours=15), failing=True),  # plenty of time to retry
+        {"cert_not_after": "soon", "cert_renew_failing_since": "yesterday"},
+        {"cert_not_after": 5, "cert_renew_failing_since": []},
+        None,  # an older agent
+    ],
+)
+async def test_certificate_alert_stays_quiet(maker, health):
+    await _seed_and_enable(maker)
+    await _mk_reporting(maker, health)
+    res = await agentmon.run_agent_monitor(maker, now=NOW, state={})
+    assert res["cert_expiring"] == 0
+    assert await _events(maker, event_type=ops.AGENT_CERT_EVENT) == []
+
+
 async def test_no_events_when_rules_disabled(maker):
     # Seeded but NOT enabled: the emit helpers no-op.
     await ops.seed_system_alert_rules(maker)
@@ -344,6 +403,8 @@ async def test_tables_absent_is_noop(pg_uri):
             "offline_recovered": 0,
             "stalled": 0,
             "stall_recovered": 0,
+            "cert_expiring": 0,
+            "cert_recovered": 0,
         }
     finally:
         await engine.dispose()

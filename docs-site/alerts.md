@@ -95,6 +95,7 @@ flooding your phone.
 | System: scheduled report delivery failure | a scheduled report export cannot be delivered after its retry budget | — |
 | System: agent offline | a cert-bound, non-revoked agent has not been seen for `FILEARR_AGENT_OFFLINE_ALERT_SECONDS` (48 h — offline is a *normal* laptop state, so this is deliberately soft); recovery event when it returns | thresholds are env |
 | System: agent replication stalled | an agent is **online but silent** (replication watermark older than `FILEARR_AGENT_REPLICATION_STALL_ALERT_SECONDS`, 6 h); recovery event when it resumes | — |
+| System: agent certificate expiring | an agent reports that it cannot renew its certificate and less than `FILEARR_AGENT_CERT_ALERT_SECONDS` (12 h) is left on it, after which it goes offline; recovery event when it renews | — |
 | System: agent verification mismatch | an agent `stat_check`/`rehash_check` reports a hosted item gone or changed versus the catalog | — |
 | System: permission change | a re-inventoried path's permissions differ from its previous snapshot (ACEs added/removed/modified, owner/group changed) — see [Reports → Permission drift](reports.md#permission-drift) | — |
 

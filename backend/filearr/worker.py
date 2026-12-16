@@ -875,12 +875,16 @@ async def defer_embed_missing() -> int | None:
     """Defer the ``embed_missing`` backfill on the ``embed`` queue and return its
     Procrastinate job id (P3-T8). Backs ``POST /api/v1/system/embed-backfill``."""
     async with open_pool_if_needed():
-        job = await proc_app.configure_task(
-            "filearr.tasks.embed.embed_missing",
-            queue=get_settings().queue_embed,
-            priority=get_settings().embed_priority,
-        ).defer_async()
-    return job
+        try:
+            return await proc_app.configure_task(
+                "filearr.tasks.embed.embed_missing",
+                queue=get_settings().queue_embed,
+                priority=get_settings().embed_priority,
+                lock="embed-missing",
+                queueing_lock="embed-missing",
+            ).defer_async()
+        except AlreadyEnqueued:
+            return None  # one is waiting already
 
 
 # Scheduled by maintenance_tick (registry default "0 4 * * *" in
@@ -1849,8 +1853,10 @@ async def nightly_reconcile(timestamp: int) -> dict:
 )
 async def reconcile_meili(timestamp: int) -> dict:
     """Detect and repair Postgres<->Meili divergence (P9-T7). NEVER writes Postgres."""
+    from filearr.tasks.index_sync import resume_pending
     from filearr.tasks.reconcile import run_reconcile_sweep
 
+    await resume_pending()
     return await run_reconcile_sweep()
 
 

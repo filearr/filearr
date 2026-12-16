@@ -239,6 +239,7 @@ async def db(pg_uri, monkeypatch):
         return None
 
     monkeypatch.setattr(index_sync.sync_items, "defer_async", _noop)
+    monkeypatch.setattr(index_sync, "queue_for_search", _noop)
     monkeypatch.setattr(worker, "defer_index_sync", _noop)
     monkeypatch.setattr(get_settings(), "thumbs_enabled", False)
     monkeypatch.setattr(get_settings(), "semantic_enabled", False)

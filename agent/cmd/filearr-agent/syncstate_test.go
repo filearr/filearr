@@ -4,6 +4,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/filearr/filearr/agent/internal/update"
 )
 
 func TestSyncTrackerStreaksAndSnapshot(t *testing.T) {
@@ -37,7 +39,7 @@ func TestClassifySyncError(t *testing.T) {
 		"commands poll: central returned 429 Too Many Requests":      "overloaded",
 		"commands poll: central rejected the agent bearer token (401)": "auth",
 		"Post \"https://c\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)": "timeout",
-		"dial tcp 10.0.0.5:443: connect: connection refused":         "unreachable",
+		"dial tcp 192.0.2.5:443: connect: connection refused":         "unreachable",
 		"lookup agents.example.com: no such host":                     "unreachable",
 		"something odd":                                               "error",
 	}
@@ -48,5 +50,35 @@ func TestClassifySyncError(t *testing.T) {
 	}
 	if classifySyncError(nil) != "" {
 		t.Fatal("nil error must classify as empty")
+	}
+}
+
+func TestUpdateContact(t *testing.T) {
+	cases := []struct {
+		msg  string
+		want update.Contact
+	}{
+		{"commands poll: central rejected the agent bearer token (401): no", update.ContactRefused},
+		{"commands poll: central returned 422: unknown field", update.ContactRefused},
+		{"tls: failed to verify certificate: x509: unknown authority", update.ContactRefused},
+		{"commands poll: central returned 500: boom", update.ContactNone},
+		{"commands poll: central returned 503: maintenance", update.ContactNone},
+		{"dial tcp 192.0.2.5:443: connect: connection refused", update.ContactNone},
+		{"context deadline exceeded", update.ContactNone},
+	}
+	for _, c := range cases {
+		tr := &syncTracker{channels: map[string]*syncChannel{}, now: time.Now}
+		if tr.updateContact() != update.ContactNone {
+			t.Fatal("verdict before the first poll")
+		}
+		tr.report("commands", errors.New(c.msg), 0)
+		if got := tr.updateContact(); got != c.want {
+			t.Errorf("%q: %v, want %v", c.msg, got, c.want)
+		}
+		tr.report("commands", nil, 0)
+		tr.report("commands", errors.New(c.msg), 0)
+		if got := tr.updateContact(); got != update.ContactOK {
+			t.Errorf("%q after a success: %v, want ContactOK", c.msg, got)
+		}
 	}
 }

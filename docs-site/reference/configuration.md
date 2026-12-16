@@ -363,6 +363,7 @@ per-library flag.
 | `FILEARR_PROXY_SHARED_SECRET` | *(unset)* | **Secret** — proxy ↔ backend trust: Caddy stamps it on `X-Filearr-Proxy-Trust` (real client IPs behind the proxy) and `X-Filearr-Proxy-Auth` (required for the mtls agent-auth modes). Set on both containers. |
 | `FILEARR_AGENT_OFFLINE_ALERT_SECONDS` | `172800` | Agent-offline alert threshold (48h). |
 | `FILEARR_AGENT_REPLICATION_STALL_ALERT_SECONDS` | `21600` | Replication-stall alert threshold (6h). |
+| `FILEARR_AGENT_CERT_ALERT_SECONDS` | `43200` | Alert when an agent cannot renew its certificate and less than this is left on it (12h). |
 | `FILEARR_AGENT_DIST_DIR` | `/app/agent-dist` | First-install agent binaries + install scripts served by `/api/v1/agent-dist` (baked into the image; the API 404s gracefully when absent). |
 | `FILEARR_AGENT_ASSOCIATE_DEBOUNCE_SECONDS` | `120` | Debounce for the post-replication sidecar-association pass on agent-backed libraries. |
 | `FILEARR_AGENT_EXTRACTED_MAX_BYTES` | `262144` | Cap on the `extracted` object one replication event may carry ([agent-side extraction](../agents.md#agent-extraction)). Oversize is dropped with a warning and the event still applies. |

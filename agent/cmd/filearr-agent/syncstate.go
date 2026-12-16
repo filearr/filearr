@@ -11,9 +11,12 @@ import (
 	"errors"
 	"net"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/filearr/filearr/agent/internal/update"
 )
 
 // syncChannel is one central-facing loop's rolling status.
@@ -24,6 +27,7 @@ type syncChannel struct {
 	Failures    int
 	NextRetry   time.Time
 	Backoff     time.Duration
+	ServerFault bool   // the error names an HTTP 5xx
 	Class       string // "", unreachable, timeout, overloaded, maintenance, auth, error
 }
 
@@ -60,12 +64,34 @@ func (t *syncTracker) report(channel string, err error, backoff time.Duration) {
 	c.Backoff = backoff
 	c.NextRetry = now.Add(backoff)
 	c.Class = classifySyncError(err)
+	c.ServerFault = serverErrorStatus.MatchString(c.LastError)
 }
 
 // reporter adapts report() to the hook signature the loops accept.
 func (t *syncTracker) reporter(channel string) func(err error, backoff time.Duration) {
 	return func(err error, backoff time.Duration) { t.report(channel, err, backoff) }
 }
+
+// updateContact judges the command channel for the updater's health check: has
+// this process got through to central, and if not, could the process itself be at
+// fault? Central being down, busy, in maintenance or failing is never held
+// against a new version.
+func (t *syncTracker) updateContact() update.Contact {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	c := t.channels["commands"]
+	switch {
+	case c == nil:
+		return update.ContactNone
+	case !c.LastSuccess.IsZero():
+		return update.ContactOK
+	case c.Class == "auth" || (c.Class == "error" && !c.ServerFault):
+		return update.ContactRefused
+	}
+	return update.ContactNone
+}
+
+var serverErrorStatus = regexp.MustCompile(`\b5\d\d\b`)
 
 // snapshot renders the channels for the settings JSON. Times are RFC 3339;
 // absent channels (a loop that has not run yet) are omitted.

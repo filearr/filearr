@@ -1366,6 +1366,10 @@ class Settings(BaseSettings):
     # than this. Tighter than offline (6h) because a live-but-silent agent is a
     # real fault (broken outbox drain, wedged sync) rather than an expected sleep.
     agent_replication_stall_alert_seconds: int = 21_600  # 6h
+    # Fires "System: agent certificate expiring" when an agent reports that
+    # renewing its certificate fails and less than this is left on it. With the
+    # default 48h certificates, renewal starts with 16h left.
+    agent_cert_alert_seconds: int = 43_200  # 12h
     # --- P10-T4 resumable agent->central staging data plane -------------------
     # Where staged agent-upload bodies land: writable central disk, NOT a media
     # mount (R5 -- invariant 6 untouched). None => {config_dir}/staging. On-disk

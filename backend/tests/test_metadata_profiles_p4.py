@@ -193,6 +193,7 @@ async def extract_db(maker, monkeypatch):
         return None
 
     monkeypatch.setattr(index_sync.sync_items, "defer_async", _noop_defer)
+    monkeypatch.setattr(index_sync, "queue_for_search", _noop_defer)
     return maker
 
 

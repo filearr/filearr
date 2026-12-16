@@ -19,6 +19,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/smallstep/certificates/api"
@@ -65,6 +66,11 @@ type Renewer struct {
 	BackoffMin     time.Duration // initial retry backoff (default 30s)
 	BackoffMax     time.Duration // backoff cap (default 15m)
 
+	// statusMu guards the renewal outcome that Status reports.
+	statusMu     sync.Mutex
+	failingSince time.Time
+	lastErr      string
+
 	// Injectable seams for tests.
 	now           func() time.Time
 	clientFactory func(caURL, rootSHA256 string) (RenewClient, error)
@@ -82,6 +88,38 @@ const (
 	// allows one minute of clock leeway on top.
 	renewTokenTTL = 5 * time.Minute
 )
+
+// RenewStatus is the state of the certificate and of its renewal.
+type RenewStatus struct {
+	NotAfter     time.Time // zero when the certificate cannot be read
+	FailingSince time.Time // zero while renewal works
+	LastError    string
+}
+
+// Status reports when the certificate on disk expires and whether renewing it is
+// failing, so central can warn while the agent can still reach it.
+func (r *Renewer) Status() RenewStatus {
+	r.statusMu.Lock()
+	st := RenewStatus{FailingSince: r.failingSince, LastError: r.lastErr}
+	r.statusMu.Unlock()
+	if leaf, err := r.currentLeaf(); err == nil {
+		st.NotAfter = leaf.NotAfter
+	}
+	return st
+}
+
+func (r *Renewer) recordOutcome(err error) {
+	r.statusMu.Lock()
+	defer r.statusMu.Unlock()
+	if err == nil {
+		r.failingSince, r.lastErr = time.Time{}, ""
+		return
+	}
+	if r.failingSince.IsZero() {
+		r.failingSince = r.clock()
+	}
+	r.lastErr = err.Error()
+}
 
 func (r *Renewer) logger() *slog.Logger {
 	if r.Logger != nil {
@@ -141,6 +179,7 @@ func (r *Renewer) Run(ctx context.Context) error {
 			// renewer for good while the rest of the daemon ran on, so the
 			// cert then expired silently. A reissue fixes a truly missing cert
 			// and this loop picks it up.
+			r.recordOutcome(err)
 			log.Warn("renewer: cannot read current cert; retrying", "backoff", backoff.String(), "err", err)
 			if !sleepCtx(ctx, backoff) {
 				return ctx.Err()
@@ -153,6 +192,8 @@ func (r *Renewer) Run(ctx context.Context) error {
 		if failing {
 			wait = backoff
 		} else {
+			// Nothing but an unreadable file can have been recorded here.
+			r.recordOutcome(nil)
 			wait = r.renewDelay(leaf)
 		}
 		log.Debug("scheduling renewal", "wait", wait.String(), "not_after", leaf.NotAfter)
@@ -163,11 +204,13 @@ func (r *Renewer) Run(ctx context.Context) error {
 
 		if err := r.renewOnce(ctx); err != nil {
 			failing = true
+			r.recordOutcome(err)
 			log.Warn("renewal attempt failed; backing off", "backoff", backoff.String(), "err", err)
 			backoff = nextBackoff(backoff, r.backoffMax())
 			continue
 		}
 		failing = false
+		r.recordOutcome(nil)
 		backoff = r.backoffMin()
 		log.Info("certificate renewed")
 	}

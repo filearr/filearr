@@ -13,6 +13,7 @@ import {
   COMMAND_HISTORY_LIMIT,
   actionGate,
   actionErrorText,
+  certWarning,
   commandRow,
   createEpochs,
   ALL_PARTS,
@@ -27,6 +28,7 @@ import {
   partsForSub,
   purgeCascadeOffer,
   refreshParts,
+  rejectedUpdate,
   sameIds,
   toggledIds,
 } from "../src/lib/agentsFleet.ts";
@@ -316,4 +318,32 @@ test("sameIds: order-insensitive set comparison of id lists", () => {
   assert.equal(sameIds([], []), true);
   assert.equal(sameIds(["a"], ["a", "b"]), false);
   assert.equal(sameIds(["a", "c"], ["a", "b"]), false);
+});
+
+test("certificate warning: only a failing renewal or a lapsed certificate counts", () => {
+  const now = Date.parse("2026-12-16T12:00:00Z");
+  const soon = "2026-12-16T14:00:00Z";
+  const past = "2026-12-15T12:00:00Z";
+  const failing = { cert_renew_failing_since: "2026-12-16T06:00:00Z", cert_renew_error: "refused" };
+
+  assert.equal(certWarning(null, true, now), null);
+  assert.equal(certWarning({ cert_not_after: "soon" }, true, now), null);
+  assert.equal(certWarning({ cert_not_after: soon }, true, now), null); // renewing on schedule
+
+  const w = certWarning({ cert_not_after: soon, ...failing }, true, now);
+  assert.equal(w?.tone, "warn");
+  assert.match(w!.title, /refused/);
+
+  assert.equal(certWarning({ cert_not_after: past }, false, now)?.tone, "danger");
+  // Online with an old report: it has renewed, the next report will say so.
+  assert.equal(certWarning({ cert_not_after: past }, true, now), null);
+});
+
+test("rejected update: reads only a well-formed report", () => {
+  assert.equal(rejectedUpdate(null), null);
+  assert.equal(rejectedUpdate({ update_rejected: "1.5.3" }), null);
+  assert.deepEqual(rejectedUpdate({ update_rejected: { version: "1.5.3", reason: "x" } }), {
+    version: "1.5.3",
+    reason: "x",
+  });
 });

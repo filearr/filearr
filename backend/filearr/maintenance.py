@@ -457,7 +457,7 @@ _SPECS: tuple[MaintTaskSpec, ...] = (
             "search is enabled."
         ),
         category="integrity", default_cron="*/10 * * * *", queue="embed",
-        editable=True, timestamp_arg=False,
+        editable=True, timestamp_arg=False, lock="embed-missing",
     ),
     MaintTaskSpec(
         key="chunk_missing",
@@ -527,6 +527,8 @@ def _deferrer(spec: MaintTaskSpec):
         kwargs["queueing_lock"] = spec.lock
     if spec.key in ("rebuild_index", "nightly_reconcile"):
         kwargs["lock"] = "search-index-rebuild"  # index_sync.REBUILD_LOCK
+    if spec.key == "embed_missing":
+        kwargs["lock"] = "embed-missing"  # as on the task: one run at a time
     if spec.key == "rebuild_index":
         kwargs["priority"] = get_settings().index_priority
     elif spec.key in ("embed_missing", "chunk_missing", "rebuild_chunks_index"):

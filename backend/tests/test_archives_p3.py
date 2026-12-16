@@ -315,6 +315,7 @@ async def db(pg, monkeypatch):
         return None
 
     monkeypatch.setattr(index_sync.sync_items, "defer_async", _noop_defer)
+    monkeypatch.setattr(index_sync, "queue_for_search", _noop_defer)
 
     yield Session
     await engine.dispose()

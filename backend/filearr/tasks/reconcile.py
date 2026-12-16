@@ -36,7 +36,7 @@ from sqlalchemy import func, select, text
 
 from filearr.config import get_settings
 from filearr.db import SessionLocal, scalars_where_in
-from filearr.models import Item, ItemStatus
+from filearr.models import Item, ItemStatus, SearchPending
 from filearr.search import (
     SIGNATURE_ATTR,
     client,
@@ -93,26 +93,8 @@ def plan_reconcile(
 
 
 async def _index_queue_busy(session) -> bool:
-    """True if the ``index`` queue has queued/in-flight jobs (avoid false alarms).
-
-    Reads ``procrastinate_jobs`` directly (same cheap pattern as ``queue_stats``);
-    a DB without the procrastinate schema is treated as not-busy so a fresh deploy
-    can still reconcile."""
-    exists = (
-        await session.execute(text("SELECT to_regclass('procrastinate_jobs')"))
-    ).scalar()
-    if exists is None:
-        return False
-    n = (
-        await session.execute(
-            text(
-                "SELECT count(*) FROM procrastinate_jobs "
-                "WHERE queue_name = :q AND status IN ('todo', 'doing')"
-            ),
-            {"q": get_settings().queue_index},
-        )
-    ).scalar()
-    return bool(n)
+    """True if search writes are still waiting or running (avoid false alarms)."""
+    return await _index_backlog(session, 1) > 0
 
 
 async def _postgres_active_count(session) -> int:
@@ -349,10 +331,18 @@ async def check_projection(*, allow_rebuild: bool = True) -> dict:
 
 
 async def _index_backlog(session, limit: int) -> int:
-    """Waiting or running index jobs, counted up to ``limit``."""
+    """Waiting or running index jobs and items on the pending list, counted up to
+    ``limit``."""
+    listed = (
+        await session.execute(
+            select(func.count()).select_from(select(SearchPending.item_id).limit(limit).subquery())
+        )
+    ).scalar_one()
+    if listed >= limit:
+        return limit
     if (await session.execute(text("SELECT to_regclass('procrastinate_jobs')"))).scalar() is None:
-        return 0
-    return (
+        return listed
+    jobs = (
         await session.execute(
             text(
                 "SELECT count(*) FROM (SELECT 1 FROM procrastinate_jobs "
@@ -361,3 +351,4 @@ async def _index_backlog(session, limit: int) -> int:
             {"q": get_settings().queue_index, "n": limit},
         )
     ).scalar_one()
+    return min(limit, listed + jobs)
