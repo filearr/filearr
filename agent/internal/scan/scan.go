@@ -17,6 +17,12 @@ import (
 // cancellation every 250 files. Mirrors scan.py:FLUSH_EVERY.
 const flushEvery = 250
 
+// missingRetention is how long a vanished file's row is kept. Central has been
+// told about the deletion; the row only lets a file that comes back within the
+// week keep its thumbnail markers. Without a limit a folder of rotating
+// recordings grew the index, and every scan's memory, without end.
+const missingRetention = 7 * 24 * time.Hour
+
 // Progress is published at each batch boundary during a scan.
 type Progress struct {
 	Seen    int
@@ -187,15 +193,16 @@ func Scan(ctx context.Context, store *index.Store, opts Options) (Result, error)
 		walked++
 		sidecar := isSidecar(e.Rel)
 		category, group := classifier.Classify(e.Path)
-		if !sidecar && !categoryEnabled(enabledCats, enabledGroups, category, group) {
-			return nil // file_category/file_group excluded for this library
+		if sidecar || categoryEnabled(enabledCats, enabledGroups, category, group) {
+			seen[e.Rel] = true
+			apply := diffEntry(ctx, root, rootID, existing, e, classifier, category, group, sidecar, policy, &res, &newItems, opts.Shares, opts.Extract)
+			if apply != nil {
+				pending = append(pending, apply)
+			}
 		}
-		seen[e.Rel] = true
-		apply := diffEntry(ctx, root, rootID, existing, e, category, group, sidecar, policy, &res, &newItems, opts.Shares, opts.Extract)
-		if apply != nil {
-			pending = append(pending, apply)
-		}
-		if len(seen)%flushEvery == 0 {
+		// Counted over every file met, so that a stop request is also heard while
+		// walking a long stretch of excluded ones.
+		if walked%flushEvery == 0 {
 			if err := flush(); err != nil {
 				return err
 			}
@@ -251,6 +258,12 @@ func Scan(ctx context.Context, store *index.Store, opts Options) (Result, error)
 		}
 	}
 
+	if !stopRequested {
+		if _, err := store.PurgeMissing(ctx, rootID, time.Now().Add(-missingRetention)); err != nil {
+			return Result{}, err
+		}
+	}
+
 	// Sidecar association is idempotent and derives from the full active row set,
 	// so it is safe after a partial (graceful-stop) walk too.
 	sc, err := associateSidecars(ctx, store, rootID, classifier)
@@ -281,12 +294,16 @@ type applyFn func(context.Context, *sql.Tx) error
 func diffEntry(
 	ctx context.Context,
 	libraryRef, rootID string, existing map[string]*index.Item,
-	e WalkEntry, category, group string, sidecar bool, policy HashPolicy,
+	e WalkEntry, classifier Classifier, category, group string, sidecar bool, policy HashPolicy,
 	res *Result, newItems *[]*index.Item, sh ShareResolver, ex ExtractFn,
 ) applyFn {
 	now := time.Now().UTC()
+	hasContent := !sidecar && !e.Symlink
 	item := existing[e.Rel]
 	if item == nil {
+		if hasContent {
+			category, group = refine(classifier, e.Path, e.Rel, category, group)
+		}
 		id, err := index.NewID()
 		if err != nil {
 			return func(context.Context, *sql.Tx) error { return err }
@@ -307,7 +324,7 @@ func diffEntry(
 			LastSeen:     now,
 		}
 		var extracted *outbox.Extracted
-		if !sidecar {
+		if hasContent {
 			it.QuickHash, it.ContentHash = hashFile(e.Path, e.Size, policy)
 			// Sidecars are excluded for the same reason they are not hashed:
 			// they are pointers to a primary item, not content in their own right.
@@ -329,6 +346,9 @@ func diffEntry(
 		}
 	}
 	if item.Size != e.Size || item.MtimeNs != e.MtimeNs {
+		if hasContent {
+			category, group = refine(classifier, e.Path, e.Rel, category, group)
+		}
 		item.Size = e.Size
 		item.MtimeNs = e.MtimeNs
 		item.FileCategory = category
@@ -336,7 +356,7 @@ func diffEntry(
 		item.Status = index.StatusActive
 		item.LastSeen = now
 		var extracted *outbox.Extracted
-		if !sidecar {
+		if hasContent {
 			// hashFile returns ("","") on an open/read error OR a wall-clock
 			// timeout (a locked/hung file on a FUSE/SMB mount). Do NOT clobber the
 			// prior digests with empty in that case: an empty hash removes the
@@ -366,7 +386,7 @@ func diffEntry(
 		item.Status = index.StatusActive
 		needHeal = true
 	}
-	if item.QuickHash == "" && !sidecar {
+	if item.QuickHash == "" && hasContent {
 		// Only heal (and emit) if we actually got a hash — a still-unreadable
 		// file must not churn a modified event every scan with empty hashes.
 		if q, c := hashFile(e.Path, e.Size, policy); q != "" {
@@ -444,9 +464,11 @@ func detectAndTombstone(
 	// Tombstone unseen active rows. A candidate whose identity was transferred was
 	// repointed onto a seen rel_path, so item.RelPath ∈ seen and it is skipped.
 	missing := 0
+	now := time.Now().UTC()
 	for rel, item := range existing {
 		if underScope(rel, scope) && !seen[rel] && !seen[item.RelPath] && item.Status == index.StatusActive && readable(rel) {
 			item.Status = index.StatusMissing
+			item.LastSeen = now // when it was found gone; see missingRetention
 			if err := index.UpdateItem(ctx, tx, item); err != nil {
 				return err
 			}

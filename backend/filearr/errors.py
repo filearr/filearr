@@ -155,7 +155,7 @@ async def extract_error_count(session: AsyncSession, library_id: str) -> int:
     """Count active items in a library whose metadata carries ``_extract_error``.
 
     Single aggregate query using the JSONB key-exists (``?``) operator, which the
-    existing ``ix_items_metadata`` GIN index (``jsonb_ops``) can serve — no
+    partial index ``ix_items_extract_error`` serves — no
     per-row scan. This is the AUTHORITATIVE, always-correct error count
     (extract jobs run asynchronously after a scan, so a live re-count beats any
     counter that could drift). ``?`` must be escaped as ``??`` for the DBAPI
@@ -175,7 +175,7 @@ async def extract_error_count(session: AsyncSession, library_id: str) -> int:
 async def extract_error_counts_by_library(session: AsyncSession) -> dict[str, int]:
     """Library_id -> extract-error count for every library that has any.
 
-    One grouped aggregate over the GIN-indexed predicate; libraries with zero
+    One grouped aggregate over an indexed predicate; libraries with zero
     errors are simply absent from the map (callers default to 0).
     """
     rows = await session.execute(

@@ -239,7 +239,7 @@ async def test_jobs_summary_composition(proc_connector, monkeypatch):
             "postgres_active": 10, "drift": 0, "in_sync": True,
         }
 
-    monkeypatch.setattr(js, "meili_snapshot", fake_meili)
+    monkeypatch.setattr(js, "recent_meili_snapshot", fake_meili)
 
     async with Session() as session:
         summary = await jobs_summary(session)
@@ -484,7 +484,7 @@ async def test_jobs_summary_monitoring_sections(proc_connector, monkeypatch):
             "postgres_active": 0, "drift": 0, "in_sync": True,
         }
 
-    monkeypatch.setattr(js, "meili_snapshot", fake_meili)
+    monkeypatch.setattr(js, "recent_meili_snapshot", fake_meili)
     # Deterministic disk: one warn path + one ok path (avoids POSIX-only statvfs).
     monkeypatch.setattr(
         dg, "monitored_statuses",

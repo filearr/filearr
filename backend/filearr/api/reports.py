@@ -33,10 +33,12 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from filearr import db as _db
+from filearr import rbac_sql
 from filearr.config import get_settings
 from filearr.db import get_session
 from filearr.downloads import content_disposition
 from filearr.models import Item, ItemStatus, Library
+from filearr.recent import Recent
 from filearr.reports import (
     ALL_FORMATS,
     EXPORT_FORMATS,
@@ -185,6 +187,10 @@ FOLDER_TREE_MAX_LIMIT = 500
 FILES_HERE = "."
 
 
+#: The top levels add up the whole catalog, see filearr.recent.
+_folder_sizes = Recent()
+
+
 @router.get("/folder-tree")
 async def folder_tree(
     library_id: uuid.UUID | None = None,
@@ -216,9 +222,14 @@ async def folder_tree(
         raise HTTPException(422, "parent requires library_id")
 
     scope_clause = ctx.sql_clause()
+    key = (library_id, parent, limit, rbac_sql.compile_scope_fragment(scope_clause))
     if library_id is None:
-        return await _folder_tree_libraries(session, limit, scope_clause)
-    return await _folder_tree_children(session, library_id, parent, limit, scope_clause)
+        return await _folder_sizes.get(
+            key, lambda: _folder_tree_libraries(session, limit, scope_clause)
+        )
+    return await _folder_sizes.get(
+        key, lambda: _folder_tree_children(session, library_id, parent, limit, scope_clause)
+    )
 
 
 async def _folder_tree_libraries(session, limit: int, scope_clause) -> dict:

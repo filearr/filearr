@@ -9,6 +9,7 @@ package index
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -16,6 +17,9 @@ import (
 	"github.com/google/uuid"
 	_ "modernc.org/sqlite" // pure-Go driver, FTS5 + trigram built in (CGO-free)
 )
+
+// readerConns lets a long report and a quick status count run side by side.
+const readerConns = 3
 
 // flagRebuiltPending is the store_flags key that durably records that the local
 // database was fresh-created or corruption-rebuilt (P5-T5). See schema.go.
@@ -64,7 +68,10 @@ type Item struct {
 // delete and recreate a corrupt database on Open, so the caller (and, later,
 // central) can observe that a full rescan is required.
 type Store struct {
-	db      *sql.DB
+	db *sql.DB
+	// reader serves reports, counts and thumbnail queries. db has a single
+	// connection, so a slow report on it held up replication.
+	reader  *sql.DB
 	path    string
 	Rebuilt bool
 }
@@ -98,7 +105,13 @@ func Open(path string) (*Store, error) {
 			return nil, fmt.Errorf("record rebuilt marker: %w", err)
 		}
 	}
-	return &Store{db: db, path: path, Rebuilt: rebuilt}, nil
+	reader, err := OpenReadOnly(path)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	reader.SetMaxOpenConns(readerConns)
+	return &Store{db: db, reader: reader, path: path, Rebuilt: rebuilt}, nil
 }
 
 // openDB opens the driver with WAL, foreign keys, and a busy timeout. A single
@@ -122,9 +135,15 @@ func openDB(path string) (*sql.DB, error) {
 }
 
 // Close closes the underlying database.
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	return errors.Join(s.reader.Close(), s.db.Close())
+}
 
-// DB exposes the handle for read queries and test assertions.
+// Reader is the handle for queries that only read. It sees every committed write
+// and does not wait for, or hold up, the writing connection.
+func (s *Store) Reader() *sql.DB { return s.reader }
+
+// DB exposes the writing handle.
 func (s *Store) DB() *sql.DB { return s.db }
 
 // Begin starts a transaction. All catalog mutations join a caller-provided *Tx
@@ -236,6 +255,29 @@ func DeleteItem(ctx context.Context, tx *sql.Tx, id string) error {
 		return fmt.Errorf("delete item: %w", err)
 	}
 	return nil
+}
+
+// purgeBatch keeps each delete short: replication writes to the same file.
+const purgeBatch = 2000
+
+// PurgeMissing drops the rows of files that were found gone before cutoff. Their
+// deletion travelled to central through the outbox, which has its own copy.
+func (s *Store) PurgeMissing(ctx context.Context, rootID string, cutoff time.Time) (int64, error) {
+	var total int64
+	for {
+		res, err := s.db.ExecContext(ctx, `
+DELETE FROM items WHERE rowid IN (
+    SELECT rowid FROM items WHERE root_id = ? AND status = 'missing' AND last_seen < ? LIMIT ?)`,
+			rootID, tsText(cutoff.UTC()), purgeBatch)
+		if err != nil {
+			return total, fmt.Errorf("purge missing items: %w", err)
+		}
+		n, _ := res.RowsAffected()
+		total += n
+		if n < purgeBatch {
+			return total, nil
+		}
+	}
 }
 
 // NewID returns a UUIDv7 string — locally generated, becoming the replication

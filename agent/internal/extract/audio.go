@@ -2,7 +2,8 @@ package extract
 
 import (
 	"fmt"
-	"os"
+
+	"github.com/filearr/filearr/agent/internal/fsread"
 
 	"github.com/dhowden/tag"
 )
@@ -17,7 +18,7 @@ import (
 // (they require decoding the stream), so they come from the ffprobe pass when
 // the host has ffprobe. An empty tag set is a normal outcome, not an error.
 func extractAudioTags(path string, res *Result) error {
-	f, err := os.Open(path)
+	f, err := fsread.Open(path)
 	if err != nil {
 		return fmt.Errorf("open audio: %w", err)
 	}

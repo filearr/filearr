@@ -11,13 +11,14 @@ import logging
 import os
 import stat as stat_mod
 import time
+import uuid
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from pathspec import GitIgnoreSpec
+from sqlalchemy import bindparam, select, text
 from sqlalchemy import delete as sa_delete
-from sqlalchemy import select, text
-from sqlalchemy.orm import load_only
+from sqlalchemy import update as sa_update
 
 from filearr import rbac, taxonomy
 from filearr.alerts import pipeline
@@ -40,7 +41,7 @@ from filearr.presets import (
 )
 from filearr.sidecar import classify
 from filearr.tasks.associate import associate_sidecars
-from filearr.tasks.move import detect_cross_library_moves, detect_moves
+from filearr.tasks.move import detect_cross_library_moves, detect_moves, missing_sizes_elsewhere
 from filearr.worker import proc_app
 
 logger = logging.getLogger(__name__)
@@ -394,6 +395,76 @@ def _in_scanned_set(rel: str, scope: str, *, is_file: bool, recursive: bool) -> 
     return "/" not in rel[len(scope) + 1:]
 
 
+#: How stale ``last_seen`` may get on a file that did not change. Writing it on
+#: every scan rewrote every row of the library every night, and left the folder
+#: indexes reading the table itself (seconds per click) until the next vacuum.
+LAST_SEEN_REFRESH_DAYS = 7
+
+
+class _Known:
+    """What a scan remembers about one catalogued file: the compared columns and
+    nothing else. A library of a million files is loaded whole, so this must stay
+    far smaller than an ORM row."""
+
+    __slots__ = (
+        "dev", "id", "inode", "last_seen", "mtime", "nlink", "path", "quick_hash",
+        "seen", "size", "status", "symlink_target",
+    )
+
+    COLUMNS = (
+        Item.id, Item.path, Item.size, Item.mtime, Item.status, Item.last_seen,
+        Item.quick_hash, Item.nlink, Item.inode, Item.dev, Item.symlink_target,
+    )
+
+    def __init__(self, row, default_path: str) -> None:
+        (
+            self.id, self.path, self.size, self.mtime, self.status, self.last_seen,
+            self.quick_hash, self.nlink, self.inode, self.dev, self.symlink_target,
+        ) = row
+        if self.path == default_path:
+            self.path = None  # derivable; not worth a string per file
+        self.seen = False
+
+    def last_seen_due(self, now: datetime) -> bool:
+        # The extra days differ per file, so a library does not come due at once.
+        return now - self.last_seen > timedelta(days=LAST_SEEN_REFRESH_DAYS + self.id.int % 7)
+
+
+_ITEMS = Item.__table__
+
+#: Updates by id for the files a scan met. ``status`` is not among the columns of
+#: the second one: the scan's copy may be hours old, and the user may have trashed
+#: the item since.
+_WRITE_CHANGED = (
+    sa_update(_ITEMS)
+    .where(_ITEMS.c.id == bindparam("row_id"))
+    .values(
+        status=ItemStatus.active, quick_hash=None, mid_hash=None, content_hash=None,
+        **{c: bindparam(f"v_{c}") for c in (
+            "size", "mtime", "path", "nlink", "inode", "dev", "symlink_target", "last_seen",
+        )},
+    )
+)
+_WRITE_UNCHANGED = (
+    sa_update(_ITEMS)
+    .where(_ITEMS.c.id == bindparam("row_id"))
+    .values(
+        **{c: bindparam(f"v_{c}") for c in (
+            "path", "nlink", "inode", "dev", "symlink_target", "last_seen",
+        )},
+    )
+)
+
+
+async def _set_status(session, ids: list, status: ItemStatus, only_from: ItemStatus) -> None:
+    for start in range(0, len(ids), 5000):
+        await session.execute(
+            sa_update(Item)
+            .where(Item.id.in_(ids[start : start + 5000]), Item.status == only_from)
+            .values(status=status)
+        )
+
+
 @proc_app.task(queue="scan", name="filearr.tasks.scan.scan_library")
 async def scan_library(
     library_id: str,
@@ -551,34 +622,20 @@ async def _scan_body(
         )
         run.stats = {**(run.stats or {}), "hash_policy": resolved_policy.as_stats()}
 
-        # Live OOM fix (2026-08-20, "pictures" 500k-item flat library): load the
-        # existing-row map COLUMN-LIMITED and STREAMED. A full ORM load pulled
-        # every metadata_/user_metadata JSONB blob (EXIF + embeddings -> multiple
-        # GB) into memory before the walk even started; the worker died with
-        # seen=0 and the reaper failed the run every night. load_only defers the
-        # fat columns (the diff below touches only identity/stat/hash columns —
-        # every one it reads is listed here, because reading a DEFERRED column on
-        # an async session raises MissingGreenlet, loudly, in tests).
-        existing: dict[str, Item] = {}
-        _stream = await session.stream_scalars(
-            select(Item)
+        # The whole library is loaded for the diff, so only the compared columns
+        # are, streamed, into compact records. ORM rows (with or without their
+        # JSONB) took gigabytes and got the worker killed (live 2026-08-20).
+        root = library.root_path
+        existing: dict[str, _Known] = {}
+        _stream = await session.stream(
+            select(Item.rel_path, *_Known.COLUMNS)
             .where(Item.library_id == library.id)
-            .options(
-                load_only(
-                    Item.id, Item.library_id, Item.rel_path, Item.path,
-                    Item.filename, Item.extension, Item.size, Item.mtime,
-                    Item.status, Item.last_seen, Item.quick_hash,
-                    Item.content_hash, Item.mid_hash, Item.sidecar_of,
-                    # §27: the diff branch reads/writes these on existing rows.
-                    Item.nlink, Item.inode, Item.dev, Item.symlink_target,
-                )
-            )
             .execution_options(yield_per=5000)
         )
-        async for _row in _stream:
-            existing[_row.rel_path] = _row
+        async for rel_key, *columns in _stream:
+            existing[rel_key] = _Known(columns, os.path.join(root, rel_key))
 
-        seen: set[str] = set()
+        seen = 0
         new = changed = 0
         # Total bytes of every file admitted by the gate this run (the on-disk
         # footprint the scan actually walked, NOT a delta). Accumulated here
@@ -616,9 +673,13 @@ async def _scan_body(
         # (the queue accumulated duplicate jobs per item; the retry endpoint had
         # this anti-join, the scan did not). New/modified rows are never gated.
         already_queued = await _pending_extract_item_ids(session, library.id)
-        # Rows created this scan (non-sidecar): candidates for move detection at
-        # scan end. Kept as a set of ids (survive across batch commits/refresh).
-        new_item_ids: list[str] = []
+        # {id: size} of the rows created this scan (non-sidecar): candidates for
+        # move detection at scan end, which needs two files of equal size.
+        new_item_sizes: dict[str, int] = {}
+        # Writes for files that were already catalogued, sent with each batch.
+        changed_rows: list[dict] = []
+        unchanged_rows: list[dict] = []
+        revived_ids: list = []
         # Rows whose status flipped without an extract to follow (came back or
         # went missing): their search document has to be added or removed.
         status_changed: list[str] = []
@@ -656,13 +717,25 @@ async def _scan_body(
             except Exception:  # noqa: BLE001
                 pass
 
+        async def write_rows() -> None:
+            await session.flush()
+            for statement, rows in (
+                (_WRITE_CHANGED, changed_rows), (_WRITE_UNCHANGED, unchanged_rows),
+            ):
+                if rows:
+                    await session.execute(statement, rows)
+                    rows.clear()
+            await _set_status(session, revived_ids, ItemStatus.active, ItemStatus.missing)
+            revived_ids.clear()
+
         async def publish_progress() -> bool:
             """Commit batch + progress, THEN defer extraction for committed rows
             (deferring before commit lets workers race uncommitted items).
             Returns False if the scan was cancelled."""
+            await write_rows()
             run.stats = {
                 "hash_policy": resolved_policy.as_stats(),
-                "seen": len(seen),
+                "seen": seen,
                 "new": new,
                 "changed": changed,
                 # Live total size walked so far. The dashboard divides `seen` by
@@ -742,12 +815,14 @@ async def _scan_body(
             ):
                 excluded_gate += 1
                 continue  # user excluded this category/group for this library
-            seen.add(rel)
+            seen += 1
             bytes_seen += size
             mtime = datetime.fromtimestamp(mtime_ts, tz=UTC)
-            item = existing.get(rel)
-            if item is None:
+            known = existing.get(rel)
+            if known is None:
+                # The id is made here, so the rows of a batch go out in one INSERT.
                 item = Item(
+                    id=uuid.uuid7(),
                     library_id=library.id,
                     # W8-B: stored (category, group) from the DB-backed taxonomy —
                     # the authoritative classification (media_type is gone).
@@ -770,18 +845,17 @@ async def _scan_body(
                 )
                 session.add(item)
                 new += 1
-                await session.flush()
                 # A symlink is catalogued but never hashed/extracted — extraction
                 # opens the path and would stamp the TARGET's bytes/metadata onto
                 # the link's row (wrong identity, §27).
                 if not is_sidecar and not is_symlink:
                     pending_extract.append(str(item.id))
-                    new_item_ids.append(str(item.id))
+                    new_item_sizes[str(item.id)] = size
                     _capture("created", rel, str(item.id))
             elif (
-                item.size != size
-                or item.mtime != mtime
-                or item.symlink_target != symlink_target
+                known.size != size
+                or known.mtime != mtime
+                or known.symlink_target != symlink_target
             ):
                 # NOTE: nlink is deliberately NOT a "changed" trigger. A link
                 # count moves when a hardlink is created/removed ELSEWHERE (the
@@ -791,50 +865,60 @@ async def _scan_body(
                 # first post-upgrade scan (live 2026-08-22: ~1M spurious extract
                 # jobs + "modified" events). Identity fields are refreshed in
                 # BOTH branches instead; only size/mtime/symlink-ness re-extract.
-                item.size, item.mtime = size, mtime
-                item.path = path  # refresh absolute path (mount may have moved)
-                item.nlink, item.inode, item.dev = nlink, inode, dev
-                item.symlink_target = symlink_target
-                if item.status != ItemStatus.active:
-                    status_changed.append(str(item.id))
-                item.status = ItemStatus.active
-                item.last_seen = datetime.now(UTC)
+                known.seen = True
+                if known.status != ItemStatus.active:
+                    status_changed.append(str(known.id))
                 changed += 1
-                old_quick_hash = item.quick_hash
-                # They describe the previous bytes. Cleared, they also keep the
-                # row on the self-heal path below if this scan dies before its
-                # extract jobs are queued; otherwise the next scan finds size
-                # and mtime up to date and the change is never extracted.
-                item.quick_hash = item.mid_hash = item.content_hash = None
+                # _WRITE_CHANGED also clears the hashes: they describe the previous
+                # bytes. Cleared, they also keep the row on the self-heal path below
+                # if this scan dies before its extract jobs are queued; otherwise the
+                # next scan finds size and mtime up to date and the change is never
+                # extracted.
+                changed_rows.append({
+                    "row_id": known.id, "v_size": size, "v_mtime": mtime,
+                    "v_path": path,  # the mount may have moved
+                    "v_nlink": nlink, "v_inode": inode, "v_dev": dev,
+                    "v_symlink_target": symlink_target, "v_last_seen": datetime.now(UTC),
+                })
                 if not is_sidecar and not is_symlink:
-                    pending_extract.append(str(item.id))
+                    pending_extract.append(str(known.id))
                     # old_hash = the prior stored quick_hash; new_hash stays None
                     # (re-hashed async) so hash_change_only rules don't fire here.
-                    _capture("modified", rel, str(item.id), old_hash=old_quick_hash)
+                    _capture("modified", rel, str(known.id), old_hash=known.quick_hash)
             else:
-                item.last_seen = datetime.now(UTC)
-                item.path = path  # keep absolute path current
-                # Keep fs-identity current without a re-extract: backfills rows
-                # scanned before §27 (NULL identity) and tracks hardlink-count
-                # moves on unchanged files. Assigning equal values leaves the
-                # row clean (no UPDATE), so this is free in the steady state.
-                if inode is not None:
-                    item.nlink, item.inode, item.dev = nlink, inode, dev
-                    item.symlink_target = symlink_target
-                if item.status == ItemStatus.missing:
-                    item.status = ItemStatus.active
-                    status_changed.append(str(item.id))
+                known.seen = True
+                now = datetime.now(UTC)
+                if inode is None:  # not reported by this mount: keep what is stored
+                    nlink, inode, dev = known.nlink, known.inode, known.dev
+                back = known.status == ItemStatus.missing
+                # Identity is kept current without a re-extract: it backfills rows
+                # scanned before §27 (NULL) and follows hardlink counts. Nothing is
+                # written for a file that is exactly as the last scan left it.
+                if (
+                    back
+                    or known.last_seen_due(now)
+                    or path != (known.path or os.path.join(root, rel))
+                    or (nlink, inode, dev) != (known.nlink, known.inode, known.dev)
+                ):
+                    unchanged_rows.append({
+                        "row_id": known.id, "v_path": path, "v_nlink": nlink,
+                        "v_inode": inode, "v_dev": dev,
+                        "v_symlink_target": symlink_target, "v_last_seen": now,
+                    })
+                if back:
+                    revived_ids.append(known.id)
+                    status_changed.append(str(known.id))
                 # committed but never extracted — self-heal (skip sidecars/symlinks
                 # and rows whose extract job is already pending).
                 if (
-                    item.quick_hash is None
+                    known.quick_hash is None
                     and not is_sidecar
                     and not is_symlink
-                    and str(item.id) not in already_queued
+                    and str(known.id) not in already_queued
                 ):
-                    pending_extract.append(str(item.id))
+                    pending_extract.append(str(known.id))
 
-            if len(seen) % FLUSH_EVERY == 0:
+            if seen % FLUSH_EVERY == 0:
                 if not await publish_progress():
                     # UI-T13: the between-batch signal now carries two intents.
                     # A "stopping" status (graceful stop) breaks the walk cleanly
@@ -848,6 +932,8 @@ async def _scan_body(
                     await notify_scan_progress(session, run.id)
                     await session.commit()
                     return run.stats  # cancelled via API
+
+        await write_rows()
 
         # --- Roadmap §19: N->0 empty-mount guard -------------------------------
         # `assert_scannable_root` (above) catches a MISSING/unreadable root; the
@@ -901,19 +987,28 @@ async def _scan_body(
         # partial walk never reached -- so the candidate set is unknowable and we
         # skip move detection entirely (empty candidates => the no-op branch
         # below). The next full scan reconciles any real relocation.
-        candidates = [] if stop_requested else [
-            item
-            for rel, item in existing.items()
-            if _in_scanned_set(rel, scope, is_file=scope_is_file, recursive=recursive)
-            and rel not in seen
-            and item.status == ItemStatus.active
-            and item.quick_hash is not None
+        new_sizes = set(new_item_sizes.values())
+        candidate_ids = [] if stop_requested else [
+            known.id
+            for rel, known in existing.items()
+            if not known.seen
+            and known.size in new_sizes
+            and known.status == ItemStatus.active
+            and known.quick_hash is not None
+            and _in_scanned_set(rel, scope, is_file=scope_is_file, recursive=recursive)
             and not _is_unreadable(rel, audit.unreadable)
         ]
         moved_out: list = []
-        if candidates and new_item_ids:
+        # Ids of new rows that turned out to be a moved file's new location.
+        dropped: set[str] = set()
+        if candidate_ids:
             # Chunked: a big first scan has >65,535 new ids (PG bind-param cap).
-            new_items = await scalars_where_in(session, select(Item), Item.id, new_item_ids)
+            candidates = await scalars_where_in(session, select(Item), Item.id, candidate_ids)
+            sizes = {c.size for c in candidates}
+            new_items = await scalars_where_in(
+                session, select(Item), Item.id,
+                [i for i, size in new_item_sizes.items() if size in sizes],
+            )
             move_stats = await detect_moves(
                 session,
                 candidates,
@@ -926,9 +1021,7 @@ async def _scan_body(
             # for extraction: their bytes now live under the surviving id (with the
             # hashes carried over). `session.deleted`-flushed rows are absent from
             # the session's identity map, so test membership via `not in session`.
-            deleted_dup_ids = {str(n.id) for n in new_items if n not in session}
-            if deleted_dup_ids:
-                pending_extract = [i for i in pending_extract if i not in deleted_dup_ids]
+            dropped |= {str(n.id) for n in new_items if n not in session}
         else:
             move_stats = {"moved": 0, "move_ambiguous": 0}
 
@@ -978,13 +1071,15 @@ async def _scan_body(
         cross_stats = {"cross_moved": 0, "cross_move_ambiguous": 0}
         if (
             not stop_requested
-            and new_item_ids
+            and new_item_sizes
             and get_settings().scan_cross_library_moves
         ):
-            # Re-select by id: rows the intra pass deleted are gone; the rest
-            # come back as the same identity-mapped instances.
+            tomb_sizes = await missing_sizes_elsewhere(session, library.id)
+            # Rows the intra pass deleted are not found any more; the rest come
+            # back as the same identity-mapped instances.
             remaining_new = await scalars_where_in(
-                session, select(Item), Item.id, new_item_ids
+                session, select(Item), Item.id,
+                [i for i, size in new_item_sizes.items() if size in tomb_sizes],
             )
             if remaining_new:
                 cross_stats, cross_survivors = await detect_cross_library_moves(
@@ -993,23 +1088,19 @@ async def _scan_body(
                     library_id=library.id,
                     full_max_bytes=resolved_policy.full_max_bytes,
                     compute_content=resolved_policy.compute_content,
+                    tomb_sizes=tomb_sizes,
                 )
-                if cross_stats["cross_moved"]:
-                    # The deleted duplicates must not reach the extract queue —
-                    # their bytes now live under the survivors — and the
-                    # survivors need a fresh extract (this library's policy
-                    # stamp + a Meili doc refresh for the new library/path).
-                    dropped = {
-                        str(n.id) for n in remaining_new if n not in session
-                    }
-                    pending_extract = [
-                        i for i in pending_extract if i not in dropped
-                    ]
-                    pending_extract.extend(cross_survivors)
+                # The survivors need a fresh extract: this library's policy stamp
+                # and a search document for the new library and path.
+                pending_extract.extend(cross_survivors)
+                dropped |= {str(n.id) for n in remaining_new if n not in session}
+        if dropped:
+            # A deleted duplicate must not reach the extract queue: its bytes now
+            # live under the surviving id.
+            pending_extract = [i for i in pending_extract if i not in dropped]
 
-        # tombstone unseen files. A candidate whose identity was transferred was
-        # repointed onto a *seen* new rel_path, so `item.rel_path not in seen` is
-        # False for it and it is correctly skipped (no false tombstone).
+        # tombstone unseen files. A candidate whose identity was transferred lives on
+        # at its new path, so it is skipped.
         # UI-T13 graceful stop: SKIP tombstoning outright. A partial walk has not
         # visited every path, so "unseen" does NOT prove "gone" -- tombstoning here
         # would mark still-present, merely-unvisited files missing, violating the
@@ -1018,18 +1109,22 @@ async def _scan_body(
         # genuinely gone once the whole tree is walked again.
         missing = 0
         if not stop_requested:
-            for rel, item in existing.items():
+            moved_ids = set(move_survivor_ids)
+            gone: list = []
+            for rel, known in existing.items():
                 if (
-                    _in_scanned_set(rel, scope, is_file=scope_is_file, recursive=recursive)
-                    and rel not in seen
-                    and item.rel_path not in seen
-                    and item.status == ItemStatus.active
+                    not known.seen
+                    and known.status == ItemStatus.active
+                    and _in_scanned_set(rel, scope, is_file=scope_is_file, recursive=recursive)
                     and not _is_unreadable(rel, audit.unreadable)
+                    and str(known.id) not in moved_ids
                 ):
-                    item.status = ItemStatus.missing
-                    status_changed.append(str(item.id))
+                    gone.append(known.id)
+                    status_changed.append(str(known.id))
                     missing += 1
-                    _capture("deleted", rel, str(item.id))
+                    _capture("deleted", rel, str(known.id))
+            await _set_status(session, gone, ItemStatus.missing, ItemStatus.active)
+        existing.clear()  # the sidecar pass below loads the library again
 
         # UI-T13: a graceful stop ends the run "stopped" (terminal); a normal walk
         # ends "finished". The job SUCCEEDS either way (never marked failed), so
@@ -1048,8 +1143,8 @@ async def _scan_body(
             # W9: the scope kind + recursion mode this run applied.
             "scope_is_file": scope_is_file,
             "recursive": recursive,
-            "seen": len(seen),
-            "files_per_s": round(len(seen) / walk_elapsed, 1),
+            "seen": seen,
+            "files_per_s": round(seen / walk_elapsed, 1),
             "walk_seconds": round(walk_elapsed, 2),
             # Total on-disk size walked, plus its throughput. Same clock and same
             # exclusions as files_per_s, so the two are directly comparable.

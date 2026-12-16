@@ -19,8 +19,10 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from filearr import rbac_sql
 from filearr.db import get_session
 from filearr.models import Item, ItemStatus, Library
+from filearr.recent import Recent
 from filearr.schemas import (
     LibraryStatsResponse,
     LibraryStatsRow,
@@ -49,6 +51,11 @@ def _next_boundary(start: datetime, bucket: str) -> datetime:
     return start.replace(month=start.month + 1)
 
 
+#: Counts over the whole catalog, see filearr.recent. The caller's access scope
+#: is part of every key.
+_counts = Recent()
+
+
 @router.get(
     "/timeline",
     response_model=TimelineResponse,
@@ -72,6 +79,12 @@ async def timeline(
     48h future-skew window are excluded from the bars and reported as
     ``invalid_count`` with an ``invalid_mtime_gte`` the UI can turn into a
     ``mtime_gte`` filter to inspect them."""
+    scope_clause = ctx.sql_clause()
+    key = ("timeline", library, bucket, rbac_sql.compile_scope_fragment(scope_clause))
+    return await _counts.get(key, lambda: _timeline(session, library, bucket, scope_clause))
+
+
+async def _timeline(session, library, bucket, scope_clause) -> TimelineResponse:
     now = datetime.now(UTC)
     future_edge = now + _FUTURE_SKEW
     # +1s so the threshold expresses "strictly beyond the 48h window" as a
@@ -92,7 +105,6 @@ async def timeline(
     if library is not None:
         base = base & (Item.library_id == library)
     # P6-T4: histogram counts only the caller's readable items.
-    scope_clause = ctx.sql_clause()
     if scope_clause is not None:
         base = base & scope_clause
 
@@ -169,7 +181,13 @@ async def library_stats(
     ).group_by(Item.library_id, Item.status)
     if scope_clause is not None:
         base = base.where(scope_clause)
-    agg = {(r.library_id, r.status): r for r in (await session.execute(base)).all()}
+
+    async def count() -> dict:
+        return {(r.library_id, r.status): r for r in (await session.execute(base)).all()}
+
+    agg = await _counts.get(
+        ("libraries", rbac_sql.compile_scope_fragment(scope_clause)), count
+    )
 
     rows: list[LibraryStatsRow] = []
     total_files = total_bytes = 0

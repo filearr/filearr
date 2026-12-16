@@ -27,7 +27,10 @@ const (
 	// certificate to be renewed and bound again first.
 	defaultRefusedLimit = 15 * time.Minute
 	contactPollEvery    = 5 * time.Second
-	maxBackoff          = 30 * time.Minute
+	minBackoff          = time.Minute
+	// downloadTimeout bounds one artifact download. The client's own timeout is
+	// meant for small answers and cut a slow line off every time.
+	downloadTimeout = time.Hour
 )
 
 // DownloadSubdir is where artifacts are staged under DataDir before the swap.
@@ -540,13 +543,12 @@ func (u *Updater) Run(ctx context.Context) error {
 		var wait time.Duration
 		if err != nil {
 			if backoff == 0 {
-				backoff = u.Interval()
+				backoff = minBackoff
 			} else {
 				backoff *= 2
 			}
-			if backoff > maxBackoff {
-				backoff = maxBackoff
-			}
+			// Never sooner than a healthy agent would ask again.
+			backoff = min(backoff, u.Interval())
 			u.log.Warn("update check failed; backing off", "backoff", backoff.String(), "err", err)
 			wait = backoff
 		} else {

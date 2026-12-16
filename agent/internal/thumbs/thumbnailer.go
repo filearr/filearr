@@ -79,8 +79,9 @@ type Marker struct {
 // database.
 type Store interface {
 	// ThumbCandidates returns active, non-sidecar, thumbnailable, hashed items
-	// owned locally, each with its linked artwork sidecar (if any).
-	ThumbCandidates(ctx context.Context) ([]Candidate, error)
+	// owned locally, each with its linked artwork sidecar (if any), that changed
+	// after since (0 = all), and the value to pass as since next time.
+	ThumbCandidates(ctx context.Context, since int64) ([]Candidate, int64, error)
 	// ThumbMarkers returns the (tier→cache_key) markers already recorded for an
 	// item (empty when none).
 	ThumbMarkers(ctx context.Context, itemID string) ([]Marker, error)
@@ -148,7 +149,32 @@ type Thumbnailer struct {
 	limiter     *rate.Limiter
 	log         *slog.Logger
 	loggedNoFFm bool
+
+	// since is how far the index has been worked through, and waiting holds what
+	// is to be tried again later. Both start empty with the process, so its first
+	// pass looks at everything once.
+	since   int64
+	waiting map[string]*retry
+	now     func() time.Time
 }
+
+// retry is one item whose thumbnails could not be made or delivered yet.
+type retry struct {
+	cand  Candidate
+	tries int
+	due   time.Time
+}
+
+const (
+	maxRetryDelay = 6 * time.Hour
+	// noSourceTries: after this many attempts a file that yields no picture is
+	// left alone until it changes. Before, every such file was decoded again on
+	// every pass.
+	noSourceTries = 4
+	// maxUploadErrors in a row end a pass: central is not answering, and each
+	// further item would be decoded for nothing.
+	maxUploadErrors = 3
+)
 
 // PassStats is the per-pass tally (returned by RunPass, logged by Run).
 type PassStats struct {
@@ -187,6 +213,8 @@ func New(cfg Config) *Thumbnailer {
 		interval:   interval,
 		limiter:    rate.NewLimiter(rate.Limit(rps), 1),
 		log:        log,
+		waiting:    map[string]*retry{},
+		now:        time.Now,
 	}
 }
 
@@ -213,38 +241,105 @@ func (t *Thumbnailer) Run(ctx context.Context) error {
 	}
 }
 
-// RunPass processes every pending candidate exactly once and returns the tally.
-// It is the unit-testable core (Run just loops it on a timer).
+// outcome is what became of one candidate, worst tier first.
+type outcome int
+
+const (
+	outcomeDone     outcome = iota
+	outcomeNoSource         // nothing to make a picture from
+	outcomeDeferred         // central does not know the item yet
+	outcomeError            // reading the index or reaching central failed
+)
+
+// RunPass processes what changed since the last pass, and what is due for
+// another try, once, and returns the tally. It is the unit-testable core (Run
+// just loops it on a timer).
 func (t *Thumbnailer) RunPass(ctx context.Context) (PassStats, error) {
 	var stats PassStats
-	cands, err := t.store.ThumbCandidates(ctx)
+	changed, upTo, err := t.store.ThumbCandidates(ctx, t.since)
 	if err != nil {
 		return stats, err
 	}
-	stats.Candidates = len(cands)
-	for _, c := range cands {
+	now := t.now()
+	var work []Candidate
+	for _, c := range changed {
+		if r := t.waiting[c.ItemID]; r != nil {
+			if r.cand.hashUsed() == c.hashUsed() && r.due.After(now) {
+				continue // the same content, and its time has not come
+			}
+			delete(t.waiting, c.ItemID)
+			if r.cand.hashUsed() == c.hashUsed() {
+				t.waiting[c.ItemID] = &retry{cand: c, tries: r.tries}
+				continue // picked up below, with its count
+			}
+		}
+		work = append(work, c)
+	}
+	for _, r := range t.waiting {
+		if !r.due.After(now) {
+			work = append(work, r.cand)
+		}
+	}
+	stats.Candidates = len(work)
+
+	failures := 0
+	for _, c := range work {
 		if err := ctx.Err(); err != nil {
 			return stats, err
 		}
-		t.processCandidate(ctx, c, &stats)
+		result := t.processCandidate(ctx, c, &stats)
+		if ctx.Err() != nil {
+			return stats, ctx.Err()
+		}
+		t.reschedule(c, result)
+		if result != outcomeError {
+			failures = 0
+		} else if failures++; failures >= maxUploadErrors {
+			// since stays where it is, so the rest is found again. The ones that
+			// failed wait their turn, so they cannot block it forever.
+			return stats, nil
+		}
 	}
+	t.since = upTo
 	return stats, nil
 }
 
-func (t *Thumbnailer) processCandidate(ctx context.Context, c Candidate, stats *PassStats) {
+// reschedule puts c on the waiting list, or takes it off. The first new try is on
+// the next pass, then the wait doubles.
+func (t *Thumbnailer) reschedule(c Candidate, result outcome) {
+	r := t.waiting[c.ItemID]
+	if result == outcomeDone || (result == outcomeNoSource && r != nil && r.tries+1 >= noSourceTries) {
+		delete(t.waiting, c.ItemID)
+		return
+	}
+	if r == nil {
+		r = &retry{}
+		t.waiting[c.ItemID] = r
+	}
+	r.cand = c
+	r.tries++
+	delay := maxRetryDelay
+	if r.tries < 10 {
+		delay = min(delay, t.interval*time.Duration(1<<(r.tries-1)-1))
+	}
+	r.due = t.now().Add(delay)
+}
+
+func (t *Thumbnailer) processCandidate(ctx context.Context, c Candidate, stats *PassStats) outcome {
 	hash := c.hashUsed()
 	if hash == "" || !isThumbnailable(c.FileCategory) {
-		return
+		return outcomeDone
 	}
 	markers, err := t.store.ThumbMarkers(ctx, c.ItemID)
 	if err != nil {
 		stats.Errors++
-		return
+		return outcomeError
 	}
 	have := map[int]string{}
 	for _, m := range markers {
 		have[m.Tier] = m.CacheKey
 	}
+	worst := outcomeDone
 	for _, spec := range t.tiers {
 		key := CacheKey(hash, versionFor(c.FileCategory), spec.Tier)
 		if have[spec.Tier] == key {
@@ -254,34 +349,39 @@ func (t *Thumbnailer) processCandidate(ctx context.Context, c Candidate, stats *
 		// a low-priority background walk.
 		if err := t.limiter.Wait(ctx); err != nil {
 			stats.Errors++
-			return
+			return outcomeError
 		}
 		tb := t.generate(ctx, c, spec)
 		if tb == nil {
 			stats.Skipped++
+			worst = max(worst, outcomeNoSource)
 			continue
 		}
 		stored, err := t.uploader.Upload(ctx, c.RootPath, c.RelPath, spec.Tier, key, tb)
 		if err != nil {
 			stats.Errors++
 			t.log.Debug("thumbnail upload failed", "item", c.ItemID, "tier", spec.Tier, "err", err)
+			worst = outcomeError
 			continue
 		}
 		if !stored {
 			// Central declined (item not yet replicated / transient key race):
-			// don't mark, retry next pass.
+			// don't mark, try again later.
 			stats.Deferred++
+			worst = max(worst, outcomeDeferred)
 			continue
 		}
 		if err := t.store.MarkThumb(ctx, c.ItemID, spec.Tier, key); err != nil {
-			// The blob is safely on central; a marker write failure just means we
-			// re-upload (idempotent write-if-absent) next pass. Count it, move on.
+			// The blob is safely on central; without the marker it is uploaded
+			// again (an idempotent write-if-absent) on the next try.
 			stats.Errors++
+			worst = outcomeError
 			continue
 		}
 		stats.Generated++
 		stats.Uploaded++
 	}
+	return worst
 }
 
 // generate resolves a source and produces the tier thumbnail, mirroring central's

@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -72,7 +73,12 @@ func newHTTPClient(store *enroll.CertStore, centralURL string) (*http.Client, er
 	}
 
 	return &http.Client{
-		Timeout:   defaultHTTPTimeout,
-		Transport: &http.Transport{TLSClientConfig: tlsCfg},
+		Timeout: defaultHTTPTimeout,
+		Transport: &http.Transport{
+			TLSClientConfig:     tlsCfg,
+			DialContext:         (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			TLSHandshakeTimeout: 10 * time.Second,
+			IdleConnTimeout:     90 * time.Second,
+		},
 	}, nil
 }

@@ -70,6 +70,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from filearr import content_type
+from filearr.content_type import CONTENT_GROUP_KEY
+
 _log = logging.getLogger("filearr.agentsync")
 
 # --- On-the-wire event shape (brief §7.3) ----------------------------------
@@ -278,6 +281,24 @@ def merge_extracted_metadata(
     return merged
 
 
+def _apply_content_group(row: Any, ev: AgentEvent, tax: Any) -> None:
+    """Classify ``row`` by what the agent found inside the file.
+
+    A correction is stamped like central's own (:data:`CONTENT_GROUP_KEY`), so a
+    taxonomy reclassify keeps it; when the content agrees with the extension an
+    old stamp is removed. Only honoured for the names central would second-guess
+    itself, and only with a group that exists."""
+    group = ev.content_group
+    if group not in tax.group_to_category or not content_type.is_ambiguous(ev.rel_path):
+        return
+    metadata = {k: v for k, v in (row.metadata_ or {}).items() if k != CONTENT_GROUP_KEY}
+    if group != tax.detect(ev.rel_path)[1]:
+        metadata[CONTENT_GROUP_KEY] = group
+    row.file_category, row.file_group = tax.group_to_category[group], group
+    if metadata != (row.metadata_ or {}):
+        row.metadata_ = metadata
+
+
 class AgentEvent(BaseModel):
     """A single filesystem change an agent reports for one item.
 
@@ -315,6 +336,10 @@ class AgentEvent(BaseModel):
     # older agents, on files the agent cannot extract, and whenever policy
     # (``extract_enabled``) says not to. See :class:`ExtractedPayload`.
     extracted: ExtractedPayload | None = None
+    # The file group the agent read from the file's first bytes, for names whose
+    # extension is ambiguous (.ts: video or TypeScript). Central cannot open the
+    # file. Absent on older agents and on every other name.
+    content_group: str | None = None
 
 
 class ReplicationBatch(BaseModel):
@@ -1184,6 +1209,7 @@ async def apply_batch(session: Any, agent: Any, batch: ReplicationBatch) -> dict
                 # Assign a NEW dict: metadata_ is a plain JSONB dict column with no
                 # mutation tracking, so an in-place update would not be flushed.
                 row.metadata_ = merge_extracted_metadata(row.metadata_, extracted, now=now)
+        _apply_content_group(row, ev, tax)
         await session.flush()  # assign id
         item_id_by_rel[ev.rel_path] = row.id
         touched_ids.append(str(row.id))

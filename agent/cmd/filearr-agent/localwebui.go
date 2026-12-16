@@ -79,7 +79,7 @@ func startWebUI(ctx context.Context, cfg *config, webAddr string, idx *index.Sto
 		SettingsFn: webSettingsSnapshot(
 			dataDir, addr, allowRemote, policyFn,
 			func(ctx context.Context) (int, error) {
-				return outbox.New(idx.DB()).CountUnsent(ctx)
+				return outbox.New(idx.Reader()).CountUnsent(ctx)
 			},
 			func(ctx context.Context) (map[string][2]int64, error) {
 				return indexRootAggregates(ctx, idx)
@@ -94,9 +94,9 @@ func startWebUI(ctx context.Context, cfg *config, webAddr string, idx *index.Sto
 		// timestamp. Stderr-only installs keep the ring fallback.
 		// Local reports + full-path resolution run read-only SELECTs over the
 		// index handle.
-		ReportsFn: localapi.NewReportsFn(idx.DB(), nil),
+		ReportsFn: localapi.NewReportsFn(idx.Reader(), nil),
 		RootPaths: func(ctx context.Context) (map[string]string, error) {
-			rows, err := idx.DB().QueryContext(ctx, `SELECT id, path FROM roots`)
+			rows, err := idx.Reader().QueryContext(ctx, `SELECT id, path FROM roots`)
 			if err != nil {
 				return nil, err
 			}
@@ -158,7 +158,7 @@ func startWebUI(ctx context.Context, cfg *config, webAddr string, idx *index.Sto
 // indexRootAggregates returns {root path: [active item count, total bytes]}
 // from the local index (sidecars included — they are cataloged items).
 func indexRootAggregates(ctx context.Context, idx *index.Store) (map[string][2]int64, error) {
-	rows, err := idx.DB().QueryContext(ctx, `
+	rows, err := idx.Reader().QueryContext(ctx, `
 		SELECT r.path, COUNT(i.id), COALESCE(SUM(i.size), 0)
 		FROM roots r
 		LEFT JOIN items i ON i.root_id = r.id AND i.status = 'active'

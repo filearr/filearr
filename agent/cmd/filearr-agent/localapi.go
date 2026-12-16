@@ -67,11 +67,10 @@ func startLocalAPI(ctx context.Context, dataDir, socketOverride string, idx *ind
 }
 
 // countActiveItems reports the count of active (non-tombstoned) items for the
-// health probe. Uses the writable store's handle for a read-only COUNT — the
-// query surface itself only ever touches the separate read-only connection.
+// health probe.
 func countActiveItems(ctx context.Context, idx *index.Store) (int, error) {
 	var n int
-	err := idx.DB().QueryRowContext(ctx,
+	err := idx.Reader().QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM items WHERE status = ?`, index.StatusActive).Scan(&n)
 	return n, err
 }

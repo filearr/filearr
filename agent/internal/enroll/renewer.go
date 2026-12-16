@@ -170,6 +170,7 @@ func (r *Renewer) Run(ctx context.Context) error {
 	log := r.logger()
 	backoff := r.backoffMin()
 	failing := false
+	renewed := false
 
 	for {
 		leaf, err := r.currentLeaf()
@@ -195,10 +196,14 @@ func (r *Renewer) Run(ctx context.Context) error {
 			// Nothing but an unreadable file can have been recorded here.
 			r.recordOutcome(nil)
 			wait = r.renewDelay(leaf)
+			if renewed {
+				// A clock far ahead makes even a new certificate look due.
+				wait = max(wait, r.backoffMin())
+			}
 		}
 		log.Debug("scheduling renewal", "wait", wait.String(), "not_after", leaf.NotAfter)
 
-		if !sleepCtx(ctx, wait) {
+		if !r.sleepUntilDue(ctx, wait) {
 			return ctx.Err()
 		}
 
@@ -210,9 +215,29 @@ func (r *Renewer) Run(ctx context.Context) error {
 			continue
 		}
 		failing = false
+		renewed = true
 		r.recordOutcome(nil)
 		backoff = r.backoffMin()
 		log.Info("certificate renewed")
+	}
+}
+
+// wakeEvery is how often a long wait looks at the clock again.
+const wakeEvery = 15 * time.Minute
+
+// sleepUntilDue waits for d by the calendar clock. A timer stands still while the
+// machine sleeps, so after a long suspend one timer for the whole wait could go
+// off after the certificate had expired. False when ctx ended first.
+func (r *Renewer) sleepUntilDue(ctx context.Context, d time.Duration) bool {
+	due := r.clock().Round(0).Add(d) // Round(0) drops the monotonic reading
+	for {
+		step := min(d, wakeEvery)
+		if !sleepCtx(ctx, step) {
+			return false
+		}
+		if d -= step; d <= 0 || !r.clock().Round(0).Before(due) {
+			return true
+		}
 	}
 }
 

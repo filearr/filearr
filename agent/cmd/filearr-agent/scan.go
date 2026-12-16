@@ -17,6 +17,7 @@ import (
 	agentcfg "github.com/filearr/filearr/agent/internal/config"
 	"github.com/filearr/filearr/agent/internal/filelock"
 	"github.com/filearr/filearr/agent/internal/index"
+	"github.com/filearr/filearr/agent/internal/outbox"
 	"github.com/filearr/filearr/agent/internal/scan"
 	"github.com/filearr/filearr/agent/internal/shares"
 	"github.com/filearr/filearr/agent/internal/taxonomy"
@@ -261,6 +262,11 @@ func runScan(args []string) error {
 				FinishedAt:      finished.Format(time.RFC3339),
 				DurationSeconds: int64(finished.Sub(started).Seconds()),
 			})
+		}
+		// Sent events are only kept to answer a central that was restored from a
+		// recent backup. Without this the table grew until someone ran maintenance.
+		if _, err := outbox.New(store.DB()).PruneSent(ctx, outboxPruneRetention); err != nil {
+			newLogger().Warn("could not prune the sent events", "err", err)
 		}
 		return nil
 	}

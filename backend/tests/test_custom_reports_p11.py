@@ -628,3 +628,64 @@ async def test_custom_report_head_refuses_exactly_like_get(env, monkeypatch):
         h = await client.head(path)
         assert h.status_code == g.status_code, path
         assert h.content == b""
+
+
+async def test_negation_keeps_rows_without_a_value(env):
+    """"Does not contain" includes an item whose title or tag is simply not set."""
+    _client, maker = env
+    lib = await _mk_lib(maker)
+    await _mk_item(maker, lib, "Trips/rome.jpg", title="Rome")
+    await _mk_item(maker, lib, "Trips/oslo.jpg")
+    await _mk_item(maker, lib, "Trips/x.jpg", metadata={"height": 20}, file_group="raster-photo")
+    assert await _matches(maker, "-rome") == {"Trips/oslo.jpg", "Trips/x.jpg"}
+    assert await _matches(maker, "-group:raster-photo") == {"Trips/rome.jpg", "Trips/oslo.jpg"}
+    assert await _matches(maker, "-meta.height:>10") == {"Trips/rome.jpg", "Trips/oslo.jpg"}
+
+
+async def test_number_filters_skip_text_values(env):
+    _client, maker = env
+    lib = await _mk_lib(maker)
+    await _mk_item(maker, lib, "a.mkv", metadata={"bitrate": 900})
+    await _mk_item(maker, lib, "b.mkv", metadata={"bitrate": "unknown"})
+    await _mk_item(maker, lib, "c.mkv", metadata={"bitrate": "1.5e3"})
+    assert await _matches(maker, "meta.bitrate:>500") == {"a.mkv", "c.mkv"}
+    assert await _matches(maker, "meta.bitrate:800..1000") == {"a.mkv"}
+
+
+async def test_searches_and_error_lists_have_an_index(env):
+    from filearr import custom_reports as cr
+    from filearr.reports import HAS_EXTRACT_ERROR
+    from filearr.tasks.chunks import NEEDS_CHUNKS
+
+    _client, maker = env
+    lib = await _mk_lib(maker)
+    report = cr.build_custom_report(
+        report_id="t", name="t", query="rome", columns=["rel_path"], sort=None, custom_defs={}
+    )
+    async with maker() as s:
+        await s.execute(text(
+            "INSERT INTO items (library_id, path, rel_path, filename, size, mtime)"
+            " SELECT :l, g::text, 'some/folder/' || g, g::text, 1, now()"
+            " FROM generate_series(1, 5000) g"), {"l": str(lib)})
+        for name in ("ix_items_rel_path_trgm", "ix_items_title_trgm"):
+            await s.execute(text(f"SELECT gin_clean_pending_list('{name}')"))
+        await s.execute(text("ANALYZE items"))
+        # Too small a table for the planner to bother otherwise.
+        await s.execute(text("SET LOCAL enable_seqscan = off"))
+        await s.execute(text("SET LOCAL enable_indexscan = off"))
+
+        async def plan(stmt):
+            from sqlalchemy.dialects import postgresql
+
+            sql = str(stmt.compile(
+                dialect=postgresql.psycopg.dialect(), compile_kwargs={"literal_binds": True}
+            )).replace("\\\\", "\\")
+            connection = await s.connection()
+            return "\n".join(
+                r[0] for r in await connection.exec_driver_sql("EXPLAIN " + sql, ())
+            )
+
+        shown = await plan(report.build(None))
+        assert "ix_items_rel_path_trgm" in shown and "ix_items_title_trgm" in shown
+        assert "ix_items_extract_error" in await plan(select(Item.id).where(HAS_EXTRACT_ERROR))
+        assert "ix_items_needs_chunks" in await plan(select(Item.id).where(NEEDS_CHUNKS))

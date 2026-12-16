@@ -285,6 +285,38 @@ updates. To read those files, use an elevated prompt.
 - **"Copy as Markdown" on the About page** removes folder paths, searches and credentials
   from the error list, since it is often pasted into public bug reports.
 
+## Upgrading: faster folders and quieter scans {#release-fast-folders}
+
+- **The first start takes longer.** The upgrade builds six database indexes, which can take
+  several minutes on a catalog of more than a million files. The console is not available
+  until it is done. Let it finish: an interrupted build is started again on the next start.
+- **Folder pages open much faster** in large libraries, however many files the folders hold.
+- **Scans write far less.** A scan used to rewrite the row of every file it saw, and made
+  folder pages slow until the database had cleaned up. Now only changed files are written,
+  and a scan of a large library needs a fraction of the memory.
+- **"Last seen" is refreshed about once a week**, not on every scan, for a file that has
+  not changed. Automation that reads `last_seen` should use the scan history for "was it
+  there last night".
+- **"Contains" searches in report queries and custom reports use an index.** It needs the Postgres
+  extension `pg_trgm`, which is part of the standard image and is enabled automatically.
+  With a database of your own where it is missing, everything works as before, only slower.
+- **Custom reports may list more items.** Excluding a word or a value (`-draft`) used
+  to drop every item that has no title or no such value as well. A number filter
+  such as `meta.bitrate:>500` now skips items holding text there instead of failing.
+- **The dashboard and the overview pages reuse slow counts** for up to a minute.
+
+Agents, from their next update:
+
+- **`.ts`, `.mts` and `.idx` files are told apart by content**, as on the server: TypeScript
+  no longer counts as video. This applies to new and changed files.
+- **Files that vanished leave the agent's own index after a week.** The server's recycle
+  bin is not affected.
+- **Less repeated work**: thumbnails are only tried for what changed, with longer pauses
+  after a failure, and reports in the agent's web page no longer hold up replication.
+- **On Windows, a file the agent is reading can be deleted or renamed** by its owner.
+- Pipes, sockets, devices and Windows junctions are no longer listed as files. Those already in
+  the catalog are marked missing by the agent's next scan.
+
 ## Migration behavior (Alembic)
 
 The bootstrap, `scripts/init_db.py`, is **idempotent** and handles every state:

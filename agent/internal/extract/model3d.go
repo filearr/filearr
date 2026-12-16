@@ -13,6 +13,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/filearr/filearr/agent/internal/fsread"
 )
 
 // Ceilings for the 3D pass. model3dMaxBytes mirrors central; the rest are the
@@ -396,7 +398,7 @@ func roundTo(f float64, n int) float64 {
 // header), so the sniff is the exact size arithmetic 84 + 50*n, which only the
 // real binary layout satisfies.
 func parseSTL(ctx context.Context, path string, size int64, mb *meshBuilder) error {
-	f, err := os.Open(path)
+	f, err := fsread.Open(path)
 	if err != nil {
 		return fmt.Errorf("cannot read model: %w", err)
 	}
@@ -512,7 +514,7 @@ func parseASCIISTL(ctx context.Context, r io.Reader, mb *meshBuilder) error {
 // mesh_count on the two sides; the counts, bbox and volume still agree, and
 // guessing central's grouping rule would be less honest than the fixed 1.
 func parseOBJ(ctx context.Context, path string, mb *meshBuilder) error {
-	f, err := os.Open(path)
+	f, err := fsread.Open(path)
 	if err != nil {
 		return fmt.Errorf("cannot read model: %w", err)
 	}
@@ -601,7 +603,7 @@ type plyElem struct {
 // would silently under-report every quad-meshed file, and a silently wrong count
 // is worse than a recorded failure.
 func parsePLY(ctx context.Context, path string, mb *meshBuilder) error {
-	f, err := os.Open(path)
+	f, err := fsread.Open(path)
 	if err != nil {
 		return fmt.Errorf("cannot read model: %w", err)
 	}
@@ -850,7 +852,7 @@ var offMagics = map[string]bool{
 }
 
 func parseOFF(ctx context.Context, path string, mb *meshBuilder) error {
-	f, err := os.Open(path)
+	f, err := fsread.Open(path)
 	if err != nil {
 		return fmt.Errorf("cannot read model: %w", err)
 	}
@@ -982,7 +984,7 @@ type gltfDoc struct {
 // not read the topology, so we do not know — and a missing key is honest where a
 // guessed one would quietly claim a fact about the mesh.
 func parseGLTF(ctx context.Context, path string, glb bool, mb *meshBuilder) error {
-	f, err := os.Open(path)
+	f, err := fsread.Open(path)
 	if err != nil {
 		return fmt.Errorf("cannot read model: %w", err)
 	}

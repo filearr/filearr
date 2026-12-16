@@ -261,6 +261,8 @@ class CannedReport:
 # Shared building blocks                                                       #
 # --------------------------------------------------------------------------- #
 _ACTIVE = Item.status == ItemStatus.active
+# Literal, so that Postgres can match it to the partial index ix_items_extract_error.
+HAS_EXTRACT_ERROR = text("items.status = 'active' AND items.metadata ? '_extract_error'")
 
 
 def _apply_library(stmt: Select, params: ReportParams) -> Select:
@@ -379,7 +381,7 @@ def _build_corrupt(params: ReportParams) -> Select:
             Item.metadata_["_extract_error_kind"].astext.label("error_kind"),
         )
         .join(Library, Item.library_id == Library.id)
-        .where(_ACTIVE, Item.metadata_.has_key("_extract_error"))
+        .where(_ACTIVE, HAS_EXTRACT_ERROR)
         # Group rows by recorded kind first (guard/corrupt/dependency/error;
         # NULL = pre-classification rows, normalised to "error" in the row
         # shaper) so the report reads as sorted-by-error-type out of the box.
@@ -1661,7 +1663,7 @@ def _build_library_health(params: ReportParams) -> Select:
         .where(
             Item.library_id == Library.id,
             Item.status == ItemStatus.active,
-            Item.metadata_.has_key("_extract_error"),
+            HAS_EXTRACT_ERROR,
         )
         .scalar_subquery()
     )

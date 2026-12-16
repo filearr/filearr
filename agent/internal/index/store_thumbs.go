@@ -21,11 +21,24 @@ var thumbnailableCategories = []any{"image", "video", "audio"}
 // Only hashed items are returned (content_hash OR quick_hash present): the cache
 // key derives from the hash, so an un-hashed item has no addressable slot yet and
 // is picked up once the next scan sets a hash.
-func (s *Store) ThumbCandidates(ctx context.Context) ([]thumbs.Candidate, error) {
+//
+// Only what changed after the local sequence number since is returned (0 = all),
+// counting a change to one of an item's sidecars. The second result is the number
+// to pass next time.
+func (s *Store) ThumbCandidates(ctx context.Context, since int64) ([]thumbs.Candidate, int64, error) {
+	// Read first: whatever is written after this has a higher number.
+	var upTo int64
+	if err := s.reader.QueryRowContext(ctx,
+		`SELECT next_seq FROM local_meta WHERE id = 1`).Scan(&upTo); err != nil {
+		return nil, 0, fmt.Errorf("read local sequence: %w", err)
+	}
+	if upTo == since {
+		return nil, upTo, nil
+	}
 	// One query for the sidecar children (grouped by parent), one for candidates.
 	sidecars, err := s.sidecarChildren(ctx)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	placeholders := ""
@@ -44,9 +57,15 @@ FROM items i JOIN roots r ON r.id = i.root_id
 WHERE i.status = 'active' AND i.is_sidecar = 0
   AND i.file_category IN (` + placeholders + `)
   AND (i.content_hash IS NOT NULL OR i.quick_hash IS NOT NULL)`
-	rows, err := s.db.QueryContext(ctx, q, args...)
+	if since > 0 {
+		q += `
+  AND (i.local_seq_no > ? OR i.id IN (
+      SELECT sidecar_of FROM items WHERE local_seq_no > ? AND is_sidecar = 1))`
+		args = append(args, since, since)
+	}
+	rows, err := s.reader.QueryContext(ctx, q, args...)
 	if err != nil {
-		return nil, fmt.Errorf("query thumb candidates: %w", err)
+		return nil, 0, fmt.Errorf("query thumb candidates: %w", err)
 	}
 	defer rows.Close()
 
@@ -54,18 +73,18 @@ WHERE i.status = 'active' AND i.is_sidecar = 0
 	for rows.Next() {
 		var c thumbs.Candidate
 		if err := rows.Scan(&c.ItemID, &c.RootPath, &c.RelPath, &c.FileCategory, &c.ContentHash, &c.QuickHash); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		c.SidecarRels = sidecars[c.ItemID]
 		out = append(out, c)
 	}
-	return out, rows.Err()
+	return out, upTo, rows.Err()
 }
 
 // sidecarChildren returns a map of parent item id -> its sidecar children's
 // rel_paths (a single query, so the candidate walk is not N+1).
 func (s *Store) sidecarChildren(ctx context.Context) (map[string][]string, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader.QueryContext(ctx,
 		`SELECT sidecar_of, rel_path FROM items
 		 WHERE is_sidecar = 1 AND sidecar_of IS NOT NULL AND sidecar_of != ''`)
 	if err != nil {
@@ -86,7 +105,7 @@ func (s *Store) sidecarChildren(ctx context.Context) (map[string][]string, error
 // ThumbMarkers returns the (tier → cache_key) markers recorded for an item.
 // Satisfies thumbs.Store.
 func (s *Store) ThumbMarkers(ctx context.Context, itemID string) ([]thumbs.Marker, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.reader.QueryContext(ctx,
 		`SELECT tier, cache_key FROM thumb_markers WHERE item_id = ?`, itemID)
 	if err != nil {
 		return nil, fmt.Errorf("query thumb markers: %w", err)

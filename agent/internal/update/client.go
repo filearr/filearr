@@ -75,6 +75,10 @@ func (c *client) fetchManifest(ctx context.Context, current string) (*Manifest, 
 func (c *client) downloadArtifact(ctx context.Context, version string, a Artifact, dir string) (string, error) {
 	u := fmt.Sprintf("%s/api/v1/agents/%s/releases/%s/artifacts/%s",
 		c.baseURL, c.agentID, url.PathEscape(version), url.PathEscape(a.URL))
+	ctx, cancel := context.WithTimeout(ctx, downloadTimeout)
+	defer cancel()
+	patient := *c.http
+	patient.Timeout = 0
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return "", err
@@ -82,7 +86,7 @@ func (c *client) downloadArtifact(ctx context.Context, version string, a Artifac
 	if tok := c.authFn(); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
-	resp, err := c.http.Do(req)
+	resp, err := patient.Do(req)
 	if err != nil {
 		return "", err
 	}

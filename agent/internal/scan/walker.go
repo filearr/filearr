@@ -17,6 +17,9 @@ type WalkEntry struct {
 	Rel     string // root-relative, posix separators
 	Size    int64
 	MtimeNs int64
+	// Symlink marks a link. It is catalogued as a name; reading it would hash and
+	// describe the file it points at instead.
+	Symlink bool
 }
 
 // ScanRootError signals that the scan root is missing, not a directory, or
@@ -119,11 +122,22 @@ func Walk(root, startRel string, spec *Spec, unreadable *[]string, visit func(Wa
 			if err != nil {
 				continue // vanished mid-walk (race); skip
 			}
+			switch mode := info.Mode(); {
+			case mode&(fs.ModeNamedPipe|fs.ModeSocket|fs.ModeDevice) != 0:
+				continue // not content; opening a pipe would block forever
+			case mode&fs.ModeIrregular != 0:
+				// A Windows junction or volume mount point is a folder that is not
+				// descended into, not a file.
+				if fi, err := os.Stat(abs); err == nil && fi.IsDir() {
+					continue
+				}
+			}
 			if err := visit(WalkEntry{
 				Path:    abs,
 				Rel:     rel,
 				Size:    info.Size(),
 				MtimeNs: info.ModTime().UnixNano(),
+				Symlink: info.Mode()&fs.ModeSymlink != 0,
 			}); err != nil {
 				return err
 			}

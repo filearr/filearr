@@ -2,9 +2,12 @@ package thumbs
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeStore is an in-memory thumbs.Store for the pass tests.
@@ -12,14 +15,20 @@ type fakeStore struct {
 	mu      sync.Mutex
 	cands   []Candidate
 	markers map[string]map[int]string // itemID -> tier -> key
+	seq     int64                     // of the newest change
+	queried []int64
 }
 
 func newFakeStore(cands ...Candidate) *fakeStore {
-	return &fakeStore{cands: cands, markers: map[string]map[int]string{}}
+	return &fakeStore{seq: 1, cands: cands, markers: map[string]map[int]string{}}
 }
 
-func (s *fakeStore) ThumbCandidates(context.Context) ([]Candidate, error) {
-	return s.cands, nil
+func (s *fakeStore) ThumbCandidates(_ context.Context, since int64) ([]Candidate, int64, error) {
+	s.queried = append(s.queried, since)
+	if since >= s.seq && since > 0 {
+		return nil, s.seq, nil
+	}
+	return s.cands, s.seq, nil
 }
 
 func (s *fakeStore) ThumbMarkers(_ context.Context, itemID string) ([]Marker, error) {
@@ -197,5 +206,101 @@ func TestRunPass_UnhashedSkipped(t *testing.T) {
 	}
 	if up.count() != 0 {
 		t.Fatalf("an unhashed item has no key and must upload nothing, got %d", up.count())
+	}
+}
+
+func TestRunPass_OnlyLooksAtWhatChanged(t *testing.T) {
+	dir := t.TempDir()
+	store := newFakeStore(imageCandidate(t, dir, "a.png", "hash-a"))
+	tn := New(Config{Store: store, Uploader: &fakeUploader{stored: true}, RatePerSec: 1000})
+	for range 3 {
+		if _, err := tn.RunPass(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := store.queried; got[0] != 0 || got[1] != 1 || got[2] != 1 {
+		t.Fatalf("asked for changes since %v", got)
+	}
+}
+
+func TestRunPass_WaitsLongerBeforeEachNewTry(t *testing.T) {
+	dir := t.TempDir()
+	store := newFakeStore(imageCandidate(t, dir, "a.png", "hash-a"))
+	up := &fakeUploader{stored: false}
+	tn := New(Config{Store: store, Uploader: up, RatePerSec: 1000, Interval: time.Minute})
+	clock := time.Now()
+	tn.now = func() time.Time { return clock }
+	tries := 0
+	for range 60 { // an hour of passes
+		before := up.count()
+		if _, err := tn.RunPass(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if up.count() > before {
+			tries++
+		}
+		clock = clock.Add(time.Minute)
+	}
+	if tries < 4 || tries > 8 {
+		t.Fatalf("%d tries in an hour, want a handful", tries)
+	}
+	up.stored = true
+	clock = clock.Add(maxRetryDelay)
+	if stats, _ := tn.RunPass(context.Background()); stats.Generated != 2 || len(tn.waiting) != 0 {
+		t.Fatalf("once central accepts: %+v, %d waiting", stats, len(tn.waiting))
+	}
+}
+
+func TestRunPass_GivesUpOnAFileWithoutAPicture(t *testing.T) {
+	dir := t.TempDir()
+	store := newFakeStore(Candidate{ItemID: "v", RootPath: dir, RelPath: "x.mkv", FileCategory: categoryVideo, ContentHash: "h"})
+	tn := New(Config{Store: store, Uploader: &fakeUploader{stored: true}, RatePerSec: 1000})
+	clock := time.Now()
+	tn.now = func() time.Time { return clock }
+	skipped := 0
+	for range 20 {
+		stats, _ := tn.RunPass(context.Background())
+		skipped += stats.Skipped
+		clock = clock.Add(maxRetryDelay)
+	}
+	if skipped != 2*noSourceTries {
+		t.Fatalf("tried %d times, want %d", skipped/2, noSourceTries)
+	}
+}
+
+type brokenUploader struct{ calls int }
+
+func (u *brokenUploader) Upload(context.Context, string, string, int, string, *ThumbBytes) (bool, error) {
+	u.calls++
+	return false, errors.New("no route to central")
+}
+
+func TestRunPass_StopsWhenCentralIsAwayAndLosesNothing(t *testing.T) {
+	dir := t.TempDir()
+	var cands []Candidate
+	for i := range 8 {
+		cands = append(cands, imageCandidate(t, dir, fmt.Sprintf("p%d.png", i), fmt.Sprintf("h%d", i)))
+	}
+	store := newFakeStore(cands...)
+	broken := &brokenUploader{}
+	tn := New(Config{Store: store, Uploader: broken, RatePerSec: 1000, Interval: time.Minute})
+	clock := time.Now()
+	tn.now = func() time.Time { return clock }
+	if _, err := tn.RunPass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if broken.calls != 2*maxUploadErrors {
+		t.Fatalf("%d uploads tried, want to stop after %d items", broken.calls, maxUploadErrors)
+	}
+	up := &fakeUploader{stored: true}
+	tn.uploader = up
+	for range 4 {
+		clock = clock.Add(maxRetryDelay)
+		if _, err := tn.RunPass(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(store.markers) != 8 {
+		t.Fatalf("%d of 8 items have thumbnails", len(store.markers))
 	}
 }

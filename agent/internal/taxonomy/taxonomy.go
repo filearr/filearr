@@ -126,6 +126,12 @@ func (t *Taxonomy) Classify(p string) (category, group string) {
 	return CategoryOther, group
 }
 
+// CategoryOfGroup returns the category a group belongs to.
+func (t *Taxonomy) CategoryOfGroup(group string) (string, bool) {
+	c, ok := t.groupToCategory[group]
+	return c, ok
+}
+
 // Category resolves a path to its file_category (convenience over Classify).
 func (t *Taxonomy) Category(p string) string { c, _ := t.Classify(p); return c }
 

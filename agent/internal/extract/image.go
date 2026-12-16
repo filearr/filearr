@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"os"
 	"strings"
 
 	// stdlib raster decoders (side-effect registration for image.DecodeConfig).
@@ -14,6 +13,8 @@ import (
 	_ "image/png"
 
 	// pure-Go extra decoders, already vendored for the thumbnailer.
+	"github.com/filearr/filearr/agent/internal/fsread"
+
 	_ "golang.org/x/image/bmp"
 	_ "golang.org/x/image/tiff"
 	_ "golang.org/x/image/webp"
@@ -29,7 +30,7 @@ import (
 // camera/taken_at (the EXIF keys in central's vocabulary) are deliberately NOT
 // produced yet — deep EXIF is the exiftool phase of the parity plan.
 func extractImage(path string, res *Result) error {
-	f, err := os.Open(path)
+	f, err := fsread.Open(path)
 	if err != nil {
 		return fmt.Errorf("open image: %w", err)
 	}
@@ -83,7 +84,7 @@ func pillowMode(m color.Model) string {
 // to repeat (a header read), and keeping it separate means the OCR path does not
 // depend on the image extractor having succeeded.
 func imageDimensions(path string) (w, h int, err error) {
-	f, err := os.Open(path)
+	f, err := fsread.Open(path)
 	if err != nil {
 		return 0, 0, err
 	}

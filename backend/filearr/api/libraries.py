@@ -126,12 +126,6 @@ def _normalize_browse_path(rel: str | None) -> str:
     return norm
 
 
-def _like_escape(s: str) -> str:
-    """Escape LIKE metacharacters (%, _, \\) so a browse path segment cannot act
-    as a wildcard in the prefix pattern. Paired with ``ESCAPE '\\'`` in the SQL."""
-    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
 def _validate_schedule_fields(scan_cron: str | None, watch_mode: bool, root_path: str) -> None:
     """Enforce T5 write-time rules, raising HTTP 422 on violation:
 
@@ -536,8 +530,7 @@ async def browse_tree(
     next path segments among items nested below ``path``; ``items`` are the rows
     whose ``rel_path`` dirname equals ``path`` exactly. Sidecars (they follow
     their parent) and trashed tombstones are excluded from both. ``path`` is
-    normalised + traversal-checked (422 on ``..``/absolute/NUL) BEFORE it becomes
-    a LIKE prefix, and every LIKE metacharacter in it is escaped."""
+    normalised + traversal-checked (422 on ``..``/absolute/NUL) before it is used."""
     library = (
         await session.execute(select(Library).where(Library.id == library_id))
     ).scalar_one_or_none()
@@ -547,76 +540,20 @@ async def browse_tree(
     norm = _normalize_browse_path(path)
     limit = max(1, min(limit, _TREE_ITEMS_MAX))
     offset = max(0, offset)
-    prefix = "" if norm == "" else norm + "/"
-    plen = len(prefix)
-    pattern = _like_escape(prefix) + "%"
-    params = {"lib": str(library_id), "plen": plen, "pattern": pattern}
     # P6-T4: a scoped principal only sees folders/files they can read. The RBAC
     # predicate is literal-bound (ltree-alphabet-only, injection-safe) and spliced
-    # into every raw aggregate below. "" => unrestricted (admin/apikey/auth-off).
+    # into every query below. "" => unrestricted (admin/apikey/auth-off).
+    from filearr import folders as folder_sql
     from filearr import rbac_sql
 
-    _scope = rbac_sql.compile_scope_fragment(ctx.sql_clause())
-    _scope_and = f" AND ({_scope})" if _scope else ""
-
-    # Folders: distinct first segment of the remainder (rel_path minus the prefix)
-    # among items nested at least one level below `path`. The text_pattern_ops
-    # index on (library_id, rel_path) serves the anchored LIKE prefix scan.
-    folder_rows = (
-        await session.execute(
-            text(
-                "SELECT seg AS name, count(*) AS item_count FROM ("
-                "  SELECT split_part(substr(rel_path, :plen + 1), '/', 1) AS seg"
-                "  FROM items"
-                "  WHERE library_id = :lib AND status <> 'trashed'"
-                "    AND sidecar_of IS NULL"
-                "    AND rel_path LIKE :pattern ESCAPE '\\'"
-                "    AND position('/' in substr(rel_path, :plen + 1)) > 0"
-                f"{_scope_and}"
-                ") t GROUP BY seg ORDER BY seg LIMIT :cap OFFSET :foff"
-            ),
-            {**params, "cap": _TREE_FOLDER_CAP, "foff": max(0, folders_offset)},
-        )
-    ).all()
-    folders = [{"name": r.name, "item_count": r.item_count} for r in folder_rows]
-    folders_total = (
-        await session.execute(
-            text(
-                "SELECT count(DISTINCT split_part(substr(rel_path, :plen + 1), '/', 1))"
-                " FROM items"
-                " WHERE library_id = :lib AND status <> 'trashed'"
-                "   AND sidecar_of IS NULL"
-                "   AND rel_path LIKE :pattern ESCAPE '\\'"
-                "   AND position('/' in substr(rel_path, :plen + 1)) > 0"
-                f"{_scope_and}"
-            ),
-            params,
-        )
-    ).scalar_one()
-
-    # Items directly in `path`: remainder contains no '/' (dirname == path).
-    exact_dir = (
-        "library_id = :lib AND status <> 'trashed' AND sidecar_of IS NULL"
-        " AND rel_path LIKE :pattern ESCAPE '\\'"
-        " AND position('/' in substr(rel_path, :plen + 1)) = 0"
-        + _scope_and
+    scope = rbac_sql.compile_scope_fragment(ctx.sql_clause())
+    folders_offset = max(0, folders_offset)
+    folders, folders_total = await folder_sql.subfolders(
+        session, library_id, norm, scope, limit=_TREE_FOLDER_CAP, offset=folders_offset
     )
-    total_items = (
-        await session.execute(
-            text(f"SELECT count(*) FROM items WHERE {exact_dir}"), params
-        )
-    ).scalar_one()
-    item_rows = (
-        await session.execute(
-            text(
-                "SELECT id, rel_path, filename, file_category, file_group, size,"
-                " title, year"
-                f" FROM items WHERE {exact_dir}"
-                " ORDER BY filename LIMIT :limit OFFSET :offset"
-            ),
-            {**params, "limit": limit, "offset": offset},
-        )
-    ).all()
+    total_items, item_rows = await folder_sql.files_in(
+        session, library_id, norm, scope, limit=limit, offset=offset
+    )
     items = [
         {
             "id": r.id,
@@ -637,7 +574,7 @@ async def browse_tree(
         "path": norm,
         "folders": folders,
         "folders_total": folders_total,
-        "folders_offset": max(0, folders_offset),
+        "folders_offset": folders_offset,
         "items": items,
         "total_items": total_items,
     }

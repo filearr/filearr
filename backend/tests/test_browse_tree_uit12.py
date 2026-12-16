@@ -281,3 +281,79 @@ async def test_folder_pagination_beyond_cap(tree_lib, monkeypatch):
         off += len(got)
     assert len(seen) == total == len(set(seen))
     assert seen == sorted(seen)
+
+
+# --------------------------------------------------------------------------- #
+# Jump-scan listing (filearr/folders.py)                                      #
+# --------------------------------------------------------------------------- #
+async def test_folder_names_that_sort_around_the_separator(wired):
+    """'-' and '.' sort before '/', '0' after it: names sharing a prefix must each
+    be found once, with only their own files counted."""
+    lib = await _mk_lib(wired["maker"])
+    async with wired["engine"].begin() as conn:
+        for i, rel in enumerate([
+            "a/1.jpg", "a/b/2.jpg", "a-b/3.jpg", "a.b/4.jpg", "a0/5.jpg", "a b/6.jpg",
+            "ab/7.jpg", "a", "Ünï/8.jpg", "z/9.jpg", "%/10.jpg", "_/11.jpg",
+        ]):
+            await conn.execute(
+                text(
+                    "INSERT INTO items (library_id, path, rel_path, filename, size, mtime)"
+                    " VALUES (:l, :r, :r, :f, 1, now())"
+                ),
+                {"l": lib, "r": rel, "f": rel.rsplit("/", 1)[-1] + str(i)},
+            )
+    async with _client(wired["app"]) as c:
+        body = (await c.get(f"{BASE}/{lib}/tree")).json()
+        assert {f["name"]: f["item_count"] for f in body["folders"]} == {
+            "a": 2, "a-b": 1, "a.b": 1, "a0": 1, "a b": 1, "ab": 1, "Ünï": 1, "z": 1,
+            "%": 1, "_": 1,
+        }
+        assert body["folders_total"] == 10
+        assert [i["rel_path"] for i in body["items"]] == ["a"]
+        sub = (await c.get(f"{BASE}/{lib}/tree", params={"path": "a"})).json()
+        assert [f["name"] for f in sub["folders"]] == ["b"]
+        assert [i["rel_path"] for i in sub["items"]] == ["a/1.jpg"]
+        # A page past the end still reports how many folders there are.
+        far = (await c.get(f"{BASE}/{lib}/tree", params={"folders_offset": 50})).json()
+        assert far["folders"] == [] and far["folders_total"] == 10
+
+
+async def test_folder_queries_use_their_indexes(wired):
+    """The index texts and the query texts must match, or every click reads the table."""
+    from filearr import folders
+
+    lib = await _mk_lib(wired["maker"])
+    async with wired["engine"].begin() as conn:
+        await conn.execute(
+            text(
+                "INSERT INTO items (library_id, path, rel_path, filename, size, mtime)"
+                " SELECT :l, g::text, (g % 50) || '/' || g, g::text, 1, now()"
+                " FROM generate_series(1, 5000) g"
+            ),
+            {"l": lib},
+        )
+        await conn.execute(text("ANALYZE items"))
+        plan = "\n".join(
+            r[0]
+            for r in await conn.execute(
+                text(
+                    f"EXPLAIN SELECT id FROM items WHERE library_id = :l AND {folders.BROWSABLE}"
+                    f" AND {folders.FOLDER_OF} = '7/' ORDER BY filename LIMIT 10"
+                ),
+                {"l": lib},
+            )
+        )
+        assert "ix_items_folder_files" in plan and "Sort" not in plan
+        plan = "\n".join(
+            r[0]
+            for r in await conn.execute(
+                text(
+                    f"EXPLAIN SELECT rel_path FROM items WHERE library_id = :l"
+                    f" AND {folders.BROWSABLE} AND rel_path ~>=~ '7/'"
+                    " ORDER BY rel_path USING ~<~ LIMIT 1"
+                ),
+                {"l": lib},
+            )
+        )
+        # Either path index will do for one probe; reading the table will not.
+        assert "rel_path ~>=~" in plan and "Index Cond" in plan and "Sort" not in plan

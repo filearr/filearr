@@ -9,9 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/filearr/filearr/agent/internal/fsread"
 )
 
 // Archive families, mirroring backend/filearr/tasks/archives.py: the same zip
@@ -164,7 +165,7 @@ func listZip(ctx context.Context, path string, acc *accumulator) error {
 // truncated. A decompression-bomb tar can therefore never force unbounded work.
 // No member payload is ever decompressed to disk.
 func listTar(ctx context.Context, path string, acc *accumulator, decomp func(io.Reader) (io.Reader, error)) error {
-	f, err := os.Open(path)
+	f, err := fsread.Open(path)
 	if err != nil {
 		return fmt.Errorf("cannot open tar archive: %w", err)
 	}

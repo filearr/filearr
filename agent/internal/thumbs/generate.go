@@ -7,7 +7,6 @@ import (
 	"image/color"
 	"image/jpeg"
 	"io"
-	"os"
 	"os/exec"
 	"strconv"
 	"time"
@@ -15,6 +14,8 @@ import (
 	// stdlib raster decoders (side-effect registration for image.Decode).
 	_ "image/gif"
 	_ "image/png"
+
+	"github.com/filearr/filearr/agent/internal/fsread"
 
 	"github.com/dhowden/tag"
 	xdraw "golang.org/x/image/draw"
@@ -91,7 +92,7 @@ type ThumbBytes struct {
 // never produces an error, only "no thumbnail", exactly like central's
 // generate_image_thumb returning None.
 func GenerateImageThumb(path string, spec TierSpec) *ThumbBytes {
-	f, err := os.Open(path)
+	f, err := fsread.Open(path)
 	if err != nil {
 		return nil
 	}
@@ -118,7 +119,7 @@ func GenerateThumbFromBytes(raw []byte, spec TierSpec) *ThumbBytes {
 // picture). Returns nil when there is no picture or the file is unreadable. Never
 // panics on a hostile file (tag.ReadFrom returns an error, which we swallow).
 func ExtractAudioCover(path string) []byte {
-	f, err := os.Open(path)
+	f, err := fsread.Open(path)
 	if err != nil {
 		return nil
 	}

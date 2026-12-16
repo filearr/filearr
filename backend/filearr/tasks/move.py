@@ -305,6 +305,26 @@ async def detect_moves(
     return {"moved": len(plans), "move_ambiguous": ambiguous}
 
 
+async def missing_sizes_elsewhere(session, library_id) -> set[int]:
+    """Sizes of the tombstones in other libraries that a new file could revive."""
+    return set(
+        (
+            await session.execute(
+                select(Item.size)
+                .join(Library, Item.library_id == Library.id)
+                .where(
+                    Item.library_id != library_id,
+                    Item.status == ItemStatus.missing,
+                    Item.quick_hash.is_not(None),
+                    Item.sidecar_of.is_(None),
+                    Library.source_agent_id.is_(None),
+                )
+                .distinct()
+            )
+        ).scalars()
+    )
+
+
 async def detect_cross_library_moves(
     session,
     new_items: list[Item],
@@ -312,6 +332,7 @@ async def detect_cross_library_moves(
     library_id,
     full_max_bytes: int,
     compute_content: bool,
+    tomb_sizes: set[int] | None = None,
 ) -> tuple[dict[str, int], list[str]]:
     """Cross-library move identity transfer (roadmap §13, deferred from T2).
 
@@ -357,22 +378,8 @@ async def detect_cross_library_moves(
     # (the overwhelmingly common case, including every first scan) does zero
     # scan-thread hashing here. This keeps the T2 "don't front-load the
     # extract queue's IO into the walk" discipline.
-    tomb_sizes = set(
-        (
-            await session.execute(
-                select(Item.size)
-                .join(Library, Item.library_id == Library.id)
-                .where(
-                    Item.library_id != library_id,
-                    Item.status == ItemStatus.missing,
-                    Item.quick_hash.is_not(None),
-                    Item.sidecar_of.is_(None),
-                    Library.source_agent_id.is_(None),
-                )
-                .distinct()
-            )
-        ).scalars()
-    )
+    if tomb_sizes is None:
+        tomb_sizes = await missing_sizes_elsewhere(session, library_id)
     if not tomb_sizes:
         return stats, []
 

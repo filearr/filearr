@@ -29,7 +29,7 @@ from __future__ import annotations
 import datetime as _dt
 import re
 
-from sqlalchemy import Numeric, and_, cast, not_, or_, true
+from sqlalchemy import Numeric, and_, case, cast, false, func, not_, or_, true
 from sqlalchemy.sql.elements import ColumnElement
 
 from filearr.custom_fields import CustomFieldDef
@@ -98,13 +98,21 @@ def _jsonb_accessor(column, subkey: str):
 # --------------------------------------------------------------------------- #
 # Free-text terms                                                             #
 # --------------------------------------------------------------------------- #
-_TEXT_COLUMNS = (Item.filename, Item.title, Item.rel_path)
+# The filename is the end of rel_path. Both columns have a trigram index (alembic
+# c8f3a1d96b27), which Postgres can use only while every one of them has.
+_TEXT_COLUMNS = (Item.title, Item.rel_path)
+
+
+def _negate(pred: ColumnElement) -> ColumnElement:
+    """Everything ``pred`` does not match, including rows where it is NULL: an
+    item without a title does not contain the word."""
+    return not_(func.coalesce(pred, false()))
 
 
 def _term_predicate(term: Term) -> ColumnElement:
     pat = "%" + _like_escape(term.value) + "%"
     any_of = or_(*[col.ilike(pat, escape=_LIKE_ESCAPE) for col in _TEXT_COLUMNS])
-    return not_(any_of) if term.negated else any_of
+    return _negate(any_of) if term.negated else any_of
 
 
 # --------------------------------------------------------------------------- #
@@ -251,19 +259,25 @@ def _numeric(value: str):
         ) from None
 
 
+def _as_number(astext) -> ColumnElement:
+    """The value as a number, or NULL. One item holding text there ("unknown")
+    would otherwise fail the whole query."""
+    return case((astext.op("~")(r"^\s*-?\d+(\.\d+)?([eE][+-]?\d+)?\s*$"), cast(astext, Numeric)))
+
+
 def _meta_compare(accessor, v: MetaValue, *, numeric: bool) -> ColumnElement:
     astext = accessor.astext
     if v.op == "range":
         lo, hi = _numeric(v.lo), _numeric(v.hi)
-        casted = cast(astext, Numeric)
+        casted = _as_number(astext)
         return and_(casted >= lo, casted <= hi)
     if v.op == "=":
         if numeric:
-            return cast(astext, Numeric) == _numeric(v.lo)
+            return _as_number(astext) == _numeric(v.lo)
         return astext == v.lo
     # ordered comparator
     if numeric:
-        return _cmp(cast(astext, Numeric), v.op, _numeric(v.lo))
+        return _cmp(_as_number(astext), v.op, _numeric(v.lo))
     return _cmp(astext, v.op, v.lo)
 
 
@@ -363,7 +377,7 @@ def ast_to_where(
             pred = _cf_predicate(f, defs)
         else:
             pred = _known_filter(f)
-        preds.append(not_(pred) if f.negated else pred)
+        preds.append(_negate(pred) if f.negated else pred)
 
     if not preds:
         return true()

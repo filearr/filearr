@@ -4,8 +4,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"time"
+
+	"github.com/filearr/filearr/agent/internal/fsread"
 
 	"github.com/zeebo/xxh3"
 )
@@ -79,7 +80,7 @@ func DefaultHashPolicy() HashPolicy {
 // Default xxh3 seed; digest is the big-endian %016x form of Sum64 (matches
 // Python xxhash .hexdigest()).
 func QuickHash(pathStr string, size int64) (string, error) {
-	f, err := os.Open(pathStr)
+	f, err := fsread.Open(pathStr)
 	if err != nil {
 		return "", err
 	}
@@ -124,7 +125,7 @@ func QuickHash(pathStr string, size int64) (string, error) {
 // measured as most of the small-file cost (§5a). Parity with extract.full_hash
 // is enforced by hash_test.go.
 func FullHash(pathStr string) (string, error) {
-	f, err := os.Open(pathStr)
+	f, err := fsread.Open(pathStr)
 	if err != nil {
 		return "", err
 	}

@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 
+	"github.com/filearr/filearr/agent/internal/fsread"
+
 	"golang.org/x/time/rate"
 )
 
@@ -50,6 +52,10 @@ type Uploader interface {
 	// offset surfaces as *OffsetMismatchError carrying central's committed offset.
 	Append(ctx context.Context, transferID string, offset int64, chunk []byte) (StagingRef, error)
 }
+
+// maxOffsetMismatches in a row, without one accepted chunk between them, means the
+// two sides will not agree.
+const maxOffsetMismatches = 10
 
 // StageUpload streams the file named by the command's {library_ref, rel_path}
 // payload to central's staging area, resumably and rate-limited.
@@ -105,7 +111,7 @@ func (e *Executor) StageUpload(
 		return StageResult{TransferID: ref.ID, TotalBytes: size}, nil
 	}
 
-	f, err := os.Open(full)
+	f, err := fsread.Open(full)
 	if err != nil {
 		return StageResult{}, fmt.Errorf("open %s: %w", p.RelPath, err)
 	}
@@ -129,6 +135,7 @@ func (e *Executor) StageUpload(
 		return StageResult{}, fmt.Errorf("seek to resume offset %d: %w", offset, err)
 	}
 	buf := make([]byte, chunk)
+	mismatches := 0
 	for offset < size {
 		want := int64(chunk)
 		if rem := size - offset; rem < want {
@@ -152,6 +159,9 @@ func (e *Executor) StageUpload(
 			if errors.As(err, &mm) {
 				// Central's offset diverged (a lost ack / redelivered command):
 				// re-seek to its committed offset and continue — idempotent.
+				if mismatches++; mismatches > maxOffsetMismatches {
+					return StageResult{}, fmt.Errorf("central keeps moving the upload position of %s: %w", p.RelPath, err)
+				}
 				offset = mm.Offset
 				if _, serr := f.Seek(offset, io.SeekStart); serr != nil {
 					return StageResult{}, fmt.Errorf("re-seek to %d: %w", offset, serr)
@@ -160,6 +170,7 @@ func (e *Executor) StageUpload(
 			}
 			return StageResult{}, fmt.Errorf("append at %d: %w", offset, err)
 		}
+		mismatches = 0
 		ref = next
 		offset = next.BytesTransferred
 	}

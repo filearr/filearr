@@ -52,18 +52,23 @@ func runExtract(ctx context.Context, ex ExtractFn, absPath, category string) *ou
 // whose intermediate states must never reach the wire. Emitting here keeps a
 // rename to exactly one moved event and never leaks a sentinel path.
 func emit(ctx context.Context, tx *sql.Tx, libraryRef, op string, it *index.Item, fromRel string, hint *outbox.ShareHint, ext *outbox.Extracted) error {
+	contentGroup := ""
+	if contentDecides(it.RelPath) {
+		contentGroup = it.FileGroup
+	}
 	_, err := outbox.Write(ctx, tx, outbox.Event{
-		ItemID:      it.ID,
-		Op:          op,
-		LibraryRef:  libraryRef,
-		RelPath:     it.RelPath,
-		FromRelPath: fromRel,
-		Size:        it.Size,
-		MtimeNs:     it.MtimeNs,
-		QuickHash:   it.QuickHash,
-		ContentHash: it.ContentHash,
-		ShareHint:   hint,
-		Extracted:   ext,
+		ContentGroup: contentGroup,
+		ItemID:       it.ID,
+		Op:           op,
+		LibraryRef:   libraryRef,
+		RelPath:      it.RelPath,
+		FromRelPath:  fromRel,
+		Size:         it.Size,
+		MtimeNs:      it.MtimeNs,
+		QuickHash:    it.QuickHash,
+		ContentHash:  it.ContentHash,
+		ShareHint:    hint,
+		Extracted:    ext,
 	})
 	return err
 }

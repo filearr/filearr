@@ -67,6 +67,9 @@ CREATE INDEX IF NOT EXISTS idx_items_root_status ON items(root_id, status);
 CREATE INDEX IF NOT EXISTS idx_items_quick       ON items(root_id, quick_hash, size);
 CREATE INDEX IF NOT EXISTS idx_items_unsynced    ON items(synced_at, local_seq_no);
 
+-- What changed since a given point, for the thumbnail pass.
+CREATE INDEX IF NOT EXISTS idx_items_seq ON items(local_seq_no);
+
 CREATE TABLE IF NOT EXISTS local_meta (
     id       INTEGER PRIMARY KEY CHECK (id = 1),
     next_seq INTEGER NOT NULL

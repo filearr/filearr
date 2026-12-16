@@ -22,9 +22,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from filearr.config import get_settings
 from filearr.models import Item, ItemStatus
+from filearr.recent import Recent
 from filearr.search import client
 
 logger = logging.getLogger(__name__)
+
+
+_recent = Recent(ttl_s=30.0)
+
+
+async def recent_meili_snapshot(session: AsyncSession) -> dict:
+    """:func:`meili_snapshot` for pages that poll. Both counts are kept together, so
+    the difference between them is always of one moment."""
+    return await _recent.get(None, lambda: meili_snapshot(session))
 
 
 async def meili_snapshot(session: AsyncSession) -> dict:

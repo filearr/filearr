@@ -62,7 +62,7 @@ func TestThumbCandidates(t *testing.T) {
 		RelPath: "Photos/nohash.png", FileCategory: "image",
 	})
 
-	cands, err := st.ThumbCandidates(ctx)
+	cands, _, err := st.ThumbCandidates(ctx, 0)
 	if err != nil {
 		t.Fatalf("ThumbCandidates: %v", err)
 	}

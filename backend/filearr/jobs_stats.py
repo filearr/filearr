@@ -32,7 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from filearr.config import get_settings
 from filearr.errors import failed_jobs, retry_cap_for
-from filearr.meili_stats import meili_snapshot
+from filearr.meili_stats import recent_meili_snapshot
 from filearr.models import Item, Library, ScanRun
 from filearr.queue_stats import queue_snapshot
 
@@ -313,7 +313,7 @@ async def jobs_summary(session: AsyncSession) -> dict:
     Composes existing read-only helpers (no new bookkeeping): the per-queue
     rollup + flat extract summary (:func:`queue_snapshot`), the in-flight list
     (:func:`running_jobs`), the 10 most recent failures (:func:`failed_jobs`),
-    the Meili drift snapshot (:func:`meili_snapshot`), and the running scans
+    the Meili drift snapshot (:func:`recent_meili_snapshot`), and the running scans
     (:func:`running_scans`).
 
     Shape::
@@ -349,7 +349,7 @@ async def jobs_summary(session: AsyncSession) -> dict:
     queues = await queue_snapshot(session)
     running = await running_jobs(session)
     failed_recent = await failed_jobs(session, limit=10)
-    meili = await meili_snapshot(session)
+    meili = await recent_meili_snapshot(session)
     scans = await running_scans(session)
     thumb_totals = await thumbnail_totals(session)
     throughput = await scan_throughput(session)

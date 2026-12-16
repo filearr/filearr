@@ -3,8 +3,9 @@ package extract
 import (
 	"fmt"
 	"io"
-	"os"
 	"strings"
+
+	"github.com/filearr/filearr/agent/internal/fsread"
 
 	"golang.org/x/net/html"
 )
@@ -15,7 +16,7 @@ import (
 // Nothing is ever fetched; hostile markup at worst yields odd text.
 func extractMarkupBody(path string, opts Options, res *Result) error {
 	readCap := int64(opts.MaxBodyChars)*8 + 8 // markup is mostly tags
-	f, err := os.Open(path)
+	f, err := fsread.Open(path)
 	if err != nil {
 		return fmt.Errorf("cannot read markup file: %w", err)
 	}

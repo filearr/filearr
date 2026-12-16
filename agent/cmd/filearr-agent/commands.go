@@ -29,7 +29,7 @@ import (
 // background daemon concern, not an operator-facing one).
 const (
 	envCommandPollInterval = "FILEARR_AGENT_COMMAND_POLL_INTERVAL" // Go duration (default 60s)
-	envCommandPollMax      = "FILEARR_AGENT_COMMAND_POLL_MAX"      // per-poll drain cap (default 10)
+	envCommandPollMax      = "FILEARR_AGENT_COMMAND_POLL_MAX"      // commands claimed per poll (default 1)
 	envCommandLeaseSeconds = "FILEARR_AGENT_COMMAND_LEASE_SECONDS" // picked_up lease; heartbeat = lease/3 (default 300)
 )
 
@@ -62,7 +62,7 @@ func startCommandPoller(ctx context.Context, dataDir string, idx *index.Store, c
 		// subsystem (the historical version channel) is disabled.
 		Health:       agentHealthProvider(idx, dataDir, time.Now(), ops, renewal),
 		Version:      Version,
-		MaxCommands:  envInt(envCommandPollMax, 10),
+		MaxCommands:  envInt(envCommandPollMax, 0),
 		Interval:     envDuration(envCommandPollInterval, 60*time.Second),
 		LeaseSeconds: envInt(envCommandLeaseSeconds, 300),
 		Logger:       log,
@@ -231,7 +231,7 @@ func agentHealthProvider(idx *index.Store, dataDir string, startedAt time.Time, 
 			}
 			h["share_map"] = sm
 		}
-		if n, err := outbox.New(idx.DB()).CountUnsent(ctx); err == nil {
+		if n, err := outbox.New(idx.Reader()).CountUnsent(ctx); err == nil {
 			h["outbox_pending"] = n
 		}
 		if n, err := countActiveItems(ctx, idx); err == nil {

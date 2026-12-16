@@ -19,11 +19,15 @@ import (
 // server-side to FILEARR_AGENT_COMMAND_POLL_MAX (50); the lease default matches
 // FILEARR_AGENT_COMMAND_LEASE_SECONDS (300s).
 const (
-	defaultMaxCommands  = 10
+	// One at a time: a claimed command's lease runs while it waits for the ones
+	// before it, and a long one let central hand the rest out a second time.
+	defaultMaxCommands  = 1
 	defaultInterval     = 60 * time.Second
 	defaultLeaseSeconds = 300
 	defaultTimeout      = 60 * time.Second
 	maxBackoff          = 5 * time.Minute
+	nextCommandDelay    = time.Second      // to the next poll after one that had work
+	healthTimeout       = 10 * time.Second // the poll must not wait on a busy index
 )
 
 // Config configures a Poller; zero-valued fields take the defaults above.
@@ -270,7 +274,7 @@ func (p *Poller) Run(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		_, err := p.PollOnce(ctx)
+		n, err := p.PollOnce(ctx)
 		var wait time.Duration
 		if err != nil {
 			if backoff == 0 {
@@ -289,6 +293,9 @@ func (p *Poller) Run(ctx context.Context) error {
 		} else {
 			backoff = 0
 			wait = p.jittered(p.interval)
+			if n > 0 {
+				wait = min(wait, nextCommandDelay)
+			}
 			if p.onPollResult != nil {
 				p.onPollResult(nil, 0)
 			}
@@ -407,7 +414,10 @@ func (p *Poller) poll(ctx context.Context) ([]commandOut, error) {
 	}
 	if p.health != nil {
 		// Self-reported health snapshot: same additive contract as capabilities.
-		if h := p.health(ctx); len(h) > 0 {
+		healthCtx, cancel := context.WithTimeout(ctx, healthTimeout)
+		h := p.health(healthCtx)
+		cancel()
+		if len(h) > 0 {
 			reqBody["health"] = h
 		}
 	}

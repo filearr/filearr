@@ -69,6 +69,10 @@ type Event struct {
 	// the pass and it produced something. Nil = absent, and absent is the normal
 	// case (extraction is default-off).
 	Extracted *Extracted
+	// ContentGroup is the file group read from the file's first bytes, set only
+	// for names whose extension is ambiguous (.ts: video or TypeScript). Central
+	// cannot open the file and would go by the extension.
+	ContentGroup string
 }
 
 // Extracted is the additive `extracted` object an agent attaches to a replicated
@@ -125,6 +129,8 @@ type eventBody struct {
 	// correctly: the stored payload simply has no "extracted" key, unmarshals to
 	// nil, and re-marshals without it.
 	Extracted *Extracted `json:"extracted,omitempty"`
+	// Additive in the same way; an older central ignores it.
+	ContentGroup string `json:"content_group,omitempty"`
 }
 
 // wireEvent is a full AgentEvent (seq_no + body). The embedded eventBody's JSON
@@ -170,6 +176,7 @@ func (ev Event) body() eventBody {
 		if ev.ShareHint != nil {
 			b.ShareHint = ev.ShareHint
 		}
+		b.ContentGroup = ev.ContentGroup
 		// Likewise an extraction result only describes a file that EXISTS; a
 		// tombstone carries nothing to extract.
 		if ev.Extracted != nil {

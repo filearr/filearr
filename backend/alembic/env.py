@@ -24,6 +24,7 @@ _FOREIGN_PREFIXES = ("procrastinate_",)
 #     alembic versions; the migration remains its single source of truth.
 #   * ix_items_embedding_fp — same shape (partial expression index over
 #     metadata ->> '_embedding_fp'; 9c3f1e7a2b58), same reason.
+#   * ix_items_*_trgm — exist only where the pg_trgm extension does (c8f3a1d96b27).
 _RUNTIME_CONDITIONAL_INDEXES = frozenset(
     {
         "ix_items_path_scope_gist",
@@ -32,6 +33,8 @@ _RUNTIME_CONDITIONAL_INDEXES = frozenset(
         "ix_path_grants_scope",
         "uq_alert_events_dedup_pending",
         "ix_items_embedding_fp",
+        "ix_items_rel_path_trgm",
+        "ix_items_title_trgm",
     }
 )
 

@@ -21,9 +21,10 @@ from filearr.errors import (
     failed_jobs_count,
 )
 from filearr.jobs_stats import jobs_summary, running_jobs, thumbnail_totals
-from filearr.meili_stats import meili_snapshot
+from filearr.meili_stats import recent_meili_snapshot
 from filearr.models import AppLog, Item, Library
 from filearr.queue_stats import queue_snapshot
+from filearr.recent import Recent
 from filearr.schemas import FailedJobPage
 from filearr.security import require_scope
 from filearr.swrcache import SWRCache
@@ -241,6 +242,10 @@ async def _section(
         return fallback
 
 
+#: Whole-catalog counts of the dashboard, see filearr.recent.
+_catalog_counts = Recent()
+
+
 async def _by_type(session: AsyncSession) -> dict:
     rows = await session.execute(
         select(Item.file_category, func.count(), func.coalesce(func.sum(Item.size), 0))
@@ -273,7 +278,9 @@ async def stats(session: AsyncSession = Depends(get_session)) -> dict:
     # like the rest: it is a full grouped pass over active items, and once the
     # statement timeout is armed an unbounded call here would 500 the endpoint
     # rather than degrade it.
-    by_type = await section("by_type", _by_type(session), {})
+    by_type = await section(
+        "by_type", _catalog_counts.get("by_type", lambda: _by_type(session)), {}
+    )
     # T8: extraction throughput / queue-depth observability (single aggregate
     # read over procrastinate_jobs; cheap, read-only). Exposes extract backlog
     # depth + done/failed counts so operators can watch a large scan drain.
@@ -284,7 +291,7 @@ async def stats(session: AsyncSession = Depends(get_session)) -> dict:
     # P9-T7/T8: live Meili health + projection drift (postgres active count vs
     # Meili numberOfDocuments) — the same cheap signal the hourly reconcile sweep
     # acts on. Total/read-only: degrades to healthy=false if Meili is down.
-    meili = await section("meili", meili_snapshot(session), {"healthy": False})
+    meili = await section("meili", recent_meili_snapshot(session), {"healthy": False})
     # P3-T8: semantic-search coverage (embedded/pending/drift). Off => all zeros.
     # Served from embed_stats' SWR cache — the counts are computed in the
     # background on their own session (see embed_stats for the 2026-08-11 and
@@ -310,7 +317,9 @@ async def stats(session: AsyncSession = Depends(get_session)) -> dict:
     # P12-T12: thumbnail-cache storage stats (count/bytes/by_source) + soft budget
     # alarm. Cheap grouped aggregate over the disposable manifest projection.
     thumbs = await section(
-        "thumbs", _thumbnail_stats(session), {"count": 0, "bytes": 0, "by_source": {}}
+        "thumbs",
+        _catalog_counts.get("thumbs", lambda: _thumbnail_stats(session)),
+        {"count": 0, "bytes": 0, "by_source": {}}
     )
     # BK-T1: two single-row lookups on a tiny table — negligible beside the
     # aggregates above, and worth doing per poll rather than once at startup so

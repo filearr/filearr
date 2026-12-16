@@ -625,3 +625,37 @@ def test_an_empty_diagnostic_cannot_clear_an_existing_one():
             now=datetime.now(UTC),
         )
         assert merged["_extract_error"] == "boom"
+
+
+async def test_a_content_group_from_the_agent_decides_ambiguous_names(db_maker):
+    agent_id = await _seed_agent(db_maker)
+
+    def ts(seq, group, etype="modified"):
+        return _ev(seq, "src/app.ts", etype=etype).model_copy(update={"content_group": group})
+
+    await _apply(db_maker, agent_id, ts(1, "source-code", "created"))
+    item = await _item(db_maker, "src/app.ts")
+    assert item.file_group == "source-code" and item.file_category != "video"
+    assert item.metadata_["_content_group"] == "source-code"
+
+    # An older agent, or a sweep that did not look, says nothing: keep it.
+    await _apply(db_maker, agent_id, ts(2, None))
+    assert (await _item(db_maker, "src/app.ts")).file_group == "source-code"
+
+    # The file became a real recording.
+    await _apply(db_maker, agent_id, ts(3, "video"))
+    item = await _item(db_maker, "src/app.ts")
+    assert (item.file_category, item.file_group) == ("video", "video")
+    assert "_content_group" not in item.metadata_
+
+
+async def test_a_content_group_is_ignored_where_it_has_no_say(db_maker):
+    agent_id = await _seed_agent(db_maker)
+    await _apply(
+        db_maker,
+        agent_id,
+        _ev(1, "a.jpg").model_copy(update={"content_group": "source-code"}),
+        _ev(2, "b.ts").model_copy(update={"content_group": "no-such-group"}),
+    )
+    assert (await _item(db_maker, "a.jpg")).file_category == "image"
+    assert (await _item(db_maker, "b.ts")).file_group == "video"

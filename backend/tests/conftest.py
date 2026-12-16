@@ -759,3 +759,19 @@ def _reset_stats_caches():
     _reset()
     yield
     _reset()
+
+
+@pytest.fixture(autouse=True)
+def _forget_recent_counts():
+    """A slow count of one test must not answer the next one (filearr.recent)."""
+    yield
+    import sys
+
+    for module, name in (
+        ("filearr.api.system", "_catalog_counts"),
+        ("filearr.api.stats", "_counts"),
+        ("filearr.api.reports", "_folder_sizes"),
+        ("filearr.meili_stats", "_recent"),
+    ):
+        if module in sys.modules:
+            getattr(sys.modules[module], name).clear()

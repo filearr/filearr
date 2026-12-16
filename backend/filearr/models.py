@@ -227,6 +227,21 @@ class Item(Base):
             "rel_path",
             postgresql_ops={"rel_path": "text_pattern_ops"},
         ),
+        # One folder's subfolders and files; see filearr/folders.py.
+        Index(
+            "ix_items_browse_path",
+            "library_id",
+            "rel_path",
+            postgresql_ops={"rel_path": "text_pattern_ops"},
+            postgresql_where=text("status <> 'trashed' AND sidecar_of IS NULL"),
+        ),
+        Index(
+            "ix_items_folder_files",
+            "library_id",
+            text("regexp_replace(rel_path, '[^/]*$', '')"),
+            "filename",
+            postgresql_where=text("status <> 'trashed' AND sidecar_of IS NULL"),
+        ),
         # W8 File Extension Similarity Taxonomy: the DB-backed, editable successor
         # to the removed ``media_type`` enum. ``file_category`` (coarse parent) and
         # ``file_group`` (finer child) are stored per item, classified at scan/
@@ -244,7 +259,22 @@ class Item(Base):
             "content_hash",
             postgresql_where=text("content_hash IS NOT NULL"),
         ),
-        Index("ix_items_metadata", "metadata", postgresql_using="gin"),
+        # The two questions asked of every item's metadata. A general index on the
+        # column held every word of every document and cost more than the table.
+        Index(
+            "ix_items_extract_error",
+            "library_id",
+            "rel_path",
+            postgresql_where=text("status = 'active' AND metadata ? '_extract_error'"),
+        ),
+        Index(
+            "ix_items_needs_chunks",
+            "id",
+            postgresql_where=text(
+                "status = 'active' AND (metadata ? 'body_text' OR metadata ? 'ocr_text')"
+                " AND NOT metadata ? '_chunks_fp'"
+            ),
+        ),
         Index("ix_items_tags", "tags", postgresql_using="gin"),
         Index("ix_items_sidecar_of", "sidecar_of"),
         # §27: hardlink-group lookups only ever scan rows that CAN be in a group

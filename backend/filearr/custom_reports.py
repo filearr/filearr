@@ -26,6 +26,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import Select, select
+from sqlalchemy.orm import defer
 
 from filearr import share_map
 from filearr.custom_fields import CustomFieldDef
@@ -230,6 +231,11 @@ def build_custom_report(
     ast = parse_query(query)
     where = ast_to_where(ast, custom_defs)
     cols = tuple(columns)
+    # Reading every item's metadata is most of the work of a report that does not
+    # show any.
+    skip = [] if any(c.startswith((META_PREFIX, CF_PREFIX)) for c in cols) else [
+        defer(Item.metadata_, raiseload=True), defer(Item.user_metadata, raiseload=True)
+    ]
 
     def _build(_params) -> Select:
         stmt = (
@@ -241,6 +247,7 @@ def build_custom_report(
             )
             .join(Library, Item.library_id == Library.id)
             .where(_ACTIVE, where)
+            .options(*skip)
         )
         if sort:
             stmt = stmt.order_by(_sort_target(sort))

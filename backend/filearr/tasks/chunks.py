@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, select, text
 
 from filearr.chunking import (
     CHUNKS_FP_KEY,
@@ -39,6 +39,15 @@ from filearr.db import SessionLocal
 from filearr.embed import embed_texts
 from filearr.models import DocChunk, Item, ItemStatus, Library
 from filearr.worker import proc_app
+
+# The partial index ix_items_needs_chunks holds exactly these rows, as long as the
+# text stays the same as the index's.
+NEEDS_CHUNKS = text(
+    "items.status = 'active' AND (items.metadata ? 'body_text' OR items.metadata ? 'ocr_text')"
+    " AND NOT items.metadata ? '_chunks_fp'"
+)
+if CHUNKS_FP_KEY != "_chunks_fp":
+    raise RuntimeError("NEEDS_CHUNKS is out of step with CHUNKS_FP_KEY")
 
 logger = logging.getLogger(__name__)
 
@@ -149,11 +158,7 @@ async def chunk_missing() -> dict:
                     .where(
                         Item.status == ItemStatus.active,
                         Item.library_id.in_(lib_ids),
-                        or_(
-                            Item.metadata_.has_key("body_text"),
-                            Item.metadata_.has_key("ocr_text"),
-                        ),
-                        ~Item.metadata_.has_key(CHUNKS_FP_KEY),
+                        NEEDS_CHUNKS,
                     )
                     .order_by(Item.id)
                     .limit(settings.chunk_backfill_batch)

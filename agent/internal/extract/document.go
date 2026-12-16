@@ -6,10 +6,11 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
-	"os"
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/filearr/filearr/agent/internal/fsread"
 )
 
 // Extension sets, mirroring central's dispatch (documents.py extract_body /
@@ -59,7 +60,7 @@ func extractDocument(ctx context.Context, path, ext string, opts Options, res *R
 // truncated.
 func extractTextBody(path string, opts Options, res *Result) error {
 	readCap := int64(opts.MaxBodyChars)*4 + 8
-	f, err := os.Open(path)
+	f, err := fsread.Open(path)
 	if err != nil {
 		return fmt.Errorf("cannot read text file: %w", err)
 	}
