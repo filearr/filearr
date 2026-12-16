@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { cachedRoles, invalidateUsers } from "./configCache";
   import { fmtDateTime } from "./format";
   import { onMount } from "svelte";
   import {
-    listUsers, createUser, updateUser, deleteUser, listRoles,
+    listUsers, createUser, updateUser, deleteUser,
     errorStatus, friendlyError, type AuthPrincipal, type RoleDef,
   } from "./api";
   import { refreshGate } from "./refreshGate";
@@ -66,11 +67,12 @@
     loading = true;
     try {
       users = await listUsers();
+      invalidateUsers(); // every change here ends in this refresh
     } catch (e) {
       loadError = friendlyError(e);
     }
     try {
-      roles = await listRoles();
+      roles = await cachedRoles();
     } catch {
       roles = [];
     }

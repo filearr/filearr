@@ -18,7 +18,7 @@
     libraryHashStatus, listLibraries, listScans, listShareMap,
     deleteImpact, deleteLibrary, errorStatus, rehashLibrary,
     retryExtracts, retryAllExtracts, scanEventsUrl, mintScanEventsToken, scanLibrary, targetedScan, getTaxonomy,
-    stats as fetchStats,
+    extractErrorStats,
     libraryStats,
     type FailedJob, type FailingItem, type Library, type LibraryDeleteImpact, type LibraryHashStatus, type LibraryStatsResponse,
     type PresetsResponse, type ScanRun, type ShareMapEntry, type TaxonomyNode,
@@ -285,14 +285,14 @@
     }
   }
 
-  const statsLoader = latest((signal) => fetchStats(signal));
+  const statsLoader = latest((signal) => extractErrorStats(signal));
   async function loadStats() {
     try {
       const st = await statsLoader.run();
       if (st === undefined) return;
       statsError = "";
-      errorCounts = (st.extract_errors as Record<string, number>) ?? {};
-      statsDegraded = (st.degraded as Record<string, string>) ?? {};
+      errorCounts = st.extract_errors ?? {};
+      statsDegraded = st.degraded ?? {};
     } catch (e) {
       statsError = errorMessage(e);
     }
@@ -819,8 +819,9 @@
   });
 </script>
 
-<!-- Cells shared by the central and agent tables. Cells render twice (table +
-     card list), so none carries an id, a bind:this or focus management; the
+<!-- Cells shared by the central and agent tables. No cell carries an id, a
+     bind:this or focus management: the table and the card list swap with the
+     window's width; the
      expandable panels render below the tables, keyed by library. -->
 <!-- Name, then the operator's description (two lines at most; the full text
      is in the title). The table keeps to its frame: every free-text line here

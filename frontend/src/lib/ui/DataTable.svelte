@@ -25,8 +25,8 @@
   `Column.key` autocompletes T's keys but accepts any string (computed columns
   read through `accessor` or `cell`), so it does not catch typos by itself.
 
-  Cell snippets render twice (the table and the card list both stay in the
-  DOM), so a cell must not contain a static `id`.
+  Only the view that fits the window is in the DOM; crossing the breakpoint
+  renders the other one anew, so a cell must not hold state of its own.
 
   `serverSort` is for a server-sorted, paged table: the headers still drive the
   bindable `sort`, but the rows render in the order given — the owner reloads
@@ -39,6 +39,7 @@
 <script lang="ts" generics="T">
   import { rowKeys } from "./rowKeys";
   import type { Snippet } from "svelte";
+  import { MediaQuery } from "svelte/reactivity";
   import Button from "./Button.svelte";
   import Select from "./Select.svelte";
   import StateBlock from "./StateBlock.svelte";
@@ -94,9 +95,11 @@
     stackBelow?: "md" | "lg";
   } = $props();
 
-  // Literal class strings so Tailwind generates both variants.
-  const tableShown = $derived(stackBelow === "lg" ? "lg:block" : "md:block");
-  const cardsHidden = $derived(stackBelow === "lg" ? "lg:hidden" : "md:hidden");
+  // Tailwind's md and lg. Rendering both views and hiding one with CSS meant
+  // twice the rows, cells and controls on every table.
+  const fitsMd = new MediaQuery("min-width: 48rem", true);
+  const fitsLg = new MediaQuery("min-width: 64rem", true);
+  const asTable = $derived((stackBelow === "lg" ? fitsLg : fitsMd).current);
 
   // Computed once so the table and the card list always show the same order.
   const sorted = $derived(serverSort ? rows : sortRows(rows, sort, accessor));
@@ -191,7 +194,8 @@
   {#if refreshing}
     <div aria-hidden="true" class="pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 rounded-full bg-accent motion-safe:animate-pulse"></div>
   {/if}
-  <div class="hidden overflow-x-auto rounded-control border border-border {tableShown}">
+  {#if asTable}
+  <div class="overflow-x-auto rounded-control border border-border">
     <table class="w-full text-sm">
       <caption class={captionHidden ? "sr-only" : "px-3 py-2 text-left font-medium"}>{caption}</caption>
       <thead class="bg-surface-2 text-2xs uppercase tracking-wide text-muted">
@@ -250,11 +254,12 @@
     </table>
   </div>
 
+  {:else}
   <!-- Below md (or lg, see stackBelow) the table would scroll sideways; each
-       row becomes a card. The caption is hidden with the table, so it labels
+       row becomes a card. The caption goes with the table, so it labels
        the list instead. -->
-  <div class={cardsHidden}>
-    <!-- The header buttons are hidden with the table, so sorting needs its own
+  <div>
+    <!-- The header buttons go with the table, so sorting needs its own
          control here. -->
     {#if sortable.length > 0}
       <div class="mb-2 flex items-center gap-2">
@@ -299,4 +304,5 @@
       </ul>
     {/if}
   </div>
+  {/if}
 </div>

@@ -1128,6 +1128,11 @@ export function listScans(
 
 export const stats = (signal?: AbortSignal) => request<Record<string, unknown>>("/stats", { signal });
 
+/** Just the extraction-error counts per library of /stats. */
+export const extractErrorStats = (signal?: AbortSignal) =>
+  request<{ extract_errors: Record<string, number>; degraded: Record<string, string> }>(
+    "/stats?only=extract_errors", { signal });
+
 export const cancelScan = (id: string) =>
   request<{ status: string }>(`/scans/${id}/cancel`, { method: "POST" });
 

@@ -1,9 +1,10 @@
 <script lang="ts">
+  import { cachedUsers } from "./configCache";
   import { fmtClock, fmtDate, fmtUtc } from "./format";
   import { onMount } from "svelte";
   import {
     listMySessions, revokeMySession, revokeAllMySessions,
-    listUsers, listUserSessions, revokeUserSessions,
+    listUserSessions, revokeUserSessions,
     getSessionSettings, patchSessionSettings,
     friendlyError, type AuthPrincipal, type AuthSession, type SessionSettings,
   } from "./api";
@@ -113,7 +114,7 @@
 
   async function refreshUsers() {
     try {
-      users = await listUsers();
+      users = await cachedUsers();
     } catch {
       users = [];
     }

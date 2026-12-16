@@ -4,7 +4,7 @@ import os
 from datetime import datetime
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -256,9 +256,19 @@ async def _by_type(session: AsyncSession) -> dict:
 
 
 @router.get("/stats", dependencies=[Depends(require_scope("read"))])
-async def stats(session: AsyncSession = Depends(get_session)) -> dict:
+async def stats(
+    only: Literal["extract_errors"] | None = Query(
+        default=None, description="Compute just this section (plus ``degraded``)."
+    ),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
     await _bound_statements(session)
     degraded: dict[str, str] = {}
+    if only is not None:
+        errors = await _section(
+            session, degraded, only, extract_error_counts_by_library(session), {}
+        )
+        return {only: errors, "degraded": degraded}
     deadline = asyncio.get_running_loop().time() + STATS_TOTAL_BUDGET_S
 
     async def section(name, coro, fallback):

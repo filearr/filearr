@@ -45,7 +45,7 @@ def test_search_param_names_derived_from_signature():
     sig = set(inspect.signature(search_endpoint).parameters)
     # ``scope_filter`` is the P6-T3 injected RBAC dependency (Depends), not a
     # user-supplied search param, so it is excluded alongside ``cursor``.
-    assert SEARCH_PARAM_NAMES == frozenset(sig - {"cursor", "scope_filter"})
+    assert SEARCH_PARAM_NAMES == frozenset(sig - {"cursor", "scope_filter", "points"})
 
 
 def test_search_param_names_excludes_cursor():

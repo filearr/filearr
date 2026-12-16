@@ -359,7 +359,7 @@
   const previewRows = $derived<PreviewRow[]>((preview?.rows ?? []).map((row, i) => ({ i, row })));
 </script>
 
-<!-- Live-result cells (rendered twice by DataTable: table + card list, so no ids). -->
+<!-- Live-result cells -->
 {#snippet filenameCell(r: PreviewRow)}
   <span title={String(r.row.rel_path ?? "")}>{cell(r.row, "filename")}</span>
 {/snippet}

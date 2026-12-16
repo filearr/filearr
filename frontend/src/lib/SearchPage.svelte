@@ -1043,6 +1043,7 @@
     try {
       const base = buildParams();
       base.limit = String(MAP_PAGE);
+      base.points = "true"; // no facets, snippets or other fields
       if (!geoBox) {
         base.geo_top_lat = "90";
         base.geo_bottom_lat = "-90";
@@ -2324,7 +2325,7 @@
             role="row"
             tabindex={-1}
             aria-selected={selectedIds.has(hitId(hit))}
-            class="group relative flex cursor-pointer flex-col overflow-hidden rounded-panel border text-left {index === selectedIndex
+            class="grid-tile group relative flex cursor-pointer flex-col overflow-hidden rounded-panel border text-left {index === selectedIndex
               ? 'border-accent ring-1 ring-accent'
               : 'border-border hover:border-border-strong'}"
             onclick={() => { selectedIndex = index; openItem(hit); }}

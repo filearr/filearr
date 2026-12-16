@@ -20,10 +20,14 @@ import {
   listCustomFields,
   listLibraries,
   listPresets,
+  listRoles,
+  listUsers,
+  type AuthPrincipal,
   type CustomField,
   type Library,
   type MetadataProfile,
   type PresetsResponse,
+  type RoleDef,
 } from "./api.ts";
 
 function abortError(): DOMException {
@@ -127,6 +131,21 @@ export const cachedLibraries: Shared<Library[]> = sharedOnce(() => listLibraries
 /** After a library is added, edited or deleted. */
 export function invalidateLibraries(): void {
   cachedLibraries.reset();
+}
+
+/** GET /auth/users and /rbac/roles for the pickers that only name users or roles.
+ *  The Users and Roles panels load their own, and reset these after a change. */
+export const cachedUsers: Shared<AuthPrincipal[]> = sharedOnce(() => listUsers(), 60_000);
+export const cachedRoles: Shared<RoleDef[]> = sharedOnce(() => listRoles(), 60_000);
+
+/** After a user is added, changed or deleted. */
+export function invalidateUsers(): void {
+  cachedUsers.reset();
+}
+
+/** After a role is added, changed or deleted. */
+export function invalidateRoles(): void {
+  cachedRoles.reset();
 }
 
 /** GET /presets, once per page load (LibrariesPage's `presetsMeta`). */

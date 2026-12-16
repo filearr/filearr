@@ -1,10 +1,10 @@
 <script lang="ts">
-  import { cachedLibraries } from "./configCache";
+  import { cachedLibraries, cachedUsers } from "./configCache";
   import { onMount } from "svelte";
   import FolderPicker from "./FolderPicker.svelte";
   import {
     addMember, createGrant, createGroup, deleteGrant, deleteGroup, listGrants,
-    listGroups, listMembers, listRbacActions, listUsers, rbacPreview,
+    listGroups, listMembers, listRbacActions, rbacPreview,
     removeMember,
     type AuthPrincipal, type Library, type RbacActions, type RbacDecision,
     type RbacGrant, type RbacGroup, type RbacMember,
@@ -66,7 +66,7 @@
     loading = true;
     try {
       [users, groups, grants, libraries, meta] = await Promise.all([
-        listUsers().catch(() => []),
+        cachedUsers().catch(() => []),
         listGroups(),
         listGrants(),
         cachedLibraries(),

@@ -38,6 +38,8 @@ async def client(pg_uri, monkeypatch):
 
     command.upgrade(Config(str(BACKEND_DIR / "alembic.ini")), "head")
     engine = create_async_engine(pg_uri.replace("postgresql://", "postgresql+psycopg://", 1))
+    async with engine.begin() as conn:  # a key another test recorded reads as "degraded"
+        await conn.execute(text("DELETE FROM instance_meta"))
     maker = async_sessionmaker(engine, expire_on_commit=False)
     monkeypatch.setattr(db_mod, "SessionLocal", maker)
     get_settings.cache_clear()

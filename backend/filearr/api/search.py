@@ -76,6 +76,8 @@ HIGHLIGHT_ATTRS = ["body_text", "title", "filename"]
 CROP_ATTRS = ["body_text"]
 CROP_LENGTH = 30  # words of context around a body match (a snippet, not a page)
 HIGHLIGHT_PRE = "<em>"
+#: What a point on the map needs (``points=true``).
+POINT_ATTRS = ("id", "title", "filename", "rel_path", "_geo")
 HIGHLIGHT_POST = "</em>"
 
 
@@ -615,6 +617,11 @@ async def search(
         "filename match alone no longer returns the item); 'names' = "
         "title/filename/path/tags and the name-ish metadata only (no body text).",
     ),
+    points: bool = Query(
+        default=False,
+        description="For plotting on a map: each hit carries only id, title, "
+        "filename, rel_path and _geo, and the response has no facets or highlights.",
+    ),
     # P6-T3 server-side RBAC scoping: None (admin / API key / auth-off) => no
     # filter (byte-identical to the pre-P6 path); else the deny-aware scope
     # expression ANDed into the Meili query so Meili does the row-level filtering.
@@ -724,10 +731,17 @@ async def search(
         search_kwargs["attributes_to_search_on"] = [
             "title", "filename", "path", "artist", "album", "author", "tags",
         ]
+    if points:
+        for key in (
+            "attributes_to_highlight", "attributes_to_crop", "crop_length",
+            "highlight_pre_tag", "highlight_post_tag",
+        ):
+            del search_kwargs[key]
+        search_kwargs["attributes_to_retrieve"] = list(POINT_ATTRS)
     async with client() as c:
         index = c.index(s.meili_index)
         try:
-            result = await index.search(q, facets=FACETS, **search_kwargs)
+            result = await index.search(q, facets=None if points else FACETS, **search_kwargs)
         except MeilisearchApiError as err:
             # A newly-added facet still re-indexing must not take down search:
             # retry once WITHOUT facet distribution (results survive; counts drop
@@ -773,7 +787,8 @@ async def search(
     # the default relevance ordering and only on the FIRST page (an explicit
     # sort or a paged-through offset must stay stable), and strictly fail-open
     # — a frecency error never degrades search itself.
-    if s.frecency_enabled and hits and sort is None and geo_sort is None and offset == 0:
+    personal = s.frecency_enabled and not points
+    if personal and hits and sort is None and geo_sort is None and offset == 0:
         try:
             from filearr import frecency
             from filearr.db import SessionLocal
@@ -1093,5 +1108,6 @@ SEARCH_PARAM_NAMES: frozenset[str] = frozenset(
     for name in inspect.signature(search).parameters
     # ``cursor`` is pagination state; ``scope_filter`` is the P6-T3 injected RBAC
     # dependency (Depends), never a user-supplied search param.
-    if name not in ("cursor", "scope_filter")
+    # ``points`` shapes the response and selects nothing.
+    if name not in ("cursor", "scope_filter", "points")
 )

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { invalidateRoles } from "./configCache";
   import { createRawSnippet, onMount, type Snippet } from "svelte";
   import RoleForm from "./RoleForm.svelte";
   import {
@@ -28,6 +29,7 @@
     loading = true;
     try {
       [roles, cmp] = await Promise.all([listRoles(), compareRoles()]);
+      invalidateRoles(); // every change here ends in this refresh
     } catch (e) {
       loadError = friendlyError(e);
     }

@@ -304,6 +304,8 @@ updates. To read those files, use an elevated prompt.
   to drop every item that has no title or no such value as well. A number filter
   such as `meta.bitrate:>500` now skips items holding text there instead of failing.
 - **The dashboard and the overview pages reuse slow counts** for up to a minute.
+- **The console does less work in large tables and result grids**, and the map loads
+  its points with much smaller requests.
 
 Agents, from their next update:
 

@@ -153,3 +153,11 @@ select optgroup {
    The P9 overflow sweep (memory/projects/review-2/p9-overflow.md) checks it. */
 input, select, textarea { max-width: 100%; }
 .overflow-x-auto { max-width: 100%; min-width: 0; }
+
+/* Thumbnail wall: tiles outside the window keep their place but are not laid out
+   or painted, so thousands of loaded results still scroll smoothly. The height is
+   a first guess; the browser remembers the real one. */
+.grid-tile {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 15rem;
+}
