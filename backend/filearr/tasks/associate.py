@@ -131,9 +131,11 @@ def resolve_links(items: list[Item]) -> dict[str, str | None]:
     return links
 
 
-async def associate_sidecars(session, library_id) -> dict[str, int]:
+async def associate_sidecars(session, library_id, folder: str = "") -> dict[str, int]:
     """Recompute sidecar links for a library and parse NFO/JRiver metadata into
-    parents. Returns stats {'sidecars','linked','nfo_parsed','jriver_parsed',
+    parents. With ``folder``, only for that folder and what is below it: a sidecar's
+    parent is always in its own folder.
+    Returns stats {'sidecars','linked','nfo_parsed','jriver_parsed',
     'parents_updated','changed_ids'}.
 
     Memory profile (2026-08-20, same live incident as the scan's load_only fix):
@@ -145,7 +147,11 @@ async def associate_sidecars(session, library_id) -> dict[str, int]:
     rows: list[_LightItem] = []
     result = await session.stream(
         select(Item.id, Item.rel_path, Item.file_category, Item.size, Item.sidecar_of)
-        .where(Item.library_id == library_id, Item.status == ItemStatus.active)
+        .where(
+            Item.library_id == library_id,
+            Item.status == ItemStatus.active,
+            *([Item.rel_path.startswith(folder + "/", autoescape=True)] if folder else []),
+        )
         .execution_options(yield_per=5000)
     )
     async for r in result:

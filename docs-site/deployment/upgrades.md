@@ -332,6 +332,15 @@ Agents, from their next update:
 - **Clearer names:** "Targeted…" is now **Scan a folder…**, and "Reap now" on the Jobs page is
   **Clear stuck jobs**. API paths have not changed.
 
+## Upgrading: import connections {#release-import-connections}
+
+- **New: Sonarr, Radarr and Lidarr can report an import**, and Filearr scans that folder within
+  seconds. Set it up under **Admin → Imports**. See
+  [Sonarr, Radarr and Lidarr](../import-connections.md).
+- **Scanning a single folder is much faster in a large library.** It reads only that folder's
+  part of the catalog.
+- **Two scans that find the same new file no longer make one of them fail.**
+
 ## Migration behavior (Alembic)
 
 The bootstrap, `scripts/init_db.py`, is **idempotent** and handles every state:

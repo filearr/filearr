@@ -352,6 +352,28 @@ def _scope_fs_kind(root_path: str, scope: str) -> str:
     return "absent"
 
 
+def _deleted_for_real(root_path: str, scope: str) -> bool:
+    """Whether a missing ``scope`` is gone, not hidden by a mount that went away: the
+    nearest folder above it that exists still has something in it."""
+    above = os.path.dirname(scope)
+    while above and not os.path.isdir(os.path.join(root_path, above)):
+        above = os.path.dirname(above)
+    try:
+        with os.scandir(os.path.join(root_path, above)) as entries:
+            return next(entries, None) is not None
+    except OSError:
+        return False
+
+
+def _scope_rows(scope: str, is_file: bool) -> list:
+    """The WHERE terms for the catalogued rows a scan of ``scope`` can affect."""
+    if not scope:
+        return []
+    if is_file:
+        return [Item.rel_path == scope]
+    return [Item.rel_path.startswith(scope + "/", autoescape=True)]
+
+
 def _walk_one_file(root: str, rel: str, spec: GitIgnoreSpec):
     """Yield exactly the single regular file at ``root/rel`` (a W9 file-scoped
     scan), applying the SAME spec + sidecar rule the directory walk applies per
@@ -471,6 +493,7 @@ async def scan_library(
     rel_path: str | None = None,
     recursive: bool = True,
     force_empty: bool = False,
+    gone: bool = False,
 ) -> dict:
     """Scan a library. ``rel_path`` (P2-T6) confines the walk/diff to a subtree
     (a ``scan_paths`` hot folder) OR, for a W9 targeted scan, a single file;
@@ -479,7 +502,9 @@ async def scan_library(
     jobs) is honoured only when the scope resolves to a directory: ``False`` scans
     just that directory's direct-child files and tombstones only among them.
     ``force_empty`` (roadmap §19, additive/defaulted likewise) bypasses the
-    N->0 empty-walk guard for a deliberate everything-was-deleted rescan."""
+    N->0 empty-walk guard for a deliberate everything-was-deleted rescan. ``gone``:
+    whoever asked knows the scoped folder may have been deleted, so if it is missing
+    (and the folder above it is fine) its files are marked missing."""
     scope = _norm_scope(rel_path)
     async with SessionLocal() as session:
         # P2-T7: pick up operator-created exclusion presets (one cheap query,
@@ -508,6 +533,7 @@ async def scan_library(
                 scope_rel=rel_path,
                 recursive=recursive,
                 force_empty=force_empty,
+                gone=gone,
             )
         except Exception as exc:
             # a crashed scan must never stay 'running' forever
@@ -550,12 +576,13 @@ async def _scan_body(
     scope_rel: str | None = None,
     recursive: bool = True,
     force_empty: bool = False,
+    gone: bool = False,
 ) -> dict:
     # scope == "" => whole library (a full scan, byte-for-byte T5). A non-empty
     # scope confines the WALK and all WRITES/tombstones to that subtree (or, W9, a
-    # single file) while the `existing` diff map below stays whole-library (read-
-    # only), so move detection and sidecar association keep full-library context
-    # (ruling R3). ``recursive`` (W9) applies only to a directory scope.
+    # single file). Only the scope's own rows are loaded: a move needs both ends
+    # inside it anyway (ruling R3), and a sidecar belongs to a file in its folder.
+    # ``recursive`` (W9) applies only to a directory scope.
     scope = _norm_scope(scope_rel)
     if True:  # preserve original indentation block
 
@@ -571,6 +598,7 @@ async def _scan_body(
         # subtree, FROM THE FILESYSTEM. This decides both the walk shape and the
         # tombstone blast radius (`_in_scanned_set`). `recursive` only matters for a
         # directory scope.
+        scope_deleted = False
         if scope == "":
             scope_is_file = False
         else:
@@ -600,6 +628,11 @@ async def _scan_body(
                 ).first()
                 if exact is not None:
                     scope_is_file = True
+                elif gone and await asyncio.to_thread(
+                    _deleted_for_real, library.root_path, scope
+                ):
+                    scope_is_file = False
+                    scope_deleted = True
                 else:
                     run.status = "finished"
                     run.finished_at = datetime.now(UTC)
@@ -622,14 +655,14 @@ async def _scan_body(
         )
         run.stats = {**(run.stats or {}), "hash_policy": resolved_policy.as_stats()}
 
-        # The whole library is loaded for the diff, so only the compared columns
+        # Everything in scope is loaded for the diff, so only the compared columns
         # are, streamed, into compact records. ORM rows (with or without their
         # JSONB) took gigabytes and got the worker killed (live 2026-08-20).
         root = library.root_path
         existing: dict[str, _Known] = {}
         _stream = await session.stream(
             select(Item.rel_path, *_Known.COLUMNS)
-            .where(Item.library_id == library.id)
+            .where(Item.library_id == library.id, *_scope_rows(scope, scope_is_file))
             .execution_options(yield_per=5000)
         )
         async for rel_key, *columns in _stream:
@@ -717,7 +750,33 @@ async def _scan_body(
             except Exception:  # noqa: BLE001
                 pass
 
+        async def drop_known_rows() -> None:
+            """Another scan (a full one beside a folder's) may have added the same
+            files since this one loaded its list. Theirs stay; inserting ours would
+            fail the whole scan."""
+            nonlocal new, pending_extract
+            fresh = {i.rel_path: i for i in session.new if isinstance(i, Item)}
+            if not fresh:
+                return
+            with session.no_autoflush:
+                taken = await scalars_where_in(
+                    session,
+                    select(Item.rel_path).where(Item.library_id == library.id),
+                    Item.rel_path,
+                    list(fresh),
+                )
+            ids = set()
+            for rel_path in taken:
+                item = fresh[rel_path]
+                session.expunge(item)
+                ids.add(str(item.id))
+                new_item_sizes.pop(str(item.id), None)
+                new -= 1
+            if ids:
+                pending_extract = [i for i in pending_extract if i not in ids]
+
         async def write_rows() -> None:
+            await drop_known_rows()
             await session.flush()
             for statement, rows in (
                 (_WRITE_CHANGED, changed_rows), (_WRITE_UNCHANGED, unchanged_rows),
@@ -782,7 +841,9 @@ async def _scan_body(
         tax = await taxonomy.load(session)
         # W9: a file scope walks exactly its one file; a directory scope (or full
         # scan) walks the subtree, honouring `recursive`.
-        if scope_is_file:
+        if scope_deleted:
+            scan_entries = iter(())
+        elif scope_is_file:
             scan_entries = _walk_one_file(library.root_path, scope, spec)
         else:
             scan_entries = walk(
@@ -1212,7 +1273,9 @@ async def _scan_body(
         # Runs AFTER the batch commits so every parent row is committed and visible
         # (avoids the worker-race the defer-after-commit rule guards against). The
         # pass is idempotent: it recomputes links from the current row set.
-        sidecar_stats = await associate_sidecars(session, library.id)
+        sidecar_stats = await associate_sidecars(
+            session, library.id, os.path.dirname(scope) if scope_is_file else scope
+        )
         await session.commit()
         # Pop BEFORE persisting stats (could be thousands of ids in JSONB).
         changed_ids = sidecar_stats.pop("changed_ids", [])

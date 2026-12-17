@@ -39,6 +39,8 @@ index other machines and replicate their catalogs to a central server.
   video poster frames.
 - **Your edits are safe from rescans.** Extracted metadata and your manual edits
   live in separate columns; a rescan can never clobber what you typed.
+- **Follows your imports.** Sonarr, Radarr and Lidarr can tell Filearr about a new file,
+  and its folder is scanned [within seconds](import-connections.md).
 - **Nothing is ever hard-deleted by a scan.** Missing files are tombstoned into a
   recycle bin and purged only after a configurable retention window.
 - **A real API.** The public REST surface supports search, item updates, batch

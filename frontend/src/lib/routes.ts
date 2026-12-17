@@ -86,7 +86,7 @@ const PAGE_LABELS: Record<Page, string> = {
 // P9 sub-routes: `#/<page>/<sub>`. Each listed page has its own sections, in
 // nav order; the first one the principal may open (access.ts
 // `firstAllowedSub`) is the default. Pages absent here take no sub segment.
-export type AdminSub = "users" | "roles" | "access" | "keys" | "auth" | "sessions" | "audit" | "fields" | "presets";
+export type AdminSub = "users" | "roles" | "access" | "keys" | "auth" | "sessions" | "audit" | "fields" | "presets" | "imports";
 export type JobsSub = "queues" | "maintenance" | "backups" | "system";
 export type AgentsSub = "fleet" | "enroll" | "groups" | "rollouts";
 export type Sub = AdminSub | JobsSub | AgentsSub;
@@ -94,7 +94,7 @@ export type Sub = AdminSub | JobsSub | AgentsSub;
 export type SubKey = `admin/${AdminSub}` | `jobs/${JobsSub}` | `agents/${AgentsSub}`;
 
 export const SUBROUTES: Partial<Record<Page, readonly Sub[]>> = {
-  admin: ["users", "roles", "access", "keys", "auth", "sessions", "audit", "fields", "presets"],
+  admin: ["users", "roles", "access", "keys", "auth", "sessions", "audit", "fields", "presets", "imports"],
   jobs: ["queues", "maintenance", "backups", "system"],
   agents: ["fleet", "enroll", "groups", "rollouts"],
 } satisfies { admin: readonly AdminSub[]; jobs: readonly JobsSub[]; agents: readonly AgentsSub[] };
@@ -111,6 +111,7 @@ export const SUB_LABELS: Record<Sub, string> = {
   audit: "Audit",
   fields: "Custom fields",
   presets: "Presets",
+  imports: "Imports",
   queues: "Queues",
   maintenance: "Maintenance",
   backups: "Backups",

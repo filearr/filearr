@@ -121,6 +121,7 @@ test("SUB_PANEL reuses the panel keys AdminPage and JobsPage gate on", () => {
   assert.deepEqual(SUB_PANEL["admin/audit"], ["audit"]);
   assert.deepEqual(SUB_PANEL["admin/fields"], ["customFields"]);
   assert.deepEqual(SUB_PANEL["admin/presets"], ["presets"]);
+  assert.deepEqual(SUB_PANEL["admin/imports"], ["importConnections"]);
   assert.equal(SUB_PANEL["jobs/queues"], null);
   assert.equal(SUB_PANEL["jobs/maintenance"], null);
   assert.deepEqual(SUB_PANEL["jobs/backups"], ["backups"]);
@@ -156,7 +157,7 @@ test("admin principals may open every sub; the first is the default", () => {
 });
 
 test("auth disabled hides the session-admin subs", () => {
-  assert.deepEqual(allowedSubs("admin", null, true), ["access", "keys", "fields", "presets"]);
+  assert.deepEqual(allowedSubs("admin", null, true), ["access", "keys", "fields", "presets", "imports"]);
   assert.equal(firstAllowedSub("admin", null, true), "access");
   for (const s of ["users", "roles", "auth", "sessions", "audit"]) assert.equal(canOpenSub("admin", s, null, true), false, s);
   assert.deepEqual(allowedSubs("jobs", null, true), ["queues", "maintenance", "backups", "system"]);

@@ -21,6 +21,7 @@ from filearr.api import (
     directory,
     exports,
     fs,
+    import_hooks,
     item_agent_status,
     items,
     libraries,
@@ -82,6 +83,12 @@ v1_router.include_router(
     metadata_profiles.router, prefix="/metadata-profiles", tags=["metadata-profiles"]
 )
 v1_router.include_router(scan_paths.router, prefix="/libraries", tags=["scan-paths"])
+v1_router.include_router(
+    import_hooks.router, prefix="/import-connections", tags=["import-connections"]
+)
+v1_router.include_router(
+    import_hooks.hook_router, prefix="/import-hooks", tags=["import-connections"]
+)
 v1_router.include_router(scans.router, prefix="/scans", tags=["scans"])
 v1_router.include_router(stats.router, prefix="/stats", tags=["stats"])
 v1_router.include_router(reports.router, prefix="/reports", tags=["reports"])

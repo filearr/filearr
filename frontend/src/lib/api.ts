@@ -3977,6 +3977,38 @@ export async function revokeLlmKey(id: string): Promise<void> {
   await send("DELETE", `/llm-keys/${id}`, { expect: "none" });
 }
 
+// --- Import connections (Sonarr, Radarr, Lidarr; admin) ---
+/** Their folder `path` is `folder` ("" = the top) of the library. */
+export interface ImportMapping {
+  path: string;
+  library_id: string;
+  folder: string;
+}
+export interface ImportConnection {
+  id: string;
+  name: string;
+  enabled: boolean;
+  key_prefix: string;
+  hook_path: string;
+  mappings: ImportMapping[];
+  unmatched: { path: string; at: string; suggestion: ImportMapping | null }[];
+  last_event: string | null;
+  last_event_at: string | null;
+  app: string | null;
+}
+export const listImportConnections = () => request<ImportConnection[]>("/import-connections");
+export const createImportConnection = (body: { name: string; mappings?: ImportMapping[] }) =>
+  request<ImportConnection & { key: string }>("/import-connections", { method: "POST", body: JSON.stringify(body) });
+export const updateImportConnection = (
+  id: string,
+  body: { name?: string; enabled?: boolean; mappings?: ImportMapping[] },
+) => request<ImportConnection>(`/import-connections/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+export const replaceImportKey = (id: string) =>
+  request<ImportConnection & { key: string }>(`/import-connections/${id}/key`, { method: "POST" });
+export const deleteImportConnection = async (id: string): Promise<void> => {
+  await send("DELETE", `/import-connections/${id}`, { expect: "none" });
+};
+
 // --- Ordinary API keys (read / write / admin Bearer tokens; admin-minted) ---
 export type ApiKeyScope = "read" | "write" | "admin";
 

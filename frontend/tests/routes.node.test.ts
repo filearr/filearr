@@ -85,7 +85,7 @@ test("routeFromHash does not strip a ? inside an encoded browse path", () => {
 });
 
 test("SUBROUTES and SUB_LABELS list the P9 sections in order", () => {
-  assert.deepEqual(SUBROUTES.admin, ["users", "roles", "access", "keys", "auth", "sessions", "audit", "fields", "presets"]);
+  assert.deepEqual(SUBROUTES.admin, ["users", "roles", "access", "keys", "auth", "sessions", "audit", "fields", "presets", "imports"]);
   assert.deepEqual(SUBROUTES.jobs, ["queues", "maintenance", "backups", "system"]);
   assert.deepEqual(SUBROUTES.agents, ["fleet", "enroll", "groups", "rollouts"]);
   assert.deepEqual(Object.keys(SUBROUTES).sort(), ["admin", "agents", "jobs"]);

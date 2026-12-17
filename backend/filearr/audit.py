@@ -156,6 +156,11 @@ SCAN_FORCE_CLEARED = "scan_force_cleared"
 # library + the rel path + recursion mode + whether it coalesced onto an in-flight
 # scan of the same scope. A write-scoped, automation-facing action worth auditing.
 SCAN_TARGETED = "scan_targeted"
+# Sonarr/Radarr/Lidarr connections: admin changes only, not the messages received.
+IMPORT_CONNECTION_CREATED = "import_connection_created"
+IMPORT_CONNECTION_UPDATED = "import_connection_updated"
+IMPORT_CONNECTION_KEY_REPLACED = "import_connection_key_replaced"
+IMPORT_CONNECTION_DELETED = "import_connection_deleted"
 # W8-A File Extension Similarity Taxonomy edits (admin CRUD). Each records the
 # affected category/group key or extension + the new taxonomy version; never the
 # whole taxonomy body.

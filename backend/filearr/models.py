@@ -742,6 +742,50 @@ class SearchPending(Base):
     )
 
 
+class ImportConnection(Base):
+    """An app (Sonarr, Radarr, Lidarr) that tells us about files it imported. Its key
+    opens ``/import-hooks/{id}`` and nothing else. See ``filearr.import_hooks``."""
+
+    __tablename__ = "import_connections"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("uuidv7()")
+    )
+    name: Mapped[str] = mapped_column(Text, unique=True)
+    key_prefix: Mapped[str] = mapped_column(Text)
+    key_hash: Mapped[str] = mapped_column(Text)
+    enabled: Mapped[bool] = mapped_column(server_default=text("true"))
+    #: [{"path": their folder, "library_id": ..., "folder": subfolder of the library}]
+    mappings: Mapped[list[dict]] = mapped_column(JSONB, server_default=text("'[]'"))
+    #: Their folders that fit no library, newest first, with a guessed mapping:
+    #: [{"path", "file", "gone", "at", "suggestion": mapping or null}]
+    unmatched: Mapped[list[dict]] = mapped_column(JSONB, server_default=text("'[]'"))
+    last_event: Mapped[str | None] = mapped_column(Text)
+    last_event_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: The instance name the app sends with each message.
+    app: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()")
+    )
+
+
+class PendingScan(Base):
+    """A folder to scan shortly. See ``filearr.tasks.pending_scans``."""
+
+    __tablename__ = "pending_scans"
+
+    library_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("libraries.id", ondelete="CASCADE"), primary_key=True
+    )
+    rel_path: Mapped[str] = mapped_column(Text, primary_key=True)  # '' = the whole library
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    #: A file (path in the library) that should exist before the scan is worth running.
+    awaiting: Mapped[str | None] = mapped_column(Text)
+    tries: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    #: The folder may have been deleted, so a missing one is not simply "not there yet".
+    gone: Mapped[bool] = mapped_column(server_default=text("false"))
+
+
 class ScanRun(Base):
     __tablename__ = "scan_runs"
 

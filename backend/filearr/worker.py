@@ -59,6 +59,8 @@ proc_app = procrastinate.App(
         "filearr.tasks.scan",
         "filearr.tasks.extract",
         "filearr.tasks.index_sync",
+        # Folders that Sonarr/Radarr/Lidarr reported an import in.
+        "filearr.tasks.pending_scans",
         "filearr.tasks.alerts",
         # 2026-08-25: permission-snapshot ingest of uploaded inventory blobs.
         "filearr.tasks.permissions",
@@ -581,6 +583,7 @@ async def defer_scan(
     queueing_lock: str | None = None,
     force: bool = False,
     force_empty: bool = False,
+    gone: bool = False,
 ) -> int | None:
     """Enqueue a scan for a library, or a *scoped* scan of a subtree (P2-T6) or a
     single file (W9).
@@ -626,6 +629,8 @@ async def defer_scan(
     # Roadmap §19: the operator's explicit consent to an N->0 walk rides the job.
     if force_empty:
         kwargs["force_empty"] = True
+    if gone:  # a missing scope was deleted; see scan._scan_body
+        kwargs["gone"] = True
     async with open_pool_if_needed():
         if not force and await scan_job_pending(library_id, rel_path):
             return None  # an unfinished scan for this scope already exists

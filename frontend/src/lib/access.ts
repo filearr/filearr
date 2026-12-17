@@ -42,6 +42,7 @@ export const PANEL_ACCESS = {
   // editing and deleting a library and force-clearing a scan are admin.
   libraryScan: "write",
   libraryManage: "admin",
+  importConnections: "admin", // /import-connections
   // Jobs page
   updates: "admin", // update-check
   logs: "admin", // /system/logs
@@ -95,6 +96,7 @@ export const SUB_PANEL: Record<SubKey, readonly PanelKey[] | null> = {
   "admin/audit": ["audit"],
   "admin/fields": ["customFields"],
   "admin/presets": ["presets"],
+  "admin/imports": ["importConnections"],
   "jobs/queues": null,
   // Maintenance tables are read for everyone; its run/edit controls stay
   // behind `jobControls` inside the section.

@@ -10,6 +10,7 @@
   import AuthProvidersPanel from "./AuthProvidersPanel.svelte";
   import CustomFieldsPanel from "./CustomFieldsPanel.svelte";
   import PresetsPanel from "./PresetsPanel.svelte";
+  import ImportConnectionsPanel from "./ImportConnectionsPanel.svelte";
   import { allowedSubs, canSeePanel } from "./access";
   import type { AuthPrincipal } from "./api";
   import { SUB_LABELS, subHash, type Sub } from "./routes";
@@ -45,7 +46,7 @@
   <div class="flex items-center gap-3">
     <h2 class="text-lg font-semibold">Admin</h2>
     <span class="text-sm text-muted">
-      Access control, users, API keys, the security audit, custom fields and exclusion presets.
+      Access control, users, API keys, the security audit, custom fields, exclusion presets and import connections.
       Libraries and scans are on the
       <a class="underline hover:text-accent-text" href="#/libraries">Libraries</a> tab.
     </span>
@@ -82,6 +83,8 @@
         {#if see("customFields")}<CustomFieldsPanel />{/if}
       {:else if sub === "presets"}
         {#if see("presets")}<PresetsPanel />{/if}
+      {:else if sub === "imports"}
+        {#if see("importConnections")}<ImportConnectionsPanel />{/if}
       {/if}
     </section>
   {/if}
