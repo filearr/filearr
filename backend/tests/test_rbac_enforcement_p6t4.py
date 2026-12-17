@@ -504,3 +504,176 @@ async def test_transfer_initiate_denied_action_403(client, maker):
     await _login(c, "vieweronly")
     r = await c.post(f"/api/v1/items/{ids['mv']}/transfer", json={})
     assert r.status_code == 403
+
+
+# --------------------------------------------------------------------------- #
+# Scheduled reports, and every canned report, respect the access limits        #
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+async def two_libraries(maker, client, monkeypatch, tmp_path):
+    """``ann`` may see and download ``open/`` of one library; ``secret`` is elsewhere."""
+    import types
+
+    from filearr.tasks import reports as trep
+
+    c, settings = client
+    monkeypatch.setattr(trep, "SessionLocal", maker)
+    monkeypatch.setattr(settings, "export_dir", str(tmp_path / "exports"))
+
+    async def _defer(_id):
+        return 1
+
+    monkeypatch.setattr(trep, "defer_export_job", _defer)
+    async with maker() as s:
+        for tbl in ("report_exports", "report_schedules"):
+            await s.execute(text(f"DELETE FROM {tbl}"))
+        shared = Library(name="shared", root_path="/data/shared")
+        hidden = Library(name="secretlib", root_path="/data/secretlib")
+        s.add_all([shared, hidden])
+        await s.flush()
+        for lib, rel in (
+            (shared, "open/a.mkv"), (shared, "open/b.mkv"), (shared, "open/z.mkv"),
+            (shared, "secret/c.mkv"), (shared, "secret/d.mkv"), (hidden, "secret.mkv"),
+        ):
+            item = _item(lib, rel)
+            # Shaped to turn up in as many reports as possible.
+            item.size = 0 if rel.endswith("z.mkv") or lib is hidden else 500
+            item.mtime = datetime(2001, 1, 1, tzinfo=UTC)
+            item.content_hash = "samehash"
+            item.metadata_ = {"_extract_error": "x", "height": 100, "width": 100}
+            s.add(item)
+        await s.commit()
+        lib_id = shared.id
+    ann = await _mk_user(maker, "ann")
+    for action in ("search_metadata", "download"):
+        await _grant(maker, ann, lib_id, "open", action)
+    boss = await _mk_user(maker, "boss", role="admin")
+
+    async def run(schedule_id):
+        """Fire the schedule now and return its finished export row and file."""
+        from filearr import exports
+        from filearr.models import ReportExport, ReportSchedule
+
+        async with maker() as s:
+            row = await s.get(ReportSchedule, schedule_id)
+            row.last_cron_fired_at = None
+            await s.commit()
+        (export_id,) = await trep.evaluate_report_schedules(
+            datetime(2026, 7, 16, 9, 0, tzinfo=UTC)
+        )
+        async with maker() as s:
+            await exports.run_export(s, export_id, settings)
+        async with maker() as s:
+            ex = await s.get(ReportExport, export_id)
+            path = ex.artifact_path
+            return ex, _read(path) if path else ""
+
+    return types.SimpleNamespace(c=c, ann=ann, boss=boss, run=run, settings=settings)
+
+
+def _read(path):
+    return Path(path).read_bytes().decode()
+
+
+SCHEDULE = {"name": "n", "canned_report_key": "largest_files", "cron": "* * * * *"}
+
+
+async def test_a_scheduled_report_covers_what_its_owner_may_download(two_libraries, maker):
+    w = two_libraries
+    await _login(w.c, "ann")
+    made = await w.c.post("/api/v1/report-schedules", json={
+        **SCHEDULE,
+        "owner_principal": str(w.boss),  # not theirs to say
+        "params": {"scope": {"role": "admin", "ceiling": [], "bypass": True}},
+    })
+    assert made.status_code == 201 and made.json()["owner_principal"] == str(w.ann)
+    ex, out = await w.run(made.json()["id"])
+    assert ex.status == "complete" and "open/a.mkv" in out and "secret" not in out
+    # Theirs to fetch, too.
+    got = await w.c.get(f"/api/v1/exports/{ex.id}/download")
+    assert got.status_code == 200 and got.text == out
+
+    async with maker() as s:  # what counts is the access at the time of the run
+        await s.execute(text("DELETE FROM path_grants"))
+        await s.commit()
+    ex, out = await w.run(made.json()["id"])
+    assert (ex.status, out) == ("failed", "") and "no longer" in ex.error
+
+
+@pytest.mark.parametrize("change", ["disabled_at = now()", "global_role = 'viewer'"])
+async def test_a_schedule_stops_with_its_owners_account(two_libraries, maker, change):
+    w = two_libraries
+    await _login(w.c, "ann")
+    made = (await w.c.post("/api/v1/report-schedules", json=SCHEDULE)).json()
+    async with maker() as s:
+        await s.execute(text(f"UPDATE principals SET {change} WHERE id = :i"), {"i": w.ann})
+        await s.commit()
+    ex, out = await w.run(made["id"])
+    assert (ex.status, out) == ("failed", "")
+
+
+async def test_schedules_of_others_are_out_of_reach(two_libraries, maker):
+    from filearr.models import ReportSchedule
+
+    w = two_libraries
+    await _login(w.c, "boss")
+    made = (await w.c.post("/api/v1/report-schedules", json=SCHEDULE)).json()
+    ex, out = await w.run(made["id"])
+    assert ex.status == "complete" and "secret/c.mkv" in out  # an admin's covers everything
+    async with maker() as s:
+        row = await s.get(ReportSchedule, made["id"])
+        row.enabled = False
+        s.add(ReportSchedule(name="old", canned_report_key="largest_files", cron="* * * * *"))
+        await s.commit()
+
+    await _login(w.c, "ann")
+    url = f"/api/v1/report-schedules/{made['id']}"
+    assert (await w.c.get("/api/v1/report-schedules")).json() == []
+    assert (await w.c.patch(url, json={"name": "x"})).status_code == 404
+    assert (await w.c.delete(url)).status_code == 404
+    mine = (await w.c.post("/api/v1/report-schedules", json=SCHEDULE)).json()
+    url = f"/api/v1/report-schedules/{mine['id']}"
+    assert (await w.c.patch(url, json={"name": "mine"})).json()["name"] == "mine"
+
+    await _login(w.c, "boss")
+    assert len((await w.c.get("/api/v1/report-schedules")).json()) == 3
+    assert (await w.c.patch(url, json={"cron": "0 1 * * *"})).json()["owner_principal"] == str(
+        w.ann
+    )
+    assert (await w.c.delete(url)).status_code == 204
+
+    async with maker() as s:  # made with an API key, or before schedules had owners
+        old = (
+            await s.execute(select(ReportSchedule.id).where(ReportSchedule.name == "old"))
+        ).scalar_one()
+    _ex, out = await w.run(old)
+    assert "secret/c.mkv" in out
+
+
+async def test_a_schedule_needs_the_download_permission(two_libraries, maker):
+    w = two_libraries
+    async with maker() as s:
+        await s.execute(text("DELETE FROM path_grants WHERE action = 'download'"))
+        await s.commit()
+    grant_cache.bump_generation()
+    await _login(w.c, "ann")
+    assert (await w.c.post("/api/v1/report-schedules", json=SCHEDULE)).status_code == 403
+
+
+async def test_no_canned_report_shows_what_is_out_of_reach(two_libraries):
+    from filearr.reports import CANNED_REPORTS
+
+    w = two_libraries
+    await _login(w.c, "ann")
+    shown = {}
+    for key in CANNED_REPORTS:
+        r = await w.c.get(f"/api/v1/reports/{key}")
+        assert r.status_code == 200, (key, r.text)
+        assert "secret" not in str(r.json()["rows"]), key
+        shown[key] = r.json()["rows"]
+    (health,) = shown["library_health"]
+    assert (health["library"], health["items"], health["empty_files"]) == ("shared", 3, 1)
+    assert shown["duplicate_files"] and shown["stale_files"]
+    await _login(w.c, "boss")
+    rows = (await w.c.get("/api/v1/reports/library_health")).json()["rows"]
+    assert [(r["library"], r["items"]) for r in rows] == [("secretlib", 1), ("shared", 5)]

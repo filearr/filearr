@@ -343,6 +343,20 @@ Agents, from their next update:
   part of the catalog.
 - **Two scans that find the same new file no longer make one of them fail.**
 
+## Upgrading: scheduled reports follow access limits {#release-report-access}
+
+Nothing to do if every user of your Filearr is an admin.
+
+- **A scheduled report now covers only what its creator may download.** Before, a user with
+  write access who was limited to some folders could schedule a report over the whole catalog,
+  and could change the schedules of others.
+- **Check the schedules you already have.** Filearr did not record who made them, so they keep
+  covering everything. Under **Reports → Scheduled reports**, delete any that a limited user
+  made, and have that user create it again.
+- **The Library health report counts only the files a limited user may see**, and lists only
+  libraries that hold one.
+- API: `POST /report-schedules` ignores `owner_principal`. The creator is the owner.
+
 ## Migration behavior (Alembic)
 
 The bootstrap, `scripts/init_db.py`, is **idempotent** and handles every state:

@@ -1651,17 +1651,19 @@ def _row_perm_change(r: Any) -> dict:
 
 
 # --- 2026-08-20 library health digest ----------------------------------------
-def _build_library_health(params: ReportParams) -> Select:
+def _scoped_library_health(params: ReportParams, scope_clause=None) -> Select:
     """One row per library: the at-a-glance health view (scan trouble + the two
     hygiene signals + extract errors). Every count is a correlated scalar
-    subquery over an indexed column set — one round trip, no N+1."""
+    subquery over an indexed column set — one round trip, no N+1. With a scope, only
+    the items in it count, and only libraries that hold one are listed."""
     from datetime import timedelta
 
     now = datetime.now(UTC)
+    visible = () if scope_clause is None else (scope_clause,)
     items_active = (
         select(func.count())
         .select_from(Item)
-        .where(Item.library_id == Library.id, Item.status == ItemStatus.active)
+        .where(Item.library_id == Library.id, Item.status == ItemStatus.active, *visible)
         .scalar_subquery()
     )
     unlinked_sidecars = (
@@ -1672,6 +1674,7 @@ def _build_library_health(params: ReportParams) -> Select:
             Item.status == ItemStatus.active,
             Item.sidecar_of.is_(None),
             _sidecar_shape_predicate(),
+            *visible,
         )
         .scalar_subquery()
     )
@@ -1682,13 +1685,14 @@ def _build_library_health(params: ReportParams) -> Select:
             Item.library_id == Library.id,
             Item.status == ItemStatus.active,
             Item.size == 0,
+            *visible,
         )
         .scalar_subquery()
     )
     missing_items = (
         select(func.count())
         .select_from(Item)
-        .where(Item.library_id == Library.id, Item.status == ItemStatus.missing)
+        .where(Item.library_id == Library.id, Item.status == ItemStatus.missing, *visible)
         .scalar_subquery()
     )
     extract_errors = (
@@ -1698,6 +1702,7 @@ def _build_library_health(params: ReportParams) -> Select:
             Item.library_id == Library.id,
             Item.status == ItemStatus.active,
             HAS_EXTRACT_ERROR,
+            *visible,
         )
         .scalar_subquery()
     )
@@ -1751,7 +1756,15 @@ def _build_library_health(params: ReportParams) -> Select:
     )
     if params.library_id is not None:
         stmt = stmt.where(Library.id == params.library_id)
+    if scope_clause is not None:
+        stmt = stmt.where(
+            select(Item.id).where(Item.library_id == Library.id, scope_clause).exists()
+        )
     return stmt.order_by(Library.name)
+
+
+def _build_library_health(params: ReportParams) -> Select:
+    return _scoped_library_health(params)
 
 
 def _row_library_health(r: Any) -> dict:
@@ -2033,6 +2046,7 @@ _REPORTS = _REPORTS + (
                  "failed_scans_7d", "unlinked_sidecars", "empty_files",
                  "extract_errors"),
         build=_build_library_health,
+        scoped_build=_scoped_library_health,
         row=_row_library_health,
         supports_library=True,
         default_limit=1000,

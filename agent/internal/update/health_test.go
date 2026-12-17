@@ -16,6 +16,7 @@ type trial struct {
 	exe     string
 	exits   atomic.Int32
 	contact atomic.Int32
+	asked   atomic.Int32 // how often the trial looked for word from central
 }
 
 // newTrial sets up a swapped-in 1.5.0 that has been booted twice already.
@@ -35,7 +36,7 @@ func newTrial(t *testing.T) *trial {
 		BaseURL: srv.URL, DataDir: tr.dir, ExePath: tr.exe, CurrentVersion: "1.5.0",
 		ServiceManaged: true,
 		HealthWindow:   time.Millisecond, RefusedLimit: 60 * time.Millisecond, contactEvery: 2 * time.Millisecond,
-		Contact: func() Contact { return Contact(tr.contact.Load()) },
+		Contact: func() Contact { tr.asked.Add(1); return Contact(tr.contact.Load()) },
 		exit:    func(int) { tr.exits.Add(1) },
 	})
 	return tr
@@ -45,6 +46,11 @@ func TestTrialConfirmedOnlyAfterContact(t *testing.T) {
 	tr := newTrial(t)
 	done := make(chan struct{})
 	go func() { defer close(done); tr.u.RunHealthWindow(context.Background()) }()
+	// The counter is written before central is first asked about, which a slow disk
+	// can delay. Not polled: on Windows, reading the file could block that write.
+	for end := time.Now().Add(30 * time.Second); tr.asked.Load() == 0 && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
 	time.Sleep(150 * time.Millisecond) // well past both limits, central away
 	select {
 	case <-done:

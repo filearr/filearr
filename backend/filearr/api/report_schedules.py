@@ -10,6 +10,11 @@ Cron is validated on write with the SAME ``cronsim`` validator as ``scan_cron``
 (:func:`filearr.schedule.validate_cron`); the friendly-schedule UI component
 (``ScheduleField``) produces the stored UTC cron string, so the whole
 Off/Hourly/Daily/Weekly/Monthly/Advanced surface is reused unchanged.
+
+A schedule belongs to the user who created it, and each run covers the files that user
+may download at that moment (:func:`filearr.exports.owner_scope_clause`). One made with an
+API key, or with auth off, has no owner and covers everything. A user who is limited to
+some paths only sees and changes their own schedules.
 """
 
 from __future__ import annotations
@@ -19,15 +24,15 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import delete as sa_delete
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from filearr.api.exports import _owner_of
 from filearr.db import get_session
 from filearr.models import AlertChannel, ReportDefinition, ReportSchedule
 from filearr.reports import get_report
 from filearr.schedule import InvalidCronError, validate_cron
-from filearr.security import require_scope
+from filearr.security import PermissionContext, require_permission
 
 router = APIRouter()
 
@@ -43,7 +48,6 @@ class ReportScheduleIn(BaseModel):
     cron: str = Field(min_length=1, max_length=200)
     channel_id: uuid.UUID | None = None
     enabled: bool = True
-    owner_principal: str | None = None
 
 
 class ReportScheduleUpdate(BaseModel):
@@ -101,13 +105,23 @@ def _validate_cron(cron: str) -> None:
         raise HTTPException(422, f"invalid cron: {exc}") from None
 
 
-@router.get(
-    "", response_model=list[ReportScheduleOut], dependencies=[Depends(require_scope("read"))]
-)
+async def _load(
+    session: AsyncSession, ctx: PermissionContext, schedule_id: uuid.UUID
+) -> ReportSchedule:
+    row = await session.get(ReportSchedule, schedule_id)
+    if row is None or not (ctx.unrestricted or row.owner_principal == _owner_of(ctx)):
+        raise HTTPException(404, "schedule not found")
+    return row
+
+
+@router.get("", response_model=list[ReportScheduleOut])
 async def list_schedules(
+    ctx: PermissionContext = Depends(require_permission("download")),
     session: AsyncSession = Depends(get_session),
 ) -> list[ReportSchedule]:
     stmt = select(ReportSchedule).order_by(ReportSchedule.name)
+    if not ctx.unrestricted:
+        stmt = stmt.where(ReportSchedule.owner_principal == _owner_of(ctx))
     return list((await session.execute(stmt)).scalars().all())
 
 
@@ -115,17 +129,19 @@ async def list_schedules(
     "",
     response_model=ReportScheduleOut,
     status_code=201,
-    dependencies=[Depends(require_scope("write"))],
 )
 async def create_schedule(
-    body: ReportScheduleIn, session: AsyncSession = Depends(get_session)
+    body: ReportScheduleIn,
+    ctx: PermissionContext = Depends(require_permission("download", coarse="write")),
+    session: AsyncSession = Depends(get_session),
 ) -> ReportSchedule:
+    ctx.require_capability("download")
     await _validate_source(session, body.canned_report_key, body.report_definition_id)
     await _validate_channel(session, body.channel_id)
     _validate_cron(body.cron)
     row = ReportSchedule(
         name=body.name,
-        owner_principal=body.owner_principal,
+        owner_principal=_owner_of(ctx),
         canned_report_key=body.canned_report_key,
         report_definition_id=body.report_definition_id,
         params=body.params or {},
@@ -140,19 +156,14 @@ async def create_schedule(
     return row
 
 
-@router.patch(
-    "/{schedule_id}",
-    response_model=ReportScheduleOut,
-    dependencies=[Depends(require_scope("write"))],
-)
+@router.patch("/{schedule_id}", response_model=ReportScheduleOut)
 async def update_schedule(
     schedule_id: uuid.UUID,
     body: ReportScheduleUpdate,
+    ctx: PermissionContext = Depends(require_permission("download", coarse="write")),
     session: AsyncSession = Depends(get_session),
 ) -> ReportSchedule:
-    row = await session.get(ReportSchedule, schedule_id)
-    if row is None:
-        raise HTTPException(404, "schedule not found")
+    row = await _load(session, ctx, schedule_id)
     fields = body.model_dump(exclude_unset=True)
     if "cron" in fields and fields["cron"] is not None:
         _validate_cron(fields["cron"])
@@ -165,15 +176,11 @@ async def update_schedule(
     return row
 
 
-@router.delete(
-    "/{schedule_id}", status_code=204, dependencies=[Depends(require_scope("write"))]
-)
+@router.delete("/{schedule_id}", status_code=204)
 async def delete_schedule(
-    schedule_id: uuid.UUID, session: AsyncSession = Depends(get_session)
+    schedule_id: uuid.UUID,
+    ctx: PermissionContext = Depends(require_permission("download", coarse="write")),
+    session: AsyncSession = Depends(get_session),
 ) -> None:
-    result = await session.execute(
-        sa_delete(ReportSchedule).where(ReportSchedule.id == schedule_id)
-    )
-    if result.rowcount == 0:
-        raise HTTPException(404, "schedule not found")
+    await session.delete(await _load(session, ctx, schedule_id))
     await session.commit()

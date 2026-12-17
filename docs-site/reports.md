@@ -175,6 +175,17 @@ queued export runs exactly the query you asked for.
 - **Concurrency is capped per principal** (`FILEARR_EXPORT_MAX_ACTIVE`); over the
   cap, an enqueue returns `429`.
 
+### What a scheduled report covers {#schedule-access}
+
+A schedule belongs to the user who created it. Each run covers the files that user may
+**download at that moment**, so a changed grant counts from the next run. If the user is
+disabled, deleted or may no longer download anything, the run fails and nothing is sent.
+
+- An admin's schedule covers everything. So does one created with an API key.
+- A user who is limited to some folders sees and changes only their own schedules. An admin
+  sees all of them, and a schedule keeps its owner when an admin edits it.
+- Creating one needs the `download` permission.
+
 ### The CSV formula guard {#csv-formula-guard}
 
 Catalog data is untrusted input — a filename is whatever someone typed. Any CSV

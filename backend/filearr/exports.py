@@ -23,7 +23,8 @@ reliability > speed):
   auth-checked download endpoint — never a bookmarkable static URL (research §7).
 * **RBAC scope snapshot (P11-T10).** A scoped principal's export is filtered to
   the rows it may DOWNLOAD via a grant snapshot captured at enqueue
-  (:meth:`filearr.security.PermissionContext.scope_snapshot`) and rebuilt here.
+  (:meth:`filearr.security.PermissionContext.scope_snapshot`) and rebuilt here. A scheduled
+  one uses what the schedule's owner may download when it runs.
 * **Lifecycle (invariant 7).** A crashed job leaves the row ``running``; the
   reconcile sweep flips it to ``failed``. Past ``expires_at`` the TTL purge
   deletes the file and stamps ``purged_at``, KEEPING the row (audit trail).
@@ -96,6 +97,41 @@ def scope_clause_from_snapshot(snapshot: dict | None, action: str, column=None):
     )
 
 
+async def owner_scope_clause(session: AsyncSession, owner: str | None, settings):
+    """The rows a SCHEDULED report may hold: what its owner may download now, not when
+    the schedule was made. ``None`` (no filter) for an admin, and for a schedule that has
+    no owner. ValueError when the owner may not export any more."""
+    if owner is None or not settings.auth_enabled:
+        return None
+    from filearr import rbac_sql, roles
+    from filearr.models import Principal
+    from filearr.search_scope import load_principal_grants
+
+    try:
+        owner_id = uuid.UUID(owner)
+    except ValueError:
+        raise ValueError("the schedule's owner is not a user; create it again") from None
+    principal = await session.get(Principal, owner_id)
+    if principal is None or principal.disabled_at is not None:
+        raise ValueError("the schedule's owner no longer exists or is disabled")
+    # The worker serves no requests, so nothing else keeps its roles up to date.
+    await roles.ensure_loaded(session, force=True)
+    role, grants = await load_principal_grants(session, owner_id)
+    if role.bypass:
+        return None
+    if "download" not in role.ceiling or not any(
+        g.action == "download" and g.allow for g in grants
+    ):
+        raise ValueError("the schedule's owner may no longer download reports")
+    return rbac_sql.scope_where_clause(
+        role,
+        grants,
+        action="download",
+        column=Item.path_scope,
+        use_ltree=await rbac_sql.path_scope_uses_ltree(session),
+    )
+
+
 async def _resolve_report(
     session: AsyncSession, export: ReportExport
 ) -> tuple[CannedReport, ReportParams]:
@@ -159,14 +195,18 @@ async def run_export(session: AsyncSession, export_id: uuid.UUID, settings) -> d
     source = export.canned_report_key or str(export.report_definition_id)
     directory = export_dir(settings)
     path = os.path.join(directory, artifact_name(export.id, source, fmt))
-    scope = scope_clause_from_snapshot(
-        (export.params or {}).get("scope"), action="download"
-    )
     cap = min(settings.export_max_rows, MAX_LIMIT * 100)
 
     try:
         os.makedirs(directory, exist_ok=True)
         diskguard.guard_write(directory, settings)  # FIX-11 fail-closed
+        if export.triggered_by == "schedule":
+            # Never ``params["scope"]``: a schedule's params come from the client.
+            scope = await owner_scope_clause(session, export.owner_principal, settings)
+        else:
+            scope = scope_clause_from_snapshot(
+                (export.params or {}).get("scope"), action="download"
+            )
         report, params = await _resolve_report(session, export)
 
         def _rows():
