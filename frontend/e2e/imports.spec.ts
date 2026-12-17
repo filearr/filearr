@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 
 test("an import in Radarr is searchable shortly after", async ({ page, request, playwright }, info) => {
-  test.setTimeout(150_000);
+  test.setTimeout(240_000);
   const libraries = (await (await request.get("/api/v1/libraries")).json()) as { name: string; root_path: string }[];
   const root = libraries.find((l) => l.name === "Sample")!.root_path;
   const film = `Quokka Holiday ${info.retry} (2026)`;
@@ -18,6 +18,9 @@ test("an import in Radarr is searchable shortly after", async ({ page, request, 
   const setup = page.getByRole("dialog", { name: /^Set up Radarr/ });
   await expect(setup.locator("code")).toHaveCount(2);
   const [url, password] = await setup.locator("code").allTextContents();
+  await setup.getByRole("tab", { name: "Another tool" }).click();
+  await expect(setup.getByText(`curl -u "filearr:${password}"`)).toBeVisible();
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/imports-tool.png` });
   await setup.getByRole("button", { name: "Done" }).click();
   await expect(page.getByText("waiting for the first message")).toBeVisible();
 
@@ -57,4 +60,19 @@ test("an import in Radarr is searchable shortly after", async ({ page, request, 
       { timeout: 90_000, intervals: [2000] },
     )
     .toContain(`${film}.mkv`);
+
+  // Any other tool: just the path, as curl sends it.
+  const extra = `Numbat Picnic ${info.retry}.mkv`;
+  writeFileSync(join(root, "Films", extra), Buffer.alloc(3000, 8));
+  const asked = await radarr.post(url, {
+    form: { path: `/movies/${extra}` },
+    headers: { "X-Api-Key": password },
+  });
+  expect(await asked.json()).toEqual({ event: "Scan request", folders: 1, unmatched: 0 });
+  await expect
+    .poll(
+      async () => (await (await request.get("/api/v1/search?q=numbat")).json()).hits.map((h: { filename: string }) => h.filename),
+      { timeout: 90_000, intervals: [2000] },
+    )
+    .toContain(extra);
 });

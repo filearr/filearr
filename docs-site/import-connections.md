@@ -1,8 +1,9 @@
-# Sonarr, Radarr and Lidarr
+# Sonarr, Radarr, Lidarr and other tools
 
-Filearr can scan a folder as soon as one of these apps has imported something. A new
+Filearr can scan a folder as soon as Sonarr, Radarr or Lidarr has imported something. A new
 episode, film or album is then searchable within seconds instead of after the next
 scheduled scan. Upgrades, renames and deletions show up the same way.
+[Any other tool](#other-tools) that can send a web request can do the same.
 
 ## Set it up
 
@@ -17,6 +18,33 @@ scheduled scan. Upgrades, renames and deletions show up the same way.
 
 The app must be able to reach the address. If it runs in a container, or your Filearr
 name only resolves elsewhere, use the LAN address of your Filearr server instead.
+
+## Other tools {#other-tools}
+
+A download client, a backup job or your own script can report a file or folder too. Add a
+connection for it under **Admin → Imports**, choose **Another tool** in the set-up window,
+and have the tool run this command:
+
+```bash
+curl -u "filearr:PASSWORD" --data-urlencode "path=/downloads/Some film" "https://filearr.example.com/api/v1/import-hooks/CONNECTION-ID"
+```
+
+The window shows the command with your address and password filled in.
+
+- `path` is the full path of a file or a folder. For a folder, everything in it is scanned.
+  For many files in one folder, send the folder once rather than each file.
+- Add `--data "deleted=true"` when the path was deleted. Without it, Filearr assumes that a
+  missing folder is not visible yet and changes nothing.
+- Tools that send JSON can send `{"path": "/downloads/Some film"}`, or up to 200 paths as a
+  list: `{"path": ["/a", "/b"], "deleted": false}`. The method is **POST**.
+- The password can also be sent as a Bearer token or in the `X-Api-Key` header.
+
+The answer says what happened: `folders` is the number of paths that will be scanned, and
+`unmatched` the number that belong to no library yet. Those are listed on the connection,
+[as described below](#folders).
+
+In qBittorrent, for example, turn on **Run external program on torrent finished** and enter
+the command with `"path=%F"` as the path. `curl` must be available where qBittorrent runs.
 
 ## Folders with different names {#folders}
 
@@ -35,7 +63,7 @@ path set as the library's **native prefix**.
 ## What happens after a message
 
 - Filearr waits 15 seconds, so that the episodes of a season are scanned together, and
-  then scans only the folders the app named.
+  then scans only the files and folders the app named.
 - If another scan of the same files is running, the folder is scanned after it.
 - If the file is not visible yet, as can happen on network shares, Filearr looks again
   several times over about nine minutes and then scans anyway.
@@ -63,6 +91,7 @@ Filearr was not running.
 |---|---|
 | The app's test fails with 401 | The password is wrong. Create a new key and enter it in the app. |
 | The app's test fails with 403 | The connection is switched off in Filearr. |
+| A tool gets 422 | The request has no `path`, or the path is not a full path. The answer says which. |
 | The app's test cannot connect | The app cannot reach the address. Try the server's LAN address. |
 | **folder not assigned** | Accept the suggestion, or assign the folder. |
 | **connected**, but the file is missing | Look at **Libraries → Recent scans**. If the folder was scanned, the library's file types or exclusions may leave the file out. |

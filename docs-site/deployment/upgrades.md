@@ -336,7 +336,9 @@ Agents, from their next update:
 
 - **New: Sonarr, Radarr and Lidarr can report an import**, and Filearr scans that folder within
   seconds. Set it up under **Admin → Imports**. See
-  [Sonarr, Radarr and Lidarr](../import-connections.md).
+  [Sonarr, Radarr, Lidarr and other tools](../import-connections.md).
+- **Any other tool can do the same** with one web request that names the file or folder. See
+  [Other tools](../import-connections.md#other-tools).
 - **Scanning a single folder is much faster in a large library.** It reads only that folder's
   part of the catalog.
 - **Two scans that find the same new file no longer make one of them fail.**

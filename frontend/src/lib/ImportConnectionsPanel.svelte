@@ -8,14 +8,14 @@
   import { COPY_FAILED, copyText } from "./clipboard";
   import { cachedLibraries } from "./configCache";
   import { fmtUtc, relTime } from "./format";
-  import { mappingLabel, withMapping } from "./importConnections";
+  import { mappingLabel, scanCommand, withMapping } from "./importConnections";
   import { pollResult, usePolling } from "./polling";
   import {
-    Alert, Badge, Button, Field, Input, Menu, Modal, Select, StateBlock, Switch, confirm, promptText, toast,
+    Alert, Badge, Button, Field, Input, Menu, Modal, Select, StateBlock, Switch, Tabs, confirm, promptText, toast,
   } from "./ui";
 
-  // Sonarr, Radarr and Lidarr tell Filearr about an import, and the folder is
-  // scanned within seconds. One connection per app.
+  // Sonarr, Radarr, Lidarr or any other tool tells Filearr about a new file, and its
+  // folder is scanned within seconds. One connection per app.
   let connections = $state<ImportConnection[]>([]);
   let libraries = $state<Library[]>([]);
   let loaded = $state(false);
@@ -26,6 +26,8 @@
   let busy = $state(false);
   // Shown once: the key just made, with the steps for the app.
   let fresh = $state<{ connection: ImportConnection; key: string } | null>(null);
+  // Which instructions the set-up window shows; every connection takes both.
+  let kind = $state("arr");
   // The folder list being edited, per connection; absent = as saved.
   let drafts = $state<Record<string, ImportMapping[]>>({});
   let copied = $state("");
@@ -150,8 +152,8 @@
 <section class="mt-8">
   <div class="flex flex-wrap items-center gap-3">
     <p class="max-w-2xl text-sm text-muted">
-      Let Sonarr, Radarr or Lidarr tell Filearr about an import. The folder is scanned within
-      seconds, so new files are searchable without waiting for the next scan.
+      Let Sonarr, Radarr, Lidarr or any other tool tell Filearr about a new file. Its folder is
+      scanned within seconds, so the file is searchable without waiting for the next scan.
     </p>
     <Button variant="primary" class="sm:ml-auto" onclick={() => (adding = true)}>Add connection…</Button>
   </div>
@@ -280,16 +282,31 @@
   {#snippet children({ close })}
     {#if fresh}
       <div class="grid gap-4">
-        <ol class="list-decimal space-y-1 pl-5 text-sm">
-          <li>In the app, open <strong>Settings → Connect</strong>, add a connection and choose <strong>Webhook</strong>.</li>
-          <li>Tick the events for <strong>import</strong>, <strong>upgrade</strong>, <strong>rename</strong> and <strong>delete</strong>.</li>
-          <li>Enter the values below. The username can be anything.</li>
-          <li>Press <strong>Test</strong>, then save.</li>
-        </ol>
+        <Tabs
+          bind:value={kind}
+          ariaLabel="What reports the files"
+          tabs={[{ value: "arr", label: "Sonarr, Radarr, Lidarr" }, { value: "other", label: "Another tool" }]}>
+          {#snippet children(active)}
+            {#if active === "arr"}
+              <ol class="list-decimal space-y-1 pl-5 text-sm">
+                <li>In the app, open <strong>Settings → Connect</strong>, add a connection and choose <strong>Webhook</strong>.</li>
+                <li>Tick the events for <strong>import</strong>, <strong>upgrade</strong>, <strong>rename</strong> and <strong>delete</strong>.</li>
+                <li>Enter the values below. The username can be anything.</li>
+                <li>Press <strong>Test</strong>, then save.</li>
+              </ol>
+            {:else if fresh}
+              <p class="mb-3 text-sm">
+                Have the tool run this command with the full path of the new file or folder. Tools that
+                send JSON can post <code>{'{"path": "/folder/that/changed"}'}</code> to the URL instead.
+              </p>
+              {@render copyLine("Command", "command", scanCommand(address(fresh.connection), fresh.key || "PASSWORD"))}
+            {/if}
+          {/snippet}
+        </Tabs>
         {@render copyLine("URL", "url", address(fresh.connection))}
         {#if fresh.key}
           {@render copyLine("Password", "key", fresh.key)}
-          <Alert tone="warn">Copy the password now. It is not shown again. It can only report imports, nothing else.</Alert>
+          <Alert tone="warn">Copy the password now. It is not shown again. It can only ask for scans, nothing else.</Alert>
         {:else}
           <p class="text-sm text-muted">
             The password starts with <code>{fresh.connection.key_prefix}</code>. If you no longer have it, create a new key from the menu.

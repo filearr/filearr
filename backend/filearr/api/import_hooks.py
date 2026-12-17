@@ -1,4 +1,5 @@
-"""Import connections: Sonarr, Radarr and Lidarr report an import, we scan the folder.
+"""Import connections: Sonarr, Radarr, Lidarr or any other tool reports a new file, we
+scan its folder.
 
 Two surfaces:
 
@@ -21,6 +22,7 @@ import json
 import logging
 import uuid
 from datetime import UTC, datetime
+from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
@@ -62,6 +64,14 @@ def _presented_key(request: Request) -> str | None:
     return request.headers.get("x-api-key")
 
 
+def _read_form(raw: bytes) -> dict | None:
+    try:
+        fields = parse_qs(raw.decode(), errors="strict", max_num_fields=1000)
+    except ValueError:
+        return None
+    return {"path": fields.get("path"), "deleted": fields.get("deleted", [""])[0]}
+
+
 async def _read_body(request: Request) -> dict:
     size = 0
     chunks = []
@@ -70,10 +80,17 @@ async def _read_body(request: Request) -> dict:
         if size > MAX_BODY:
             raise HTTPException(413, "message too large")
         chunks.append(chunk)
+    raw = b"".join(chunks)
     try:
-        body = json.loads(b"".join(chunks))
+        body = json.loads(raw)
     except (ValueError, RecursionError) as exc:
-        raise HTTPException(422, "the message is not JSON") from exc
+        # ``curl --data-urlencode path=...``: the easiest way to send any file name.
+        # JSON is tried first, as curl calls everything a form unless told otherwise.
+        kind = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+        form = _read_form(raw) if kind == "application/x-www-form-urlencoded" else None
+        if form is None:
+            raise HTTPException(422, "the message is not JSON") from exc
+        return form
     if not isinstance(body, dict):
         raise HTTPException(422, "the message is not a JSON object")
     return body
@@ -90,10 +107,13 @@ async def _libraries(session: AsyncSession) -> list[Library]:
 
 async def _guess(path: str, libraries: list[Library]) -> dict | None:
     roots = [(str(lib.id), lib.root_path) for lib in libraries]
+
+    def look() -> dict | None:
+        above = path.rpartition("/")[0]  # a request may name a file
+        return guess_mapping(path, roots) or (guess_mapping(above, roots) if above else None)
+
     try:
-        return await asyncio.wait_for(
-            asyncio.to_thread(guess_mapping, path, roots), _GUESS_SECONDS
-        )
+        return await asyncio.wait_for(asyncio.to_thread(look), _GUESS_SECONDS)
     except TimeoutError:  # a share that does not answer; only the suggestion is lost
         return None
 
@@ -133,8 +153,9 @@ async def receive(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
-    """A message from the app. Answers 200 for every message it understands, also
-    for one that needs no scan: the apps switch a connection off after failures."""
+    """A message from the app, or ``{"path": ...}`` from any other tool. Answers
+    200 for every message it understands, also for one that needs no scan: the apps
+    switch a connection off after failures."""
     key = _presented_key(request)
     connection = await session.get(ImportConnection, connection_id)
     given = hashlib.sha256((key or "").encode()).hexdigest()
@@ -142,7 +163,10 @@ async def receive(
         raise HTTPException(401, "Unknown connection or wrong key")
     if not connection.enabled:
         raise HTTPException(403, "This connection is switched off in Filearr")
-    message = read_message(await _read_body(request))
+    try:
+        message = read_message(await _read_body(request))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
     # Locked: two messages at once must not overwrite each other's unmatched folders.
     await session.refresh(connection, with_for_update=True)

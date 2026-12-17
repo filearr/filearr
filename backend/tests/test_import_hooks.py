@@ -78,7 +78,6 @@ def test_radarr_and_lidarr_fields():
         ({"eventType": "Grab", "series": SERIES}, set()),
         ({"eventType": "Health", "message": "x"}, set()),
         ({"eventType": "Test", "series": {"path": "C:\\testpath"}}, set()),
-        ({}, set()),
         ({"eventType": ["Download"], "series": 3, "episodeFile": "x"}, set()),
         ({"eventType": "Download", "series": {"path": TV},
           "episodeFile": {"path": "/tv/../etc/passwd"}}, {TV}),
@@ -86,6 +85,17 @@ def test_radarr_and_lidarr_fields():
 )
 def test_other_messages(body, folders):
     assert set(read_message(body).folders) == folders
+
+
+def test_a_plain_request_names_a_file_or_folder():
+    m = read_message({"path": "/downloads/Film/"})
+    assert m.folders == {"/downloads/Film": "/downloads/Film"} and not m.gone
+    m = read_message({"path": ["/a/1.mkv", "D:\\b"], "deleted": True})
+    assert m.folders == {"/a/1.mkv": None, "D:/b": None} and m.gone
+    for bad in ({}, {"path": ""}, {"path": []}, {"path": "Film"}, {"path": ["/a", "/a/../b"]},
+                {"path": 7}, {"path": {"a": 1}}, {"path": ["/a"] * 201}):
+        with pytest.raises(ValueError):
+            read_message(bad)
 
 
 def test_paths_are_absolute_and_plain():
@@ -363,6 +373,63 @@ async def test_maintenance_mode_keeps_the_list(mapped, monkeypatch):
     await _due_now(mapped)
     assert await mapped.run() == 0
     assert len(await _pending(mapped)) == 1 and mapped.scheduled[-1] == 60
+
+
+# ------------------------------------------------------------------ other tools
+@pytest.mark.asyncio
+async def test_a_plain_request_as_json_or_as_a_form(mapped):
+    made = (await mapped.c.get("/api/v1/import-connections")).json()[0]
+    new = await mapped.c.post(f"/api/v1/import-connections/{made['id']}/key")
+    h = {"X-Api-Key": new.json()["key"]}
+    url = made["hook_path"]
+    film = mapped.root / "TV" / "A & B é.mkv"
+    film.write_bytes(b"x")
+    r = await mapped.c.post(url, data={"path": "/tv/A & B é.mkv"}, headers=h)
+    assert r.json() == {"event": "Scan request", "folders": 1, "unmatched": 0}
+    # What ``curl -d '{...}'`` sends: JSON that is called a form.
+    form = {**h, "Content-Type": "application/x-www-form-urlencoded"}
+    r = await mapped.c.post(url, content=b'{"path": "/tv/Show (2020)"}', headers=form)
+    assert r.json()["folders"] == 1
+    r = await mapped.c.post(url, data={"path": "/tv/Old", "deleted": "true"}, headers=h)
+    assert r.json()["folders"] == 1
+    for content in (b"file=/tv/x", b"path=x", b"\xff", b""):
+        r = await mapped.c.post(url, content=content, headers=form)
+        assert r.status_code == 422, content
+    await _due_now(mapped)
+    assert await mapped.run() == 3
+    assert mapped.scans == [
+        ("TV/A & B é.mkv", False), ("TV/Old", True), ("TV/Show (2020)", False),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_file_in_an_unknown_folder_gets_a_suggestion(env):
+    _, send = await _connect(env)
+    r = await send({"path": "/tv/Show (2020)/Season 1/e1.mkv"})
+    assert r.json()["unmatched"] == 1
+    c = (await env.c.get("/api/v1/import-connections")).json()[0]
+    assert c["unmatched"][0]["suggestion"] == {
+        "path": "/tv", "library_id": str(env.lib.id), "folder": "TV",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_scan_of_one_file(session, tmp_path):  # noqa: F811
+    root = tmp_path / "lib"
+    _write(root / "old.mkv", b"o" * 50)
+    lib = await _mk_library(session, root, "hook-one-file")
+    lib_id = lib.id
+    await _run_scan(session, lib)
+    _write(root / "new.mkv", b"n" * 50)
+    _write(root / "other.mkv", b"m" * 60)  # not named: left for the next scan
+    async with _scoped("new.mkv"):
+        assert (await _run_scan(session, lib))["new"] == 1
+    (root / "old.mkv").unlink()
+    async with _scoped("old.mkv", gone=True):
+        await _run_scan(session, lib)
+    assert await _states(session, lib_id) == {
+        "old.mkv": ItemStatus.missing, "new.mkv": ItemStatus.active,
+    }
 
 
 # ------------------------------------------------------------------ the scan itself

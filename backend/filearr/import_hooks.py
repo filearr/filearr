@@ -1,4 +1,5 @@
-"""What Sonarr, Radarr and Lidarr say when they import, rename or delete files.
+"""What Sonarr, Radarr and Lidarr say when they import, rename or delete files, and
+the plain ``{"path": ...}`` any other tool can send.
 
 Pure functions: turn one of their webhook messages into folders to scan, and a
 folder as THEY name it into a library and a path inside it. Field names follow the
@@ -25,6 +26,9 @@ _FILE_KEYS = (
     "renamedEpisodeFiles", "renamedMovieFiles", "renamedTrackFiles",
 )
 _OWNER_KEYS = ("series", "movie", "artist")
+
+#: How a plain request is shown on the connection.
+SCAN_REQUEST = "Scan request"
 
 #: A season pack is a few dozen files in one or two folders.
 MAX_FOLDERS = 200
@@ -71,8 +75,30 @@ def _as_dicts(value: Any) -> list[dict]:
     return [v for v in values if isinstance(v, dict)]
 
 
+def _read_request(body: dict) -> Message:
+    """``{"path": a file or folder, or a list of them, "deleted": true}``."""
+    given = body.get("path")
+    given = given if isinstance(given, list) else [given]
+    if not any(given):
+        raise ValueError('send the changed file or folder as "path"')
+    if len(given) > MAX_FOLDERS:
+        raise ValueError(f"send at most {MAX_FOLDERS} paths at once")
+    message = Message(event=SCAN_REQUEST, app="")
+    message.gone = body.get("deleted") is True or str(body.get("deleted")).lower() in ("true", "1")
+    for raw in given:
+        path = clean_path(raw)
+        if path is None:
+            raise ValueError("each path must be a full path, such as /downloads/film")
+        # The scan itself finds out whether this is a file or a folder.
+        message.folders[path] = None if message.gone else path
+    return message
+
+
 def read_message(body: dict) -> Message:
-    """The folders a message is about. No folders: nothing to do for this one."""
+    """The folders a message is about. No folders: nothing to do for this one.
+    ValueError: it is not a message we know."""
+    if "eventType" not in body:
+        return _read_request(body)
     event = str(body.get("eventType") or "")[:60]
     message = Message(event=event, app=str(body.get("instanceName") or "")[:100])
     owner = next((body[k] for k in _OWNER_KEYS if isinstance(body.get(k), dict)), {})
