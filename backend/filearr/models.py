@@ -181,6 +181,9 @@ class Library(Base):
     # chunk+embed pass is real CPU/storage cost, and most libraries (media)
     # carry no text worth chunking. Mirrors the ocr_enabled opt-in shape.
     chunking_enabled: Mapped[bool] = mapped_column(server_default=text("false"))
+    #: Share of the library (percent) that may change or vanish in one scan before it
+    #: is called unusual; 0 = never, NULL = ``change_watch.DEFAULT_LIMIT_PCT``.
+    change_limit_pct: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Scan-accounting opt-in: enumerate PRUNED subtrees (cheap scandir count, no
     # stat/ingest) so `seen + excluded + pruned_files` reconciles exactly with the
     # on-disk file count. Default false because that pass costs a full directory
@@ -784,6 +787,38 @@ class PendingScan(Base):
     tries: Mapped[int] = mapped_column(Integer, server_default=text("0"))
     #: The folder may have been deleted, so a missing one is not simply "not there yet".
     gone: Mapped[bool] = mapped_column(server_default=text("false"))
+
+
+class ChangeWarning(Base):
+    """Very many files changed at once (``filearr.change_watch``). At most one per library
+    is open; it stays until an administrator has looked at it."""
+
+    __tablename__ = "change_warnings"
+    __table_args__ = (
+        Index(
+            "uq_change_warnings_open",
+            "library_id",
+            unique=True,
+            postgresql_where=text("checked_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("uuidv7()")
+    )
+    library_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("libraries.id", ondelete="CASCADE"))
+    scan_run_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("scan_runs.id", ondelete="SET NULL")
+    )
+    severity: Mapped[str] = mapped_column(Text)  # 'problem' | 'warn'
+    facts: Mapped[dict] = mapped_column(JSONB)  # change_watch.judge
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()")
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()")
+    )
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class ScanRun(Base):

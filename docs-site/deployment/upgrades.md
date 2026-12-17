@@ -357,6 +357,17 @@ Nothing to do if every user of your Filearr is an admin.
   libraries that hold one.
 - API: `POST /report-schedules` ignores `owner_principal`. The creator is the owner.
 
+## Upgrading: warnings about unusual changes {#release-unusual-changes}
+
+- **New: a scan that finds very many files changed at once leaves a warning** on the Health
+  page, as ransomware or an accident would cause. See
+  [Unusual changes](../operations.md#unusual-changes).
+- Nothing to set up for the Health page. To be told, turn on the rule **System: unusual
+  changes** on the Alerts page and give it a channel. Until then the Health page may say that
+  nobody is told about unusual changes.
+- For a library whose files are replaced all the time, such as camera recordings, raise the
+  limit or set it to 0 in the library's settings.
+
 ## Migration behavior (Alembic)
 
 The bootstrap, `scripts/init_db.py`, is **idempotent** and handles every state:

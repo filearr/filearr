@@ -22,9 +22,9 @@ later. Each links to the section that explains it.
   least *scan failure* and *low disk space*; *agent replication stalled* if
   you run agents. They ship disabled and unattached.
   [Alerts & notifications](alerts.md).
-- [ ] **Schedule backups.** *Back up now* has no default cron on purpose; give
-  it one on the Jobs page once you know the config volume has room, and test a
-  restore once. [Maintenance schedules](#maintenance-schedules).
+- [ ] **Schedule backups.** The database is backed up every night onto the config
+  volume. [Copy that folder off the box](#offsite-sync), keep `.env` and the step-ca data
+  with it, and test a restore once.
 - [ ] **Behind your own reverse proxy?** Set `FILEARR_TRUSTED_PROXIES` so the
   audit log and rate limiter see real client IPs (the bundled Caddy needs
   nothing). [Security → client IPs](security.md#client-ips-behind-a-proxy).
@@ -135,6 +135,33 @@ agent whose machine is gone, and it is no longer listed. Scripts can read the sa
 from `GET /api/v1/system/health-checks` with an admin key. The page needs an open browser:
 to be told when nobody is looking, set up [alerts](alerts.md).
 
+
+### Unusual changes {#unusual-changes}
+
+After each scan Filearr looks at how much changed. A warning appears on the Health page when a
+scan finds one of these:
+
+| What | Shown as |
+|---|---|
+| 20 or more files whose originals are gone and that share a new ending, such as `photo.jpg.locked` | Problem |
+| Changed files that can no longer be what their name says, such as a `.jpg` that is no picture. Up to 200 changed files are opened to find out. | Problem |
+| At least 100 files, and 20 % of the library, changed or vanished in one full scan | Check |
+
+Moved and renamed files do not count, nor do files that only became excluded. Retagging all
+your music can cause the last kind; the warning then says that the files can still be opened.
+
+**What to do.** If you did not do this yourself, disconnect the computers that can write to the
+share before anything else, and look at the files named in the warning. Do not let a backup job
+overwrite good copies. The library keeps the missing files listed, so you can see what is gone.
+Once you know the reason, choose **Mark as checked**.
+
+**Limits.** Filearr warns; it cannot stop anything, as it only reads your files. It notices at
+the next scan. It does not see a change that keeps a file's size and modified date. Libraries
+that belong to an agent are not checked.
+
+Set the percentage, or turn the warning off with 0, under **Libraries → Edit → Warn when this
+much changes at once**.
+
 ## Maintenance schedules (Jobs page) {#maintenance-schedules}
 
 The **Scheduled maintenance** panel on the Jobs page lists every housekeeping
@@ -165,11 +192,9 @@ Each task row also shows **how long the last run took** (wall time of the
 latest attempt, derived from job history) — a purge that suddenly takes
 minutes instead of seconds is an early signal worth investigating.
 
-!!! tip "Opt-in tasks with no default schedule"
-    Two integrity tasks ship **unscheduled** on purpose and only run when you
-    press *Run now* or give them a cron here: **Back up now** (an unattended
-    `pg_dump` that fills the config volume is worse than no backup) and
-    **Backfill content hashes** — it streams whole-file hashes for files in
+!!! tip "A task with no default schedule"
+    **Backfill content hashes** ships **unscheduled** on purpose and only runs when
+    you press *Run now* or give it a cron here. It streams whole-file hashes for files in
     quick-hash-only (network) libraries that have none, so exact-duplicate
     detection and move confirmation work there too. Each run is bounded by
     `FILEARR_HASH_BACKFILL_MAX_BYTES` (20 GiB) and throttled to
@@ -1465,10 +1490,28 @@ SSH — and it is deliberately **honest about being partial**:
     perform one. Pair it with a copy of `.env` and the CA volume, or use
     `scripts/backup.sh`, which takes all three.
 
-It has **no schedule by default** — an unattended dump filling the config volume
-is worse than no dump. Set a cron on the same row to opt in. `pg_dump` must be at
+It runs **every night at 02:10 UTC** unless you change or turn off its schedule on the
+Jobs page, keeps the newest `FILEARR_BACKUP_KEEP` bundles (default 7) and skips a run the
+disk cannot hold. `pg_dump` must be at
 least the server's major version; the task reads `SHOW server_version_num`,
 compares, and **fails loudly** rather than writing a silently partial dump.
+
+#### Copy backups off the box with your own sync {#offsite-sync}
+
+If you already have an offsite job that copies a folder, point it at the backup folder:
+
+| You use | Folder to copy | What else to copy |
+|---|---|---|
+| `scripts/backup.sh` (Compose, Proxmox) | `backups` next to the project folder (`/opt/backups` for `/opt/filearr`), or your `BACKUP_DIR` | Nothing. The bundle holds the database, `.env` and the CA. |
+| The nightly in-app backup | `backups` inside the folder mounted at `/config` (Unraid: `/mnt/user/appdata/filearr/backups`) | `.env` (Unraid: the keys from the container settings) and the step-ca data, once and after each change |
+
+- Start the copy well after the backup, and leave out names ending in `.partial`: those are
+  still being written.
+- Keep older versions at the destination. A plain mirror also copies a deletion or a damaged file.
+- A bundle from `scripts/backup.sh` contains secrets. Encrypt it at the destination, and run
+  the copy as a user who may read files with mode `0600`.
+- Filearr cannot see your offsite copy, so let the sync job itself warn you when it fails.
+- Now and then, fetch one back and run `scripts/verify-backup.sh` on it.
 
 ### Restore {#restoring}
 

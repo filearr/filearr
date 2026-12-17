@@ -1,7 +1,8 @@
 import asyncio
 import logging
 import os
-from datetime import datetime
+import uuid
+from datetime import UTC, datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -420,6 +421,8 @@ class HealthFindingOut(BaseModel):
     text: str
     detail: str
     since: datetime | None
+    #: Set when it stays until ``POST /system/change-warnings/{id}/checked``.
+    warning_id: uuid.UUID | None = None
 
 
 class HealthCheckOut(BaseModel):
@@ -459,6 +462,31 @@ async def health_checks_view(refresh: bool = False) -> dict:
     if snap.value is None:
         raise HTTPException(503, "The checks are still running. Try again in a moment.")
     return {**snap.value, "checked_at": snap.computed_at_iso}
+
+
+@router.post(
+    "/system/change-warnings/{warning_id}/checked",
+    status_code=204,
+    dependencies=[Depends(require_scope("admin"))],
+)
+async def change_warning_checked(
+    warning_id: uuid.UUID, request: Request, session: AsyncSession = Depends(get_session)
+) -> None:
+    """Someone looked at a warning about unusual changes: take it off the Health page."""
+    from fastapi import HTTPException
+
+    from filearr import audit
+    from filearr.models import ChangeWarning
+
+    row = await session.get(ChangeWarning, warning_id, with_for_update=True)
+    if row is None:
+        raise HTTPException(404, "warning not found")
+    if row.checked_at is None:
+        row.checked_at = datetime.now(UTC)
+        details = {"library_id": str(row.library_id), "severity": row.severity}
+        await session.commit()
+        await audit.emit(audit.CHANGE_WARNING_CHECKED, request=request, details=details)
+    _health_cache.expire()
 
 
 def reset_stats_caches() -> None:

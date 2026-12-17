@@ -649,6 +649,8 @@ export interface Library {
    *  seen + excluded + pruned_files reconciles with the on-disk file count.
    *  Off by default — the extra directory listing is slow on rclone/SMB. */
   count_pruned_files: boolean;
+  /** Percent that may change in one scan before a warning; 0 = off, null = 20. */
+  change_limit_pct: number | null;
   enabled: boolean;
   last_scan: LastScan | null;
   last_scoped_scan: LastScan | null;
@@ -959,6 +961,7 @@ export const createLibrary = (body: {
   chunking_enabled?: boolean;
   expose_gps?: boolean;
   count_pruned_files?: boolean;
+  change_limit_pct?: number | null;
 }) => request<Library>("/libraries", { method: "POST", body: JSON.stringify(body) });
 
 // Partial update (scan_cron / watch_mode edits are re-validated server-side; a
@@ -984,6 +987,7 @@ export const updateLibrary = (
   chunking_enabled: boolean;
     expose_gps: boolean;
     count_pruned_files: boolean;
+    change_limit_pct: number | null;
     enabled: boolean;
   }>,
 ) => request<Library>(`/libraries/${id}`, { method: "PATCH", body: JSON.stringify(patch) });
@@ -2149,6 +2153,8 @@ export interface HealthFinding {
   text: string;
   detail: string;
   since: string | null;
+  /** Stays until markChangesChecked(). */
+  warning_id: string | null;
 }
 
 export interface HealthCheck {
@@ -2169,6 +2175,11 @@ export interface HealthReport {
 /** What needs attention (admin). `refresh` runs the checks now. */
 export const getHealth = (refresh = false, signal?: AbortSignal) =>
   request<HealthReport>(`/system/health-checks${refresh ? "?refresh=true" : ""}`, { signal });
+
+/** Someone looked at a warning about unusual changes (admin). */
+export const markChangesChecked = async (warningId: string): Promise<void> => {
+  await send("POST", `/system/change-warnings/${warningId}/checked`, { expect: "none" });
+};
 
 export interface AlertEventSummary {
   delivered: number;

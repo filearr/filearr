@@ -157,6 +157,7 @@ SCAN_FORCE_CLEARED = "scan_force_cleared"
 # scan of the same scope. A write-scoped, automation-facing action worth auditing.
 SCAN_TARGETED = "scan_targeted"
 # Sonarr/Radarr/Lidarr connections: admin changes only, not the messages received.
+CHANGE_WARNING_CHECKED = "change_warning_checked"
 IMPORT_CONNECTION_CREATED = "import_connection_created"
 IMPORT_CONNECTION_UPDATED = "import_connection_updated"
 IMPORT_CONNECTION_KEY_REPLACED = "import_connection_key_replaced"

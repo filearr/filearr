@@ -8,6 +8,7 @@ const PLACES: Record<string, { href: string; label: string }> = {
   search: { href: "#/jobs/queues", label: "Open Jobs" },
   storage: { href: "#/jobs/queues", label: "Open Jobs" },
   scans: { href: "#/libraries", label: "Open Libraries" },
+  changes: { href: "#/libraries", label: "Open Libraries" },
   files: { href: "#/libraries", label: "Open Libraries" },
   agents: { href: "#/agents/fleet", label: "Open Agents" },
   backups: { href: "#/jobs/backups", label: "Open Backups" },

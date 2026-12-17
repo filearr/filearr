@@ -144,19 +144,24 @@ async def test_backups(db, monkeypatch):
 async def test_alerts_need_a_rule_that_is_on_and_a_channel(db):
     await ops.seed_system_alert_rules()
     text_ = (await health.check_alerts(db, NOW)).findings[0].text
-    assert text_ == "Nobody is told about failed scans, low disk space, offline agents"
+    assert text_ == (
+        "Nobody is told about failed scans, low disk space, unusual changes, offline agents"
+    )
     ch = AlertChannel(name="mail", type_="webhook", config={}, enabled=True)
     db.add(ch)
     await db.flush()
-    names = [ops.SCAN_FAILED_RULE_NAME, ops.LOW_SPACE_RULE_NAME, ops.AGENT_OFFLINE_RULE_NAME]
+    names = [
+        ops.SCAN_FAILED_RULE_NAME, ops.LOW_SPACE_RULE_NAME, ops.MASS_CHANGE_RULE_NAME,
+        ops.AGENT_OFFLINE_RULE_NAME,
+    ]
     for name in names:
         rid = (await db.execute(
             text("SELECT id FROM alert_rules WHERE name = :n"), {"n": name})).scalar_one()
         db.add(AlertRuleChannel(rule_id=rid, channel_id=ch.id))
-    await db.execute(update(AlertRule).where(AlertRule.name.in_(names[:2])).values(enabled=True))
+    await db.execute(update(AlertRule).where(AlertRule.name.in_(names[:3])).values(enabled=True))
     await db.flush()
     assert (await health.check_alerts(db, NOW)).findings[0].text.endswith("about offline agents")
-    await db.execute(update(AlertRule).where(AlertRule.name == names[2]).values(enabled=True))
+    await db.execute(update(AlertRule).where(AlertRule.name == names[3]).values(enabled=True))
     assert (await health.check_alerts(db, NOW)).status == "ok"
     ch.enabled = False
     await db.flush()

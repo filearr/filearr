@@ -20,7 +20,7 @@ from sqlalchemy import bindparam, select, text
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import update as sa_update
 
-from filearr import rbac, taxonomy
+from filearr import change_watch, rbac, taxonomy
 from filearr.alerts import pipeline
 from filearr.alerts.rules import FileEvent
 from filearr.config import get_settings
@@ -834,6 +834,7 @@ async def _scan_body(
         # cleanly and runs a RESTRICTED wrap-up instead of aborting.
         stop_requested = False
         walk_started = time.monotonic()
+        watch = None if library.change_limit_pct == 0 else change_watch.Watch(existing)
         # W8-B: load the (cached) taxonomy snapshot ONCE per scan; classifying each
         # file into (file_category, file_group) is then pure dict lookups (no
         # per-file DB I/O), and the same classification drives both the inclusion
@@ -875,6 +876,8 @@ async def _scan_body(
                 and file_group not in enabled_groups
             ):
                 excluded_gate += 1
+                if watch is not None and rel not in existing:
+                    watch.arrived(rel)  # ``photo.jpg.locked`` is of no known type
                 continue  # user excluded this category/group for this library
             seen += 1
             bytes_seen += size
@@ -906,6 +909,8 @@ async def _scan_body(
                 )
                 session.add(item)
                 new += 1
+                if watch is not None:
+                    watch.arrived(rel)
                 # A symlink is catalogued but never hashed/extracted — extraction
                 # opens the path and would stamp the TARGET's bytes/metadata onto
                 # the link's row (wrong identity, §27).
@@ -941,6 +946,8 @@ async def _scan_body(
                     "v_nlink": nlink, "v_inode": inode, "v_dev": dev,
                     "v_symlink_target": symlink_target, "v_last_seen": datetime.now(UTC),
                 })
+                if watch is not None and not is_symlink:
+                    watch.modified(rel)
                 if not is_sidecar and not is_symlink:
                     pending_extract.append(str(known.id))
                     # old_hash = the prior stored quick_hash; new_hash stays None
@@ -1169,6 +1176,7 @@ async def _scan_body(
         # false-tombstone). The next scan full diff tombstones whatever is
         # genuinely gone once the whole tree is walked again.
         missing = 0
+        gone_paths: list[str] = []
         if not stop_requested:
             moved_ids = set(move_survivor_ids)
             gone: list = []
@@ -1181,10 +1189,17 @@ async def _scan_body(
                     and str(known.id) not in moved_ids
                 ):
                     gone.append(known.id)
+                    gone_paths.append(rel)
                     status_changed.append(str(known.id))
                     missing += 1
                     _capture("deleted", rel, str(known.id))
             await _set_status(session, gone, ItemStatus.missing, ItemStatus.active)
+        hints = None
+        # After a partial walk nothing is known about the files it did not reach.
+        if watch is not None and not stop_requested:
+            hints = watch.settle(
+                full=scope == "", changed=changed, gone=gone_paths, moved=set(move_survivor_ids)
+            )
         existing.clear()  # the sidecar pass below loads the library again
 
         # UI-T13: a graceful stop ends the run "stopped" (terminal); a normal walk
@@ -1301,7 +1316,14 @@ async def _scan_body(
         run.stats = {**run.stats, "sidecars": sidecar_stats}
         await notify_scan_progress(session, run.id)
         await session.commit()
-        return run.stats
+        stats = run.stats
+        if hints is not None:
+            try:
+                await change_watch.finish(session, library, run.id, hints)
+            except Exception:  # noqa: BLE001 - the scan itself is done and committed
+                logger.warning("could not check for unusual changes", exc_info=True)
+                await session.rollback()
+        return stats
 
 
 async def _pending_extract_item_ids(session, library_id) -> set[str]:

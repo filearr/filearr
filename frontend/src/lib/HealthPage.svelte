@@ -2,12 +2,12 @@
   // What needs attention across the installation: the findings first, worst on
   // top, then one line per check so "nothing listed" can be told from "not looked at".
   import { onDestroy, onMount } from "svelte";
-  import { errorMessage } from "./api";
+  import { errorMessage, markChangesChecked } from "./api";
   import { fmtClock, fmtDateTime, relTime } from "./format";
   import { attentionList, headline, placeFor, statusLabel } from "./health";
   import { health, loadHealth } from "./health.svelte";
   import { pollResult, usePolling } from "./polling";
-  import { Alert, Badge, Button, StateBlock } from "./ui";
+  import { Alert, Badge, Button, StateBlock, confirm } from "./ui";
 
   const POLL_MS = 60_000;
 
@@ -27,6 +27,25 @@
     } finally {
       loading = false;
       now = Date.now();
+    }
+  }
+
+  let marking = $state(false);
+  async function markChecked(id: string, text: string) {
+    const ok = await confirm({
+      title: "Mark as checked?",
+      message: `${text}. The warning goes away. It comes back only if another scan finds something unusual.`,
+      confirmLabel: "Mark as checked",
+    });
+    if (!ok) return;
+    marking = true;
+    try {
+      await markChangesChecked(id);
+      await load(true);
+    } catch (e) {
+      error = errorMessage(e, { verb: "mark this as checked" });
+    } finally {
+      marking = false;
     }
   }
 
@@ -69,6 +88,11 @@
               </p>
               {#if f.detail}<p class="mt-0.5 max-w-prose break-words text-sm text-muted">{f.detail}</p>{/if}
             </div>
+            {#if f.warning_id}
+              {@const id = f.warning_id}
+              <Button size="sm" class="shrink-0 self-start" disabled={marking} aria-label="Mark as checked: {f.text}"
+                onclick={() => markChecked(id, f.text)}>Mark as checked</Button>
+            {/if}
             {#if place}
               <a class="shrink-0 text-sm text-accent-text underline" href={place.href}
                 aria-label={`${place.label}: ${f.text}`}>{place.label}</a>

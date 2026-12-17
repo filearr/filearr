@@ -75,6 +75,7 @@ export interface LibraryDraft {
   chunking_enabled: boolean;
   expose_gps: boolean;
   count_pruned_files: boolean;
+  change_limit_pct: number | null;
   /** Display units (see OVERRIDE_FIELDS); null = blank. */
   extract_overrides: Record<string, number | null>;
   /** Number inputs whose DOM `validity.badInput` is set: an unparseable entry
@@ -103,6 +104,7 @@ export interface LibraryPayload {
   chunking_enabled?: boolean;
   expose_gps?: boolean;
   count_pruned_files?: boolean;
+  change_limit_pct?: number | null;
 }
 
 export type FieldErrors = Record<string, string>;
@@ -141,6 +143,7 @@ export function draftFromLibrary(library: Library | null): LibraryDraft {
       chunking_enabled: false,
       expose_gps: false,
       count_pruned_files: false,
+      change_limit_pct: null,
       extract_overrides,
       bad_input: [],
     };
@@ -165,6 +168,7 @@ export function draftFromLibrary(library: Library | null): LibraryDraft {
     chunking_enabled: library.chunking_enabled,
     expose_gps: library.expose_gps,
     count_pruned_files: library.count_pruned_files,
+    change_limit_pct: library.change_limit_pct ?? null,
     extract_overrides,
     bad_input: [],
   };
@@ -228,6 +232,15 @@ function buildHashCeiling(draft: LibraryDraft, errors: FieldErrors): number | nu
   return n;
 }
 
+function buildChangeLimit(draft: LibraryDraft, errors: FieldErrors): number | null {
+  const raw = draft.change_limit_pct;
+  const bad = (draft.bad_input ?? []).includes("change_limit_pct");
+  if (!bad && (raw === null || raw === undefined || String(raw).trim() === "")) return null;
+  const n = bad ? null : intOrNull(raw, { min: 0, max: 100 });
+  if (n === null) errors.change_limit_pct = "Enter a whole number from 0 to 100, or leave blank.";
+  return n;
+}
+
 /** Sorted-key JSON, so value-equal objects and arrays compare equal. */
 function canon(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(canon).join(",")}]`;
@@ -262,6 +275,7 @@ function normaliseOriginal(l: Library): Required<LibraryPayload> {
     chunking_enabled: l.chunking_enabled,
     expose_gps: l.expose_gps,
     count_pruned_files: l.count_pruned_files,
+    change_limit_pct: l.change_limit_pct ?? null,
   };
 }
 
@@ -279,6 +293,7 @@ export function buildLibraryPayload(draft: LibraryDraft, original?: Library | nu
       `Keep it to ${LIBRARY_DESCRIPTION_MAX.toLocaleString("en-US")} characters (currently ${description.length.toLocaleString("en-US")}).`;
   }
   const hash_full_max_bytes = buildHashCeiling(draft, errors);
+  const change_limit_pct = buildChangeLimit(draft, errors);
   const extract_overrides = buildOverrides(draft, errors);
   if (Object.keys(errors).length) return { ok: false, errors };
 
@@ -303,6 +318,7 @@ export function buildLibraryPayload(draft: LibraryDraft, original?: Library | nu
     chunking_enabled: draft.chunking_enabled,
     expose_gps: draft.expose_gps,
     count_pruned_files: draft.count_pruned_files,
+    change_limit_pct,
   };
 
   if (!original) {
@@ -328,7 +344,7 @@ export function buildLibraryPayload(draft: LibraryDraft, original?: Library | nu
  *  never attached to something invisible. */
 export const ERROR_FIELDS: ReadonlySet<string> = new Set([
   "name", "description", "root_path", "native_prefix", "share_prefix",
-  "include_globs", "exclude_globs", "hash_policy", "hash_full_max_bytes",
+  "include_globs", "exclude_globs", "hash_policy", "hash_full_max_bytes", "change_limit_pct",
   "extract_overrides", ...OVERRIDE_FIELDS.map((f) => f.key),
 ]);
 

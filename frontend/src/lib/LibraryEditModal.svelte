@@ -453,6 +453,19 @@
         label="Count pruned"
         description="Count files inside pruned folders (e.g. .git, .venv) so the scan's seen + excluded + pruned adds up to the file count your OS reports. Those folders are normally skipped without being read at all, which is why a library can show far fewer files than the folder's properties. Costs an extra directory listing per pruned folder — slow over SMB/rclone, so leave it off unless you are investigating a mismatch."
         bind:checked={draft.count_pruned_files} />
+
+      {#if !agentOwned}
+        <Field
+          label="Warn when this much changes at once (%)"
+          hint="Share of the library that changed or vanished in one scan. Blank = 20. 0 turns warnings about unusual changes off."
+          class="max-w-md" error={fieldError("change_limit_pct")}>
+          <Input
+            size="sm" type="number" min="0" max="100" step="1" placeholder="20" class="w-24"
+            bind:value={draft.change_limit_pct}
+            oninput={(e) => trackBadInput("change_limit_pct", e.currentTarget)}
+            onchange={(e) => trackBadInput("change_limit_pct", e.currentTarget)} />
+        </Field>
+      {/if}
     </section>
 
     <!-- Presets -->

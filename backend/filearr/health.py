@@ -56,6 +56,8 @@ class Finding:
     text: str
     detail: str = ""
     since: datetime | None = None
+    #: A finding that stays until someone marks this ``change_warnings`` row as checked.
+    warning_id: str | None = None
 
 
 @dataclass
@@ -84,6 +86,7 @@ class Check:
                     "text": f.text,
                     "detail": f.detail,
                     "since": f.since.isoformat() if f.since else None,
+                    "warning_id": f.warning_id,
                 }
                 for f in sorted(self.findings, key=lambda f: -_SEVERITY[f.status])
             ],
@@ -242,6 +245,31 @@ async def check_scans(session: AsyncSession, now: datetime) -> Check:
     else:
         summary = f"{_n(len(libraries), 'library', 'libraries')} scanned by this server."
     return Check("scans", "Scans", summary, found)
+
+
+async def check_changes(session: AsyncSession, now: datetime) -> Check:
+    from filearr.change_watch import describe
+    from filearr.models import ChangeWarning, Library
+
+    rows = (
+        await session.execute(
+            select(ChangeWarning, Library.name)
+            .join(Library, Library.id == ChangeWarning.library_id)
+            .where(ChangeWarning.checked_at.is_(None))
+            .order_by(Library.name)
+        )
+    ).all()
+    found = [
+        Finding(
+            PROBLEM if w.severity == PROBLEM else WARN,
+            *describe(name, w.facts),
+            w.created_at,
+            str(w.id),
+        )
+        for w, name in rows
+    ]
+    summary = "Waiting for someone to look." if found else "No scan found very many at once."
+    return Check("changes", "Unusual changes", summary, found)
 
 
 async def check_files(session: AsyncSession, now: datetime) -> Check:
@@ -469,7 +497,8 @@ async def check_alerts(session: AsyncSession, now: datetime) -> Check:
     from filearr.models import AlertChannel, AlertEvent, AlertRule, AlertRuleChannel
 
     settings = get_settings()
-    wanted = {ops.SCAN_FAILED_EVENT: "failed scans", ops.LOW_SPACE_EVENT: "low disk space"}
+    wanted = {ops.SCAN_FAILED_EVENT: "failed scans", ops.LOW_SPACE_EVENT: "low disk space",
+              ops.MASS_CHANGE_EVENT: "unusual changes"}
     if settings.agents_enabled:
         wanted[ops.AGENT_OFFLINE_EVENT] = "offline agents"
     rows = (
@@ -522,6 +551,7 @@ CHECKS: list[tuple[str, str, CheckFn]] = [
     ("worker", "Background work", check_worker),
     ("search", "Search", check_search),
     ("scans", "Scans", check_scans),
+    ("changes", "Unusual changes", check_changes),
     ("agents", "Agents", check_agents),
     ("storage", "Storage", check_storage),
     ("backups", "Backups", check_backups),

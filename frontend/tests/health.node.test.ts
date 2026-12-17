@@ -5,7 +5,7 @@ import type { HealthCheck, HealthReport, HealthStatus } from "../src/lib/api.ts"
 import { attentionList, headline, navBadge, placeFor, statusLabel } from "../src/lib/health.ts";
 import { routeFromHash } from "../src/lib/routes.ts";
 
-const finding = (status: HealthStatus, text: string) => ({ status, text, detail: "", since: null });
+const finding = (status: HealthStatus, text: string) => ({ status, text, detail: "", since: null, warning_id: null });
 const check = (key: string, status: HealthStatus, findings: HealthCheck["findings"] = []): HealthCheck => ({
   key, title: key, status, summary: "", findings,
 });
@@ -43,7 +43,7 @@ test("the navigation count", () => {
 });
 
 test("every check leads to a page that exists", () => {
-  for (const key of ["worker", "search", "scans", "agents", "storage", "backups", "files", "alerts", "keys"]) {
+  for (const key of ["worker", "search", "scans", "changes", "agents", "storage", "backups", "files", "alerts", "keys"]) {
     const place = placeFor(key);
     assert.ok(place, key);
     assert.notEqual(routeFromHash(place.href).page, "search", key);

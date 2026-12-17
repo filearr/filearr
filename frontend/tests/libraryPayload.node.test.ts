@@ -43,6 +43,7 @@ function lib(over: Partial<Library> = {}): Library {
     chunking_enabled: false,
     expose_gps: false,
     count_pruned_files: false,
+    change_limit_pct: null,
     enabled: true,
     last_scan: null,
     last_scoped_scan: null,
@@ -379,4 +380,18 @@ test("other errors → banner via errorMessage", () => {
   const r = libraryServerErrors(new ApiError(500, "boom"));
   assert.deepEqual(r.fields, {});
   assert.equal(r.message, "The server returned an error (500).");
+});
+
+test("the change limit: blank is the default, 0 is off, the rest is refused", () => {
+  const draft = { ...draftFromLibrary(null), name: "L", root_path: "/l" };
+  const limit = (v: unknown, bad_input: string[] = []) => {
+    const r = buildLibraryPayload({ ...draft, change_limit_pct: v as number | null, bad_input });
+    return r.ok ? r.payload.change_limit_pct : r.errors.change_limit_pct;
+  };
+  assert.equal(limit(null), null);
+  assert.equal(limit(""), null);
+  assert.equal(limit(0), 0);
+  assert.equal(limit(35), 35);
+  for (const bad of [101, -1, 2.5]) assert.match(String(limit(bad)), /0 to 100/);
+  assert.match(String(limit(null, ["change_limit_pct"])), /0 to 100/);
 });

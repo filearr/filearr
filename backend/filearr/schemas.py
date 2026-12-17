@@ -126,6 +126,9 @@ class _LibraryFields(BaseModel):
     # deliberately skip, which is slow on rclone/SMB where big pruned trees
     # (.git/.venv) live. Enable when an item count disagrees with the OS.
     count_pruned_files: bool = False
+    # Percent of the library that may change or vanish in one scan before a warning;
+    # 0 = never warn, null = the default (20).
+    change_limit_pct: int | None = None
     # Per-library extraction-limit overrides: allow-listed Settings keys
     # (timeouts + size/decompression ceilings) overlaid onto the global config
     # for this library's extract jobs. None = global settings.
@@ -135,6 +138,7 @@ class _LibraryFields(BaseModel):
 class LibraryIn(_LibraryFields):
     name: NonBlankStr
     root_path: NonBlankStr
+    change_limit_pct: int | None = Field(default=None, ge=0, le=100)
 
     _check_extract_overrides = field_validator("extract_overrides")(
         _validate_extract_overrides
@@ -158,8 +162,8 @@ class LibraryUpdate(BaseModel):
 
     Null rule: an explicit ``null`` is accepted only for the NULLABLE columns
     (``description``, ``scan_cron``, ``native_prefix``, ``share_prefix``,
-    ``hash_full_max_bytes``, ``extract_overrides`` -- null clears them; a blank
-    ``description`` clears it too). Every NOT NULL column, lists
+    ``hash_full_max_bytes``, ``extract_overrides``, ``change_limit_pct`` -- null
+    clears them; a blank ``description`` clears it too). Every NOT NULL column, lists
     included, refuses ``null`` with a 422 (``_not_null``): send ``[]`` to clear a
     list, omit the field to leave it unchanged. No null->default coercion."""
 
@@ -181,6 +185,7 @@ class LibraryUpdate(BaseModel):
     chunking_enabled: bool | None = None
     expose_gps: bool | None = None
     count_pruned_files: bool | None = None
+    change_limit_pct: int | None = Field(default=None, ge=0, le=100)
     extract_overrides: dict[str, float] | None = None
     enabled: bool | None = None
 

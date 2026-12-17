@@ -85,6 +85,9 @@ AGENT_VERIFY_MISMATCH_EVENT = "agent_verify_mismatch"
 # file-watch vocabulary like the other ops events -- seeded directly.
 PERMISSION_CHANGE_EVENT = "permission_changed"
 
+# A scan found very many files changed at once (filearr.change_watch).
+MASS_CHANGE_EVENT = "mass_change"
+
 SCAN_FAILED_RULE_NAME = "System: scan failure"
 EXTRACT_SPIKE_RULE_NAME = "System: extract-error spike"
 LOW_SPACE_RULE_NAME = "System: low disk space"
@@ -94,6 +97,7 @@ AGENT_STALL_RULE_NAME = "System: agent replication stalled"
 AGENT_CERT_RULE_NAME = "System: agent certificate expiring"
 AGENT_VERIFY_RULE_NAME = "System: agent verification mismatch"
 PERMISSION_CHANGE_RULE_NAME = "System: permission change"
+MASS_CHANGE_RULE_NAME = "System: unusual changes"
 
 # Rolling per-library extract-error samples for the spike detector: a list of
 # (sampled_at, {library_id: total_error_count}). Module-level so it persists
@@ -166,6 +170,12 @@ async def seed_system_alert_rules(session_factory=None) -> None:
         {
             "name": PERMISSION_CHANGE_RULE_NAME,
             "event_types": [PERMISSION_CHANGE_EVENT],
+            "threshold_count": None,
+            "threshold_window_s": None,
+        },
+        {
+            "name": MASS_CHANGE_RULE_NAME,
+            "event_types": [MASS_CHANGE_EVENT],
             "threshold_count": None,
             "threshold_window_s": None,
         },
@@ -815,6 +825,44 @@ async def emit_permission_change(
             event_type=PERMISSION_CHANGE_EVENT,
             dedup_key=dedup_key,
             payload=payload,
+            occurred_at=now,
+        )
+        .on_conflict_do_nothing()
+        .returning(AlertEvent.id)
+    )
+    inserted = (await session.execute(stmt)).first() is not None
+    await session.commit()
+    return inserted
+
+
+async def emit_mass_change(session, *, library, run_id, facts: dict, now: datetime) -> bool:
+    """One alert per scan that left a warning. No-op (``False``) when the rule is off."""
+    from filearr.change_watch import describe
+
+    rule = await _first_enabled_system_rule(session, MASS_CHANGE_EVENT)
+    if rule is None:
+        return False
+    lib_id = str(library.id)
+    message = ". ".join(sanitize_error(part) for part in describe(library.name, facts))
+    stmt = (
+        pg_insert(AlertEvent)
+        .values(
+            rule_id=rule.id,
+            item_id=None,
+            library_id=library.id,
+            event_type=MASS_CHANGE_EVENT,
+            dedup_key=compute_dedup_key(MASS_CHANGE_EVENT, lib_id, str(rule.id)) + f":{run_id}",
+            payload={
+                "event_type": MASS_CHANGE_EVENT,
+                "rule_name": rule.name,
+                "library_id": lib_id,
+                "library_name": sanitize_error(library.name),
+                "run_id": str(run_id),
+                "severity": facts["severity"],
+                "changed": facts["changed"],
+                "gone": facts["gone"],
+                "message": message,
+            },
             occurred_at=now,
         )
         .on_conflict_do_nothing()
