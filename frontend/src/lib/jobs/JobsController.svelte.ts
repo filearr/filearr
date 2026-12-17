@@ -432,6 +432,8 @@ export class JobsController {
   // Fetched on its own 30s throttle with its own error state, so a failing
   // maintenance list no longer hides it (B27).
   backups = $state<BackupBundle[]>([]);
+  /** The list was answered once, or failed: until then nothing is known. */
+  backupsLoaded = $state(false);
   backupNote = $state("");
   backupDir = $state("");
   backupKeep = $state(0);
@@ -455,6 +457,8 @@ export class JobsController {
       this.backupsError = "";
     } catch (e) {
       this.backupsError = errorStatus(e) === 403 ? "" : errorMessage(e, { verb: "list backups" });
+    } finally {
+      this.backupsLoaded = true;
     }
   }
 

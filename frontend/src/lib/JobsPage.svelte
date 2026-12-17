@@ -199,7 +199,7 @@
           {/await}
         {/if}
       {/if}
-      {#if shown !== "queues" && !c.summary}
+      {#if shown !== "queues" && !c.summary && (shown !== "backups" || c.backupsLoaded)}
         {@render firstLoad(undefined, true)}
       {/if}
     </section>

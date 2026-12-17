@@ -1,7 +1,7 @@
 <script lang="ts">
   import { fmtBytes, relTime } from "../format";
   import type { BackupBundle } from "../api";
-  import { Alert, Badge, Button, DataTable } from "../ui";
+  import { Alert, Badge, Button, DataTable, StateBlock } from "../ui";
   import { subHash } from "../routes";
   import { BACKUP_JOB_FAILED, jobsContext } from "./JobsController.svelte";
 
@@ -41,7 +41,11 @@
   (filearr.backup.INCOMPLETE_NOTE) so the wording here can never drift from
   the wording in the manifest inside the bundle.
 -->
-{#if c.showBackups}
+{#if c.showBackups && !c.backupsLoaded}
+  <!-- The caveat and the folder line come with the list; drawing the rest before
+       them made the page jump, and called the list empty. -->
+  <StateBlock state="loading" message="Loading backups…" reserve="min-h-svh" />
+{:else if c.showBackups}
   <!-- Standing caveat, not news: no live role (it was role="note"). -->
   <Alert tone="warn" class="mt-2" live={false}>
     <p class="text-xs">

@@ -56,6 +56,26 @@ async function recordShifts(page: Page) {
   });
 }
 
+// Which of the two answers comes first depends on the machine.
+for (const slow of ["**/system/jobs/summary", "**/system/backups"]) {
+  test(`backups do not jump when ${slow} is slow`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    let held = 0;
+    await page.route(slow, async (route) => {
+      held += 1;
+      await new Promise((r) => setTimeout(r, 800));
+      await route.continue();
+    });
+    await recordShifts(page);
+    await page.goto("/#/jobs/backups");
+    await page.getByRole("button", { name: "Back up now" }).waitFor();
+    await page.waitForTimeout(1500);
+    expect(held).toBeGreaterThan(0);
+    const cls = await page.evaluate(() => (window as unknown as { __cls: number }).__cls);
+    expect(cls, "layout shift").toBeLessThan(0.05); // it was 0.07 to 0.11
+  });
+}
+
 for (const [width, height] of [[390, 844], [1280, 900]]) {
   for (const colorScheme of ["light", "dark"] as const) {
     test.describe(`${width}px ${colorScheme}`, () => {
