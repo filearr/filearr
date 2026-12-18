@@ -505,6 +505,7 @@ async def damaged_files_checked(
 
     from filearr import audit
     from filearr.models import DamagedFile, Item
+    from filearr.worker import defer_index_sync
 
     rows = (
         await session.execute(
@@ -516,14 +517,17 @@ async def damaged_files_checked(
     if rows:
         now = datetime.now(UTC)
         who = str(getattr(request.state, "actor", None) or "admin")
+        changed: list[str] = []
         for row in rows:
             # Only where the file is as it was reported; after an edit the scan's
             # checksum is the newer one.
-            await session.execute(
+            wrote = await session.execute(
                 update(Item)
                 .where(Item.id == row.item_id, Item.size == row.size, Item.mtime == row.mtime)
                 .values(content_hash=row.found_hash)
             )
+            if wrote.rowcount:
+                changed.append(str(row.item_id))
             row.checked_at, row.checked_by = now, who
         await session.commit()
         await audit.emit(
@@ -531,6 +535,8 @@ async def damaged_files_checked(
             request=request,
             details={"library_id": str(library_id), "count": len(rows)},
         )
+        for i in range(0, len(changed), 1000):
+            await defer_index_sync(changed[i : i + 1000])  # content_hash is in the search doc
     _health_cache.expire()
 
 

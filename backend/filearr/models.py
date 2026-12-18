@@ -259,8 +259,6 @@ class Item(Base):
         Index("ix_items_file_group", "file_group"),
         Index("ix_items_status", "status"),
         Index("ix_items_quick_hash", "quick_hash"),
-        # The order in which file_check reads a library: never checked, then oldest.
-        Index("ix_items_verify_order", "library_id", "last_verified_at", "id"),
         # Copy counts run on every page of search results.
         Index(
             "ix_items_content_hash",
@@ -824,6 +822,20 @@ class ChangeWarning(Base):
         DateTime(timezone=True), server_default=text("now()")
     )
     checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class FileCheck(Base):
+    """When ``filearr.file_check`` last read an item's file. Not a column of ``items``:
+    a date written for every file read would touch each of that table's indexes."""
+
+    __tablename__ = "file_checks"
+    # The order in which files are read again.
+    __table_args__ = (Index("ix_file_checks_order", "checked_at", "item_id"),)
+
+    item_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("items.id", ondelete="CASCADE"), primary_key=True
+    )
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class DamagedFile(Base):

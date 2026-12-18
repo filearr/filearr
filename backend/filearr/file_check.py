@@ -32,11 +32,11 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 
 import xxhash
-from sqlalchemy import func, select, tuple_, update
+from sqlalchemy import func, literal, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from filearr import db
-from filearr.models import DamagedFile, Item, ItemStatus, Library
+from filearr.models import DamagedFile, FileCheck, Item, ItemStatus, Library
 from filearr.verify import MTIME_EPSILON
 
 log = logging.getLogger("filearr.file_check")
@@ -140,54 +140,34 @@ async def run(*, hours: float, rate_mbps: float, now: datetime | None = None) ->
         Item.status == ItemStatus.active,
         Item.symlink_target.is_(None),
     )
-    cols = (Item.id, Item.library_id, Item.rel_path, Item.path, Item.size, Item.mtime,
-            Item.content_hash, Item.last_verified_at)
-
-    # Two keyset passes: never checked (by id), then checked before this run (oldest
-    # first). A file stamped by this run is past both, and a skipped one is not met
-    # twice, so the run ends.
-    phases = [
-        (Item.last_verified_at.is_(None), (Item.id,)),
-        (Item.last_verified_at < started, (Item.last_verified_at, Item.id)),
-    ]
-    for where, order in phases:
-        cursor: tuple | None = None
-        while not out.stopped:
-            async with db.SessionLocal() as session:
-                stmt = select(*cols).where(*base, where)
-                if cursor is not None:
-                    stmt = stmt.where(tuple_(*order) > tuple_(*cursor))
-                rows = (await session.execute(stmt.order_by(*order).limit(BATCH))).all()
-            if not rows:
+    async for rows in _batches(list(libs), base, started):
+        search: list[str] = []
+        for row in rows:
+            verdict, new_hash = await _check_one(row, rate, deadline, started, out)
+            if verdict == "stopped":
+                out.stopped = True
                 break
-            cursor = tuple(getattr(rows[-1], c.key) for c in order)
-            search: list[str] = []
-            for row in rows:
-                verdict, new_hash = await _check_one(row, rate, deadline, started, out)
-                if verdict == "stopped":
-                    out.stopped = True
-                    break
-                if verdict == "too_big" and len(out.too_big_examples) < EXAMPLES:
-                    out.too_big_examples.append(f"{libs[row.library_id]}/{row.rel_path}")
-                setattr(out, verdict, getattr(out, verdict) + 1)
-                if verdict not in ("skipped", "too_big"):
-                    out.checked += 1
-                if new_hash:
-                    search.append(str(row.id))  # content_hash is in the search doc
-            if search:
-                from filearr.tasks.index_sync import queue_for_search
+            if verdict == "too_big" and len(out.too_big_examples) < EXAMPLES:
+                out.too_big_examples.append(f"{libs[row.library_id]}/{row.rel_path}")
+            setattr(out, verdict, getattr(out, verdict) + 1)
+            if verdict not in ("skipped", "too_big"):
+                out.checked += 1
+            if new_hash:
+                search.append(str(row.id))  # content_hash is in the search doc
+        if search:
+            from filearr.tasks.index_sync import queue_for_search
 
-                await queue_for_search(search)
+            await queue_for_search(search)
         if out.stopped:
             break
 
     async with db.SessionLocal() as session:
         out.total, out.never_checked = (
             await session.execute(
-                select(
-                    func.count(),
-                    func.count().filter(Item.last_verified_at.is_(None)),
-                ).where(*base)
+                select(func.count(), func.count().filter(FileCheck.item_id.is_(None)))
+                .select_from(Item)
+                .outerjoin(FileCheck, FileCheck.item_id == Item.id)
+                .where(*base)
             )
         ).one()
     if out.too_big:
@@ -197,6 +177,49 @@ async def run(*, hours: float, rate_mbps: float, now: datetime | None = None) ->
             out.too_big, noun, ", ".join(out.too_big_examples),
         )
     return out
+
+
+async def _batches(lib_ids: list, base: tuple, started: datetime):
+    """The files to read, in lists of at most ``BATCH``: those never read, the libraries
+    taking turns, then those read before this run, longest ago first. No file comes
+    twice, also when it was passed over, so the run ends. No transaction is open while
+    the caller works on a list."""
+    stmt = select(
+        Item.id, Item.library_id, Item.rel_path, Item.path, Item.size, Item.mtime,
+        Item.content_hash, FileCheck.checked_at,
+    ).where(*base).limit(BATCH)
+
+    # By path: that index is ordered within a library, and neighbours are read together.
+    never = stmt.outerjoin(FileCheck, FileCheck.item_id == Item.id).where(
+        FileCheck.item_id.is_(None)
+    ).order_by(Item.rel_path)
+    after: dict = dict.fromkeys(lib_ids)
+    while after:
+        for lib_id, path in list(after.items()):
+            page = never.where(Item.library_id == lib_id)
+            if path is not None:
+                page = page.where(Item.rel_path > path)
+            async with db.SessionLocal() as session:
+                rows = (await session.execute(page)).all()
+            if not rows:
+                del after[lib_id]
+                continue
+            after[lib_id] = rows[-1].rel_path
+            yield rows
+
+    order = (FileCheck.checked_at, FileCheck.item_id)
+    again = stmt.join(FileCheck, FileCheck.item_id == Item.id).where(
+        FileCheck.checked_at < started
+    ).order_by(*order)
+    last = None
+    while True:
+        page = again if last is None else again.where(tuple_(*order) > tuple_(*last))
+        async with db.SessionLocal() as session:
+            rows = (await session.execute(page)).all()
+        if not rows:
+            return
+        last = (rows[-1].checked_at, rows[-1].id)
+        yield rows
 
 
 async def _check_one(
@@ -261,10 +284,22 @@ async def _write(session, row, stored: str | None, same: bool, h128: str, now) -
         Item.content_hash.is_(None) if stored is None else Item.content_hash == stored,
     )
     store = report is None and (stored is None or same or restored)
-    values = {"content_hash": h128, "last_verified_at": now} if store else {"last_verified_at": now}
-    if (await session.execute(update(Item).where(*guard).values(**values))).rowcount != 1:
-        return "skipped", False
     new_hash = store and stored != h128
+    if new_hash:
+        wrote = await session.execute(update(Item).where(*guard).values(content_hash=h128))
+        if wrote.rowcount != 1:
+            return "skipped", False
+        guard = (Item.id == row.id,)
+    stamp = pg_insert(FileCheck).from_select(
+        ["item_id", "checked_at"], select(Item.id, literal(now)).where(*guard)
+    )
+    stamped = await session.execute(
+        stamp.on_conflict_do_update(
+            index_elements=["item_id"], set_={"checked_at": stamp.excluded.checked_at}
+        ).returning(FileCheck.item_id)
+    )
+    if stamped.first() is None:
+        return "skipped", False
     if report is not None:
         return "still_damaged", False  # reported before; still not the original contents
     if stored is None:

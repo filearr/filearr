@@ -14,8 +14,8 @@ library only (easy to forget).
 - Maintenance job `verify_files` ("Check file contents"), default nightly 01:00, editable on the Jobs
   page. Each run stops after `FILEARR_VERIFY_HOURS` (3) and reads at most `FILEARR_VERIFY_RATE_MBPS`
   (50). Skipped in maintenance mode. Does nothing when no library is switched on.
-- Order: never-checked first, then longest ago (`items.last_verified_at`, already exists and was only
-  used for agent items; same meaning). Active files, no symlinks, all sizes (the 1 GiB hash ceiling
+- Order: never-checked first, then longest ago (the `file_checks` table since 2026-12-18; before that `items.last_verified_at`, which is
+  for agent items). Active files, no symlinks, all sizes (the 1 GiB hash ceiling
   does not apply: reading the big ones is the point).
 - Per file: stat first. Size or date differ from the catalog: skip (the scan's job). Then read the
   whole file (throttled inside the reading thread, gives up at the end of the window).

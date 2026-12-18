@@ -45,11 +45,11 @@ from datetime import UTC, datetime  # noqa: E402
 
 import psycopg  # noqa: E402
 import pytest  # noqa: E402
-from sqlalchemy import select  # noqa: E402
+from sqlalchemy import select, text  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker  # noqa: E402
 
 from filearr import file_check as fc  # noqa: E402
-from filearr.models import DamagedFile, Item  # noqa: E402
+from filearr.models import DamagedFile, FileCheck, Item  # noqa: E402
 from filearr.tasks.extract import full_hash, full_hashes_migration  # noqa: E402
 from tests.test_move_detection import _mk_library, _run_scan, _write, session  # noqa: E402,F401
 
@@ -89,6 +89,15 @@ async def _items(s, lib) -> dict[str, Item]:
     return {i.rel_path: i for i in rows.scalars()}
 
 
+async def _checked(s, lib) -> dict[str, datetime]:
+    rows = await s.execute(
+        select(Item.rel_path, FileCheck.checked_at)
+        .join(FileCheck, FileCheck.item_id == Item.id)
+        .where(Item.library_id == lib.id)
+    )
+    return dict(rows.all())
+
+
 async def _open_reports(s, lib) -> list[DamagedFile]:
     rows = await s.execute(
         select(DamagedFile)
@@ -114,17 +123,18 @@ async def test_first_read_stores_baseline(central, tmp_path):
     assert (out.checked, out.baseline, out.damaged) == (1, 1, 0)
     item = (await _items(central, lib))["a.jpg"]
     assert item.content_hash == full_hash(item.path)
-    assert item.last_verified_at is not None
+    assert "a.jpg" in await _checked(central, lib)
+    assert item.last_verified_at is None  # that one is for agent files
     assert central.queued == [str(item.id)]  # content_hash is in the search document
 
 
 async def test_same_contents_stamps(central, tmp_path):
     lib = await _lib(central, tmp_path / "l", "vf-same", {"a.jpg": b"a" * 5000})
     await _run()
-    first = (await _items(central, lib))["a.jpg"].last_verified_at
+    first = (await _checked(central, lib))["a.jpg"]
     out = await _run()
     assert (out.matched, out.damaged) == (1, 0)
-    assert (await _items(central, lib))["a.jpg"].last_verified_at > first
+    assert (await _checked(central, lib))["a.jpg"] > first
 
 
 async def test_changed_contents_reported_hash_kept(central, tmp_path):
@@ -161,7 +171,7 @@ async def test_size_or_date_changed_is_skipped(central, tmp_path):
     os.utime(root / "b.jpg", (time.time() + 100, time.time() + 100))
     out = await _run()
     assert (out.skipped, out.checked) == (2, 0)
-    assert all(i.last_verified_at is None for i in (await _items(central, lib)).values())
+    assert await _checked(central, lib) == {}
 
 
 async def test_unreadable_is_skipped(central, tmp_path):
@@ -170,7 +180,7 @@ async def test_unreadable_is_skipped(central, tmp_path):
     (root / "a.jpg").unlink()
     out = await _run()
     assert (out.skipped, out.damaged) == (1, 0)
-    assert (await _items(central, lib))["a.jpg"].last_verified_at is None
+    assert await _checked(central, lib) == {}
 
 
 async def test_deadline_stops_mid_file(central, tmp_path, monkeypatch):
@@ -181,7 +191,7 @@ async def test_deadline_stops_mid_file(central, tmp_path, monkeypatch):
     out = await _run(hours=0.3 / 3600, rate_mbps=1.0)
     assert out.stopped is True and out.checked == 0
     assert time.monotonic() - started < 2
-    assert (await _items(central, lib))["big.bin"].last_verified_at is None
+    assert await _checked(central, lib) == {}
 
 
 async def test_hash_rewritten_meanwhile_is_not_damage(central, tmp_path, monkeypatch, pg_uri):
@@ -208,7 +218,7 @@ async def test_only_switched_on_central_libraries(central, tmp_path):
     off = await _lib(central, tmp_path / "off", "vf-off", {"b.jpg": b"b" * 100}, on=False)
     out = await _run()
     assert out.checked == 1
-    assert (await _items(central, off))["b.jpg"].last_verified_at is None
+    assert await _checked(central, off) == {}
 
 
 async def test_nothing_switched_on_does_nothing(central, tmp_path):
@@ -258,7 +268,7 @@ async def test_many_batches(central, tmp_path, monkeypatch):
     assert (await _run()).baseline == 5
     out = await _run()
     assert (out.matched, out.never_checked, out.total) == (5, 0, 5)
-    assert all(i.last_verified_at for i in (await _items(central, lib)).values())
+    assert len(await _checked(central, lib)) == 5
 
 
 # ------------------------------------------------------------------ the job and the alert
@@ -350,12 +360,20 @@ async def test_health_lists_damage_per_library(central, tmp_path):
     assert check.as_dict()["findings"][0]["checked_url"] == finding.checked_url
 
 
-async def test_mark_checked_accepts_new_contents(central, tmp_path, api):
+async def test_mark_checked_accepts_new_contents(central, tmp_path, api, monkeypatch):
     root = tmp_path / "l"
     lib = await _damage_once(central, root, "vf-accept")
     await worker.verify_files_now()
+    queued: list[str] = []
+
+    async def _defer(ids):
+        queued.extend(ids)
+
+    monkeypatch.setattr(worker, "defer_index_sync", _defer)
     r = await api.post(f"/api/v1/system/damaged-files/{lib.id}/checked")
     assert r.status_code == 204, r.text
+    # content_hash is in the search document
+    assert sorted(queued) == sorted(str(i.id) for i in (await _items(central, lib)).values())
     assert await _open_reports(central, lib) == []
     assert (await _items(central, lib))["a.jpg"].content_hash == full_hash(str(root / "a.jpg"))
     out = await worker.verify_files_now()
@@ -460,7 +478,7 @@ async def test_too_big_for_the_window_is_passed_over(central, tmp_path, caplog):
     assert (out.too_big, out.baseline, out.stopped) == (1, 2, False)
     assert out.too_big_examples == ["vf-huge/0-huge.bin"]
     assert "1 file too large to read in the time left: vf-huge/0-huge.bin" in caplog.text
-    assert (await _items(central, lib))["0-huge.bin"].last_verified_at is None
+    assert "0-huge.bin" not in await _checked(central, lib)
 
 
 async def test_changed_during_read_is_skipped(central, tmp_path, monkeypatch):
@@ -486,3 +504,31 @@ def test_one_run_at_a_time():
 
     assert worker.verify_files.lock == "verify-files"
     assert maintenance._deferrer(maintenance.MAINT_TASKS["verify_files"]).job.lock == "verify-files"
+
+
+async def test_a_matching_file_leaves_its_item_row_alone(central, tmp_path):
+    """Writing items for every file read would touch each of its indexes, every round."""
+    lib = await _lib(central, tmp_path / "l", "vf-quiet", {"a.jpg": b"a" * 100})
+    await _run()
+    version = select(text("xmin::text")).select_from(Item).where(Item.library_id == lib.id)
+    before = (await central.execute(version)).scalar_one()
+    assert (await _run()).matched == 1
+    assert (await central.execute(version)).scalar_one() == before
+
+
+async def test_libraries_take_turns(central, tmp_path, monkeypatch):
+    monkeypatch.setattr(fc, "BATCH", 1)
+    for name in ("vf-turn-a", "vf-turn-b"):
+        await _lib(central, tmp_path / name, name, {f"{i}.jpg": bytes([i]) * 9 for i in range(3)})
+    seen: list[str] = []
+    real = fc.read_checksum
+
+    def spy(path, **kw):
+        seen.append(os.path.basename(os.path.dirname(path)))
+        return real(path, **kw)
+
+    monkeypatch.setattr(fc, "read_checksum", spy)
+    await _run()
+    assert len(seen) == 6 and seen[0] != seen[1] and seen[2] != seen[3]
+    seen.clear()
+    assert (await _run()).matched == 6
