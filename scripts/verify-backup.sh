@@ -31,6 +31,9 @@
 #                 (default /opt/filearr, else the script's ..)
 #   PG_IMAGE      throwaway image (default postgres:18.4 — must be >= the
 #                 server the dump came from)
+#   PG_SPACE      room for the restored database (default 4g). A size such as
+#                 12g is held in memory; "disk" uses Docker's own storage on
+#                 disk instead, which is slower and has no limit of its own
 #   KEEP=1        leave the throwaway container running for inspection
 
 set -euo pipefail
@@ -45,8 +48,14 @@ fi
 SELF_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 FILEARR_DIR="${FILEARR_DIR:-$( [[ -f /opt/filearr/docker-compose.yml ]] && echo /opt/filearr || echo "$SELF_DIR" )}"
 PG_IMAGE="${PG_IMAGE:-postgres:18.4}"
+PG_SPACE="${PG_SPACE:-4g}"
 PG_USER=filearr
 PG_DB=filearr
+
+if [[ "$PG_SPACE" != "disk" && ! "$PG_SPACE" =~ ^[1-9][0-9]*[mMgG]$ ]]; then
+  echo "PG_SPACE must be a size such as 12g, or disk (got: ${PG_SPACE})" >&2
+  exit 2
+fi
 
 command -v docker >/dev/null 2>&1 || { echo "docker not found" >&2; exit 1; }
 
@@ -124,41 +133,68 @@ fi
 # 4. Real restore into a throwaway server                                      #
 # --------------------------------------------------------------------------- #
 cid=""
+restore_log=""
 cleanup() {
+  [[ -z "$restore_log" ]] || rm -f "$restore_log"
   if [[ -n "$cid" && "${KEEP:-0}" != "1" ]]; then
-    docker rm -f "$cid" >/dev/null 2>&1 || true
+    # -v: with PG_SPACE=disk the restored copy lives in an anonymous volume.
+    docker rm -f -v "$cid" >/dev/null 2>&1 || true
   elif [[ -n "$cid" ]]; then
     echo "    (KEEP=1) throwaway container left running: $cid"
+    echo "    remove it with: docker rm -f -v $cid"
   fi
 }
 trap cleanup EXIT INT TERM
 
-echo "==> starting a throwaway ${PG_IMAGE}"
-# No published port and a tmpfs data dir: nothing on the host is written, and
-# nothing can collide with the live stack's 5432.
-cid="$(docker run -d --rm \
+# No published port, so nothing can collide with the live stack's 5432. The data
+# lives in memory, or in an anonymous volume that is removed with the container.
+# No --rm: if the server dies, its log says why.
+space_args=()
+if [[ "$PG_SPACE" == "disk" ]]; then
+  echo "==> starting a throwaway ${PG_IMAGE} (data on disk)"
+else
+  echo "==> starting a throwaway ${PG_IMAGE} (data in memory, up to ${PG_SPACE})"
+  space_args=(--tmpfs "/var/lib/postgresql:rw,size=${PG_SPACE}")
+fi
+cid="$(docker run -d \
   -e POSTGRES_USER="$PG_USER" -e POSTGRES_PASSWORD=verify \
   -e POSTGRES_DB="$PG_DB" \
-  --tmpfs /var/lib/postgresql:rw,size=4g \
+  ${space_args[@]+"${space_args[@]}"} \
   "$PG_IMAGE")"
+
+# A full disk is about this test, not about the backup. Say so, and stop: the row
+# counts below would blame the dump, or pass with indexes missing.
+restore_log="$(mktemp)"
+stop_if_full() {
+  { cat "$restore_log"; docker logs "$cid" 2>&1 || true; } \
+    | grep "No space left on device" >/dev/null || return 0
+  echo "✗ NOT TESTED — the restored database did not fit. This says nothing about the backup." >&2
+  if [[ "$PG_SPACE" == "disk" ]]; then
+    echo "  Docker's storage is full. Free some space there and run the test again." >&2
+  else
+    echo "  Allow more memory:  PG_SPACE=12g $0 ${target}" >&2
+    echo "  Or use the disk:    PG_SPACE=disk $0 ${target}" >&2
+  fi
+  exit 3
+}
 
 for _ in $(seq 1 60); do
   if docker exec "$cid" pg_isready -U "$PG_USER" -d "$PG_DB" >/dev/null 2>&1; then break; fi
   sleep 1
 done
 docker exec "$cid" pg_isready -U "$PG_USER" -d "$PG_DB" >/dev/null \
-  || { note_fail "throwaway Postgres never became ready"; exit 1; }
+  || { stop_if_full; note_fail "throwaway Postgres never became ready"; exit 1; }
 
 echo "==> restoring into the throwaway server"
 # --no-owner: the throwaway has only the one role. Errors are captured rather
 # than fatal — pg_restore exits non-zero for benign "role does not exist" noise
 # on --clean, and the authoritative check is the row count below.
 if ! docker exec -i "$cid" pg_restore -U "$PG_USER" -d "$PG_DB" --no-owner --clean --if-exists \
-     < "$dump" > /tmp/filearr-verify-$$.log 2>&1; then
+     < "$dump" > "$restore_log" 2>&1; then
+  stop_if_full
   note_warn "pg_restore reported errors (see below); judging by the row counts instead"
-  tail -5 /tmp/filearr-verify-$$.log >&2 || true
+  tail -5 "$restore_log" >&2 || true
 fi
-rm -f /tmp/filearr-verify-$$.log
 
 q() { docker exec "$cid" psql -U "$PG_USER" -d "$PG_DB" -tAc "$1" 2>/dev/null | tr -d '\r'; }
 restored_items="$(q 'SELECT count(*) FROM items' || true)"

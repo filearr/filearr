@@ -58,6 +58,8 @@ class Finding:
     since: datetime | None = None
     #: A finding that stays until someone marks this ``change_warnings`` row as checked.
     warning_id: str | None = None
+    #: Where "Mark as checked" posts to (relative to /api/v1), when it has the button.
+    checked_url: str | None = None
 
 
 @dataclass
@@ -87,6 +89,7 @@ class Check:
                     "detail": f.detail,
                     "since": f.since.isoformat() if f.since else None,
                     "warning_id": f.warning_id,
+                    "checked_url": f.checked_url,
                 }
                 for f in sorted(self.findings, key=lambda f: -_SEVERITY[f.status])
             ],
@@ -265,11 +268,67 @@ async def check_changes(session: AsyncSession, now: datetime) -> Check:
             *describe(name, w.facts),
             w.created_at,
             str(w.id),
+            f"/system/change-warnings/{w.id}/checked",
         )
         for w, name in rows
     ]
     summary = "Waiting for someone to look." if found else "No scan found very many at once."
     return Check("changes", "Unusual changes", summary, found)
+
+
+#: Paths shown per library on the Health page.
+DAMAGE_EXAMPLES = 5
+
+
+async def check_damage(session: AsyncSession, now: datetime) -> Check:
+    from filearr.alerts.ops import file_damage_message
+    from filearr.models import DamagedFile, Item, ItemStatus, Library
+
+    checked = (
+        await session.execute(select(func.count()).where(Library.verify_files.is_(True)))
+    ).scalar_one()
+    if not checked:
+        return Check("damage", "Changed file contents", "No library is checked.")
+    rows = (
+        await session.execute(
+            select(Library.id, Library.name, DamagedFile.rel_path, DamagedFile.found_at)
+            .join(DamagedFile, DamagedFile.library_id == Library.id)
+            # A new size or date: someone edited the file, and the scan takes over.
+            .join(Item, (Item.id == DamagedFile.item_id)
+                  & (Item.size == DamagedFile.size) & (Item.mtime == DamagedFile.mtime))
+            .where(
+                DamagedFile.checked_at.is_(None),
+                Library.verify_files.is_(True),
+                Item.status == ItemStatus.active,
+            )
+            .order_by(Library.name, DamagedFile.rel_path)
+        )
+    ).all()
+    by_lib: dict = {}
+    for lib_id, name, rel, found_at in rows:
+        entry = by_lib.setdefault(lib_id, {"name": name, "paths": [], "since": found_at})
+        entry["paths"].append(rel)
+        entry["since"] = min(entry["since"], found_at)
+    found = []
+    for lib_id, e in by_lib.items():
+        shown = e["paths"][:DAMAGE_EXAMPLES]
+        more = len(e["paths"]) - len(shown)
+        detail = "\n".join(shown) + (f"\nand {more:,} more" if more else "")
+        detail += (
+            "\nRestore a good copy and the next check clears this, or mark as checked "
+            "to accept the new contents."
+        )
+        found.append(
+            Finding(
+                PROBLEM,
+                file_damage_message(len(e["paths"]), [e["name"]]),
+                detail,
+                e["since"],
+                checked_url=f"/system/damaged-files/{lib_id}/checked",
+            )
+        )
+    summary = "Waiting for someone to look." if found else "No changed contents found."
+    return Check("damage", "Changed file contents", summary, found)
 
 
 async def check_files(session: AsyncSession, now: datetime) -> Check:
@@ -556,6 +615,7 @@ CHECKS: list[tuple[str, str, CheckFn]] = [
     ("storage", "Storage", check_storage),
     ("backups", "Backups", check_backups),
     ("files", "File reading", check_files),
+    ("damage", "Changed file contents", check_damage),
     ("alerts", "Alerts", check_alerts),
     ("keys", "Encryption keys", check_keys),
 ]

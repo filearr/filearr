@@ -465,6 +465,10 @@
             oninput={(e) => trackBadInput("change_limit_pct", e.currentTarget)}
             onchange={(e) => trackBadInput("change_limit_pct", e.currentTarget)} />
         </Field>
+        <Checkbox
+          label="Check file contents"
+          description="Re-reads every file now and then and warns when its contents changed but its date did not. Slow on large libraries."
+          bind:checked={draft.verify_files} />
       {/if}
     </section>
 

@@ -126,6 +126,7 @@ is the number of findings: red when something is not working, yellow when it can
 | Storage | a disk is below its free-space limit |
 | Backups | there is none, a scheduled one was not made, or the newest is over a week old |
 | File reading | 1 % or more of a library's files (and at least 100) could not be read |
+| Changed file contents | a file's contents changed while its size and date did not (only libraries that are [checked](#check-file-contents)) |
 | Alerts | nobody is told about failed scans, low disk space or offline agents, or alerts could not be delivered |
 | Encryption keys | a key no longer matches the stored data |
 
@@ -156,11 +157,44 @@ overwrite good copies. The library keeps the missing files listed, so you can se
 Once you know the reason, choose **Mark as checked**.
 
 **Limits.** Filearr warns; it cannot stop anything, as it only reads your files. It notices at
-the next scan. It does not see a change that keeps a file's size and modified date. Libraries
-that belong to an agent are not checked.
+the next scan. It does not see a change that keeps a file's size and modified date; for that, see
+[Check file contents](#check-file-contents). Libraries that belong to an agent are not checked.
 
 Set the percentage, or turn the warning off with 0, under **Libraries → Edit → Warn when this
 much changes at once**.
+
+### Check file contents {#check-file-contents}
+
+A scan sees only a file's size and modified date. A disk that loses a few bits, or a program
+that rewrites a file and puts the old date back, changes neither. Unraid's parity does not
+catch this either on XFS disks: it cannot tell which copy is right.
+
+Switch on **Libraries → Edit → Check file contents** for the libraries you cannot get back
+from elsewhere, such as photos and documents. A job then reads their files in full every
+night and compares each with its stored checksum: files never read first, then those read
+longest ago.
+
+| The file | What happens |
+|---|---|
+| has no checksum yet | the one read now is stored. The first round only records. |
+| reads the same | the date of the check is kept |
+| reads differently | it is shown on the Health page under **Changed file contents** |
+| has a new size or date | it is left to the next scan |
+
+**What to do.** Open the file. If it is damaged, restore a good copy from your backup: the next
+check finds the old contents again and the warning goes away by itself. If a program changed
+it on purpose, choose **Mark as checked**; the new contents then count as correct.
+
+**How long a round takes.** Each night's run stops after 3 hours and reads at most 50 MB/s,
+about 500 GB a night. 2 TB of photos take 4 nights; 135 TB would take most of a year, which is
+why the check is per library and off by default. Change the time on the Jobs page (**Check
+file contents**, 01:00), and the limits with `FILEARR_VERIFY_HOURS` and
+`FILEARR_VERIFY_RATE_MBPS` (0 = as fast as the disks go). The job pauses in maintenance mode. A file
+too large to read in the time that is left waits for the next night; the log (**Jobs → Logs**)
+names it, so one that never fits in a night does not go unnoticed.
+
+**Limits.** Filearr only reads your files and cannot repair them. Libraries that belong to an
+agent are not checked here. A change shows only from the second reading of a file on.
 
 ## Maintenance schedules (Jobs page) {#maintenance-schedules}
 
@@ -1511,7 +1545,8 @@ If you already have an offsite job that copies a folder, point it at the backup 
 - A bundle from `scripts/backup.sh` contains secrets. Encrypt it at the destination, and run
   the copy as a user who may read files with mode `0600`.
 - Filearr cannot see your offsite copy, so let the sync job itself warn you when it fails.
-- Now and then, fetch one back and run `scripts/verify-backup.sh` on it.
+- Now and then, fetch one back and run `scripts/verify-backup.sh` on it. A large catalog
+  needs [more room](#verify-space).
 
 ### Restore {#restoring}
 
@@ -1525,6 +1560,8 @@ BUNDLE=/path/to/backups/filearr-YYYYmmddTHHMMSSZ
 #    counts items, and compares the key fingerprints against this deployment.
 #    Do this before you tear anything down.
 bash scripts/verify-backup.sh "$BUNDLE"
+
+#    Large catalog: put PG_SPACE=disk in front (see "Room for the test" below).
 
 # 2. SECRETS BEFORE DATA. FILEARR_SECRET_KEY must be the ORIGINAL value or every
 #    encrypted alert-channel secret in the dump is lost — with no error at any
@@ -1563,6 +1600,20 @@ the Admin dashboard. Confirm it is silent before you consider the restore done.
 new root cannot validate the certificates the old one issued, and the agents'
 existing certificates are unrecoverable. Budget for that up front rather than
 discovering it when the fleet goes dark.
+
+### Room for the test {#verify-space}
+
+`scripts/verify-backup.sh` restores into memory by default, up to 4 GB. A large catalog
+does not fit: the script then stops with **NOT TESTED**, which says nothing about the
+backup itself. Give it more room with `PG_SPACE`:
+
+```bash
+PG_SPACE=disk scripts/verify-backup.sh "$BUNDLE"   # on disk: slower, no limit of its own
+PG_SPACE=12g  scripts/verify-backup.sh "$BUNDLE"   # in memory, up to 12 GB
+```
+
+On a server that also runs Filearr, prefer `disk`: the memory is taken from everything
+else running there. The test copy is deleted when the script ends.
 
 ### The secret-key mismatch warning {#secret-key-mismatch}
 

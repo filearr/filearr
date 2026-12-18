@@ -98,6 +98,8 @@ AGENT_CERT_RULE_NAME = "System: agent certificate expiring"
 AGENT_VERIFY_RULE_NAME = "System: agent verification mismatch"
 PERMISSION_CHANGE_RULE_NAME = "System: permission change"
 MASS_CHANGE_RULE_NAME = "System: unusual changes"
+FILE_DAMAGE_EVENT = "file_damage"
+FILE_DAMAGE_RULE_NAME = "System: changed file contents"
 
 # Rolling per-library extract-error samples for the spike detector: a list of
 # (sampled_at, {library_id: total_error_count}). Module-level so it persists
@@ -176,6 +178,12 @@ async def seed_system_alert_rules(session_factory=None) -> None:
         {
             "name": MASS_CHANGE_RULE_NAME,
             "event_types": [MASS_CHANGE_EVENT],
+            "threshold_count": None,
+            "threshold_window_s": None,
+        },
+        {
+            "name": FILE_DAMAGE_RULE_NAME,
+            "event_types": [FILE_DAMAGE_EVENT],
             "threshold_count": None,
             "threshold_window_s": None,
         },
@@ -862,6 +870,46 @@ async def emit_mass_change(session, *, library, run_id, facts: dict, now: dateti
                 "changed": facts["changed"],
                 "gone": facts["gone"],
                 "message": message,
+            },
+            occurred_at=now,
+        )
+        .on_conflict_do_nothing()
+        .returning(AlertEvent.id)
+    )
+    inserted = (await session.execute(stmt)).first() is not None
+    await session.commit()
+    return inserted
+
+
+def file_damage_message(count: int, libraries: list[str]) -> str:
+    noun = "file" if count == 1 else "files"
+    return f"{count} {noun} in {', '.join(libraries)} changed without a new date"
+
+
+async def emit_file_damage(
+    session, *, count: int, libraries: list[str], run_key: str, now: datetime
+) -> bool:
+    """One alert per file-check run that found new changed contents. No-op (``False``)
+    when the rule is off."""
+    rule = await _first_enabled_system_rule(session, FILE_DAMAGE_EVENT)
+    if rule is None:
+        return False
+    names = [sanitize_error(n) for n in libraries]
+    stmt = (
+        pg_insert(AlertEvent)
+        .values(
+            rule_id=rule.id,
+            item_id=None,
+            library_id=None,
+            event_type=FILE_DAMAGE_EVENT,
+            dedup_key=compute_dedup_key(FILE_DAMAGE_EVENT, "all", str(rule.id)) + f":{run_key}",
+            payload={
+                "event_type": FILE_DAMAGE_EVENT,
+                "rule_name": rule.name,
+                "count": count,
+                "libraries": names,
+                "message": file_damage_message(count, names)
+                + ". The Health page lists them.",
             },
             occurred_at=now,
         )

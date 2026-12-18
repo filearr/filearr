@@ -184,6 +184,9 @@ class Library(Base):
     #: Share of the library (percent) that may change or vanish in one scan before it
     #: is called unusual; 0 = never, NULL = ``change_watch.DEFAULT_LIMIT_PCT``.
     change_limit_pct: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: Re-read files now and then and compare them with their checksum
+    #: (``filearr.file_check``). Never for agent libraries.
+    verify_files: Mapped[bool] = mapped_column(server_default=text("false"))
     # Scan-accounting opt-in: enumerate PRUNED subtrees (cheap scandir count, no
     # stat/ingest) so `seen + excluded + pruned_files` reconciles exactly with the
     # on-disk file count. Default false because that pass costs a full directory
@@ -256,6 +259,8 @@ class Item(Base):
         Index("ix_items_file_group", "file_group"),
         Index("ix_items_status", "status"),
         Index("ix_items_quick_hash", "quick_hash"),
+        # The order in which file_check reads a library: never checked, then oldest.
+        Index("ix_items_verify_order", "library_id", "last_verified_at", "id"),
         # Copy counts run on every page of search results.
         Index(
             "ix_items_content_hash",
@@ -819,6 +824,42 @@ class ChangeWarning(Base):
         DateTime(timezone=True), server_default=text("now()")
     )
     checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class DamagedFile(Base):
+    """A file whose contents no longer match its checksum while its size and date did
+    not change (``filearr.file_check``). At most one open row per item."""
+
+    __tablename__ = "damaged_files"
+    __table_args__ = (
+        Index(
+            "uq_damaged_files_open",
+            "item_id",
+            unique=True,
+            postgresql_where=text("checked_at IS NULL"),
+        ),
+        Index("ix_damaged_files_library", "library_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("uuidv7()")
+    )
+    item_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("items.id", ondelete="CASCADE"))
+    library_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("libraries.id", ondelete="CASCADE"))
+    rel_path: Mapped[str] = mapped_column(Text)
+    stored_hash: Mapped[str] = mapped_column(Text)
+    found_hash: Mapped[str] = mapped_column(Text)
+    #: Size and date the file had when it was right: a new one means it was edited.
+    size: Mapped[int] = mapped_column(BigInteger)
+    mtime: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    #: When the alert for this report went out (or was not wanted).
+    alerted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    found_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()")
+    )
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Who accepted the new contents, or ``matched again``.
+    checked_by: Mapped[str | None] = mapped_column(Text)
 
 
 class ScanRun(Base):

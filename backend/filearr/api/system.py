@@ -423,6 +423,8 @@ class HealthFindingOut(BaseModel):
     since: datetime | None
     #: Set when it stays until ``POST /system/change-warnings/{id}/checked``.
     warning_id: uuid.UUID | None = None
+    #: Where "Mark as checked" posts to, relative to /api/v1.
+    checked_url: str | None = None
 
 
 class HealthCheckOut(BaseModel):
@@ -486,6 +488,49 @@ async def change_warning_checked(
         details = {"library_id": str(row.library_id), "severity": row.severity}
         await session.commit()
         await audit.emit(audit.CHANGE_WARNING_CHECKED, request=request, details=details)
+    _health_cache.expire()
+
+
+@router.post(
+    "/system/damaged-files/{library_id}/checked",
+    status_code=204,
+    dependencies=[Depends(require_scope("admin"))],
+)
+async def damaged_files_checked(
+    library_id: uuid.UUID, request: Request, session: AsyncSession = Depends(get_session)
+) -> None:
+    """Someone looked at the files whose contents changed in this library and accepts
+    them as they are now: their new checksum becomes the one to compare with."""
+    from sqlalchemy import select, update
+
+    from filearr import audit
+    from filearr.models import DamagedFile, Item
+
+    rows = (
+        await session.execute(
+            select(DamagedFile)
+            .where(DamagedFile.library_id == library_id, DamagedFile.checked_at.is_(None))
+            .with_for_update()
+        )
+    ).scalars().all()
+    if rows:
+        now = datetime.now(UTC)
+        who = str(getattr(request.state, "actor", None) or "admin")
+        for row in rows:
+            # Only where the file is as it was reported; after an edit the scan's
+            # checksum is the newer one.
+            await session.execute(
+                update(Item)
+                .where(Item.id == row.item_id, Item.size == row.size, Item.mtime == row.mtime)
+                .values(content_hash=row.found_hash)
+            )
+            row.checked_at, row.checked_by = now, who
+        await session.commit()
+        await audit.emit(
+            audit.DAMAGED_FILES_CHECKED,
+            request=request,
+            details={"library_id": str(library_id), "count": len(rows)},
+        )
     _health_cache.expire()
 
 

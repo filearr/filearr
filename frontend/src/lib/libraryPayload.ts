@@ -76,6 +76,7 @@ export interface LibraryDraft {
   expose_gps: boolean;
   count_pruned_files: boolean;
   change_limit_pct: number | null;
+  verify_files: boolean;
   /** Display units (see OVERRIDE_FIELDS); null = blank. */
   extract_overrides: Record<string, number | null>;
   /** Number inputs whose DOM `validity.badInput` is set: an unparseable entry
@@ -105,6 +106,7 @@ export interface LibraryPayload {
   expose_gps?: boolean;
   count_pruned_files?: boolean;
   change_limit_pct?: number | null;
+  verify_files?: boolean;
 }
 
 export type FieldErrors = Record<string, string>;
@@ -144,6 +146,7 @@ export function draftFromLibrary(library: Library | null): LibraryDraft {
       expose_gps: false,
       count_pruned_files: false,
       change_limit_pct: null,
+      verify_files: false,
       extract_overrides,
       bad_input: [],
     };
@@ -169,6 +172,7 @@ export function draftFromLibrary(library: Library | null): LibraryDraft {
     expose_gps: library.expose_gps,
     count_pruned_files: library.count_pruned_files,
     change_limit_pct: library.change_limit_pct ?? null,
+    verify_files: library.verify_files ?? false,
     extract_overrides,
     bad_input: [],
   };
@@ -276,6 +280,7 @@ function normaliseOriginal(l: Library): Required<LibraryPayload> {
     expose_gps: l.expose_gps,
     count_pruned_files: l.count_pruned_files,
     change_limit_pct: l.change_limit_pct ?? null,
+    verify_files: l.verify_files ?? false,
   };
 }
 
@@ -319,6 +324,7 @@ export function buildLibraryPayload(draft: LibraryDraft, original?: Library | nu
     expose_gps: draft.expose_gps,
     count_pruned_files: draft.count_pruned_files,
     change_limit_pct,
+    verify_files: draft.verify_files,
   };
 
   if (!original) {

@@ -44,6 +44,7 @@ function lib(over: Partial<Library> = {}): Library {
     expose_gps: false,
     count_pruned_files: false,
     change_limit_pct: null,
+    verify_files: false,
     enabled: true,
     last_scan: null,
     last_scoped_scan: null,
@@ -394,4 +395,15 @@ test("the change limit: blank is the default, 0 is off, the rest is refused", ()
   assert.equal(limit(35), 35);
   for (const bad of [101, -1, 2.5]) assert.match(String(limit(bad)), /0 to 100/);
   assert.match(String(limit(null, ["change_limit_pct"])), /0 to 100/);
+});
+
+test("check file contents: off for a new library, sent only when it changes", () => {
+  assert.equal(draftFromLibrary(null).verify_files, false);
+  assert.equal(okPayload(buildLibraryPayload(newDraft({ verify_files: true }))).verify_files, true);
+  const photos = lib({ verify_files: true });
+  const draft = draftFromLibrary(photos);
+  assert.equal(draft.verify_files, true);
+  assert.equal("verify_files" in okPayload(buildLibraryPayload(draft, photos)), false);
+  const off = okPayload(buildLibraryPayload({ ...draft, verify_files: false }, photos));
+  assert.equal(off.verify_files, false);
 });

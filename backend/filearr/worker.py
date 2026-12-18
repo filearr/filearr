@@ -1440,6 +1440,42 @@ async def backfill_content_hashes(timestamp: int) -> dict:
     return await backfill_content_hashes_now()
 
 
+async def verify_files_now() -> dict:
+    """Check file contents once (``filearr.file_check``) and alert on new findings."""
+    from datetime import UTC, datetime
+
+    from filearr import file_check
+
+    settings = get_settings()
+    try:
+        out = await file_check.run(
+            hours=settings.verify_hours,
+            rate_mbps=settings.verify_rate_mbps,
+            now=datetime.now(UTC),
+        )
+    finally:
+        # Also after a failed run: what it found is already stored.
+        await file_check.alert_new()
+    return out.as_dict()
+
+
+# Scheduled by maintenance_tick (registry default "0 1 * * *" in filearr.maintenance).
+@proc_app.task(
+    queue="maintenance",
+    name="filearr.worker.verify_files",
+    queueing_lock="verify-files",  # no retry: tomorrow's run continues where this stopped
+    lock="verify-files",  # one run at a time, also with "Run now"
+)
+async def verify_files(timestamp: int) -> dict:
+    """Re-read files in libraries with "Check file contents" switched on. Skipped
+    under maintenance mode: it is sustained disk and network reading."""
+    from filearr import maintmode
+
+    if await maintmode.is_active_standalone():
+        return {"status": "skipped", "reason": "maintenance_mode", "checked": 0}
+    return await verify_files_now()
+
+
 # --- LDAP-T1: AD/LDAP directory sync + SID reconciliation --------------------
 # Enumerate the directory (users + groups), upsert directory_objects, tombstone
 # objects gone from AD, then RECONCILE: every SID an agent pushed into a

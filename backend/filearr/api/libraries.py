@@ -453,6 +453,8 @@ async def update_library(
             "this library is owned by a remote agent; scan scheduling and watch "
             "mode do not apply to replicated content",
         )
+    if library.source_agent_id is not None and fields.get("verify_files"):
+        raise HTTPException(422, "Agent libraries are checked by their agent.")
     _validate_schedule_fields(eff_cron, eff_watch, eff_root)
     # W8-B taxonomy-gating fields are NOT NULL; coerce an explicit null to [] (the
     # documented "clear all / include everything" value).

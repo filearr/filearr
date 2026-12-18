@@ -760,6 +760,10 @@ class Settings(BaseSettings):
     # 0 = unthrottled). Opt-in maintenance task, no default schedule.
     hash_backfill_max_bytes: int = 20 * 1024**3
     hash_backfill_rate_mbps: float = 50.0
+    # Checking file contents (filearr.file_check): each nightly run stops after this
+    # many hours and reads at most this many MB/s (0 = no limit).
+    verify_hours: float = 3.0
+    verify_rate_mbps: float = 50.0
 
     # --- P3-T1: on-demand cryptographic digests (MD5/SHA-256) ---------------
     # POST /api/v1/items/{id}/digests streams the file ONCE and caches the hex

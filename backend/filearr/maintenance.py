@@ -269,6 +269,19 @@ _SPECS: tuple[MaintTaskSpec, ...] = (
         category="integrity", default_cron=None,
         lock="backfill-content-hashes", editable=True,
     ),
+    MaintTaskSpec(
+        key="verify_files",
+        task_name="filearr.worker.verify_files",
+        title="Check file contents",
+        description=(
+            "Re-reads files in libraries with Check file contents switched on and "
+            "compares them with their checksum. Stops after FILEARR_VERIFY_HOURS, "
+            "reads at most FILEARR_VERIFY_RATE_MBPS. Does nothing when no library is "
+            "switched on."
+        ),
+        category="integrity", default_cron="0 1 * * *",
+        lock="verify-files", editable=True,
+    ),
     # LDAP-T1: AD/LDAP directory sync — enumerate users/groups and reconcile the
     # SIDs agents pushed in permission snapshots into named identities +
     # group-membership expansion. Default daily off-peak (03:40, clear of the
@@ -529,6 +542,8 @@ def _deferrer(spec: MaintTaskSpec):
         kwargs["lock"] = "search-index-rebuild"  # index_sync.REBUILD_LOCK
     if spec.key == "embed_missing":
         kwargs["lock"] = "embed-missing"  # as on the task: one run at a time
+    if spec.key == "verify_files":
+        kwargs["lock"] = "verify-files"
     if spec.key == "rebuild_index":
         kwargs["priority"] = get_settings().index_priority
     elif spec.key in ("embed_missing", "chunk_missing", "rebuild_chunks_index"):

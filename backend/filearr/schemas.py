@@ -129,6 +129,8 @@ class _LibraryFields(BaseModel):
     # Percent of the library that may change or vanish in one scan before a warning;
     # 0 = never warn, null = the default (20).
     change_limit_pct: int | None = None
+    # Re-read files now and then and compare them with their checksum (not for agents).
+    verify_files: bool = False
     # Per-library extraction-limit overrides: allow-listed Settings keys
     # (timeouts + size/decompression ceilings) overlaid onto the global config
     # for this library's extract jobs. None = global settings.
@@ -186,6 +188,7 @@ class LibraryUpdate(BaseModel):
     expose_gps: bool | None = None
     count_pruned_files: bool | None = None
     change_limit_pct: int | None = Field(default=None, ge=0, le=100)
+    verify_files: bool | None = None
     extract_overrides: dict[str, float] | None = None
     enabled: bool | None = None
 

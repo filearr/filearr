@@ -98,6 +98,7 @@ flooding your phone.
 | System: agent certificate expiring | an agent reports that it cannot renew its certificate and less than `FILEARR_AGENT_CERT_ALERT_SECONDS` (12 h) is left on it, after which it goes offline; recovery event when it renews | — |
 | System: agent verification mismatch | an agent `stat_check`/`rehash_check` reports a hosted item gone or changed versus the catalog | — |
 | System: unusual changes | a scan finds very many files renamed, unreadable, changed or gone at once — see [Operations → Unusual changes](operations.md#unusual-changes) | the limit, per library |
+| System: changed file contents | the nightly check finds files whose contents changed while their size and date did not; one alert per run, only for newly found files — see [Operations → Check file contents](operations.md#check-file-contents) | `FILEARR_VERIFY_HOURS`, `FILEARR_VERIFY_RATE_MBPS` |
 | System: permission change | a re-inventoried path's permissions differ from its previous snapshot (ACEs added/removed/modified, owner/group changed) — see [Reports → Permission drift](reports.md#permission-drift) | — |
 
 Only the channels, enabled flag, throttle/timings and inhibition are editable

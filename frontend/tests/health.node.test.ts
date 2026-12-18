@@ -5,7 +5,7 @@ import type { HealthCheck, HealthReport, HealthStatus } from "../src/lib/api.ts"
 import { attentionList, headline, navBadge, placeFor, statusLabel } from "../src/lib/health.ts";
 import { routeFromHash } from "../src/lib/routes.ts";
 
-const finding = (status: HealthStatus, text: string) => ({ status, text, detail: "", since: null, warning_id: null });
+const finding = (status: HealthStatus, text: string) => ({ status, text, detail: "", since: null, warning_id: null, checked_url: null });
 const check = (key: string, status: HealthStatus, findings: HealthCheck["findings"] = []): HealthCheck => ({
   key, title: key, status, summary: "", findings,
 });

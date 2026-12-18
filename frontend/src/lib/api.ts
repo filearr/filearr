@@ -651,6 +651,8 @@ export interface Library {
   count_pruned_files: boolean;
   /** Percent that may change in one scan before a warning; 0 = off, null = 20. */
   change_limit_pct: number | null;
+  /** Re-read files now and then and compare them with their checksum. */
+  verify_files: boolean;
   enabled: boolean;
   last_scan: LastScan | null;
   last_scoped_scan: LastScan | null;
@@ -962,6 +964,7 @@ export const createLibrary = (body: {
   expose_gps?: boolean;
   count_pruned_files?: boolean;
   change_limit_pct?: number | null;
+  verify_files?: boolean;
 }) => request<Library>("/libraries", { method: "POST", body: JSON.stringify(body) });
 
 // Partial update (scan_cron / watch_mode edits are re-validated server-side; a
@@ -988,6 +991,7 @@ export const updateLibrary = (
     expose_gps: boolean;
     count_pruned_files: boolean;
     change_limit_pct: number | null;
+    verify_files: boolean;
     enabled: boolean;
   }>,
 ) => request<Library>(`/libraries/${id}`, { method: "PATCH", body: JSON.stringify(patch) });
@@ -2153,8 +2157,10 @@ export interface HealthFinding {
   text: string;
   detail: string;
   since: string | null;
-  /** Stays until markChangesChecked(). */
+  /** A warning about unusual changes; stays until marked as checked. */
   warning_id: string | null;
+  /** Where "Mark as checked" posts to; set when the finding has the button. */
+  checked_url: string | null;
 }
 
 export interface HealthCheck {
@@ -2176,9 +2182,9 @@ export interface HealthReport {
 export const getHealth = (refresh = false, signal?: AbortSignal) =>
   request<HealthReport>(`/system/health-checks${refresh ? "?refresh=true" : ""}`, { signal });
 
-/** Someone looked at a warning about unusual changes (admin). */
-export const markChangesChecked = async (warningId: string): Promise<void> => {
-  await send("POST", `/system/change-warnings/${warningId}/checked`, { expect: "none" });
+/** Someone looked at a finding with a "Mark as checked" button (admin). */
+export const markFindingChecked = async (url: string): Promise<void> => {
+  await send("POST", url, { expect: "none" });
 };
 
 export interface AlertEventSummary {

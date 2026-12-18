@@ -368,6 +368,18 @@ Nothing to do if every user of your Filearr is an admin.
 - For a library whose files are replaced all the time, such as camera recordings, raise the
   limit or set it to 0 in the library's settings.
 
+## Upgrading: check file contents {#release-check-file-contents}
+
+- **New: Filearr can read files again and warn when their contents changed** while size and
+  date did not. Off by default. Switch it on per library under **Libraries → Edit → Check
+  file contents**. See [Check file contents](../operations.md#check-file-contents).
+- The first start adds an index on `items`, which takes a moment on a large catalog.
+- To be told, turn on the rule **System: changed file contents** on the Alerts page and give
+  it a channel.
+- API: Health findings carry `checked_url`, where **Mark as checked** posts to.
+- `scripts/verify-backup.sh` takes `PG_SPACE=disk` (or a size such as `12g`) when a backup
+  does not fit in the default 4 GB of memory. See [Room for the test](../operations.md#verify-space).
+
 ## Migration behavior (Alembic)
 
 The bootstrap, `scripts/init_db.py`, is **idempotent** and handles every state:
