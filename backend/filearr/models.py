@@ -281,6 +281,14 @@ class Item(Base):
                 " AND NOT metadata ? '_chunks_fp'"
             ),
         ),
+        # Files still to be embedded for semantic search (tasks.embed).
+        Index(
+            "ix_items_needs_embedding",
+            "id",
+            postgresql_where=text(
+                "status = 'active' AND (metadata ->> '_embedding_fp') IS NULL"
+            ),
+        ),
         Index("ix_items_tags", "tags", postgresql_using="gin"),
         Index("ix_items_sidecar_of", "sidecar_of"),
         # §27: hardlink-group lookups only ever scan rows that CAN be in a group

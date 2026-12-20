@@ -382,6 +382,15 @@ Nothing to do if every user of your Filearr is an admin.
 - `scripts/verify-backup.sh` takes `PG_SPACE=disk` (or a size such as `12g`) when a backup
   does not fit in the default 4 GB of memory. See [Room for the test](../operations.md#verify-space).
 
+## Upgrading: quicker error counts and embedding checks {#release-catalog-lookups}
+
+- On large catalogs the count of unreadable files could time out. Health then showed **File
+  reading** as not checked, and the alert job kept the database busy every minute. It is now
+  counted one library at a time.
+- The job that looks for files missing from semantic search uses an index instead of reading
+  every file's metadata. The first start builds that index, which can take a few minutes on
+  a large catalog; scans can keep writing meanwhile.
+
 ## Migration behavior (Alembic)
 
 The bootstrap, `scripts/init_db.py`, is **idempotent** and handles every state:

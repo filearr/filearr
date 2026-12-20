@@ -175,17 +175,14 @@ async def extract_error_count(session: AsyncSession, library_id: str) -> int:
 async def extract_error_counts_by_library(session: AsyncSession) -> dict[str, int]:
     """Library_id -> extract-error count for every library that has any.
 
-    One grouped aggregate over an indexed predicate; libraries with zero
-    errors are simply absent from the map (callers default to 0).
+    Libraries with zero errors are simply absent from the map (callers default to
+    0). Counted library by library: one GROUP BY over all items took over 10 s
+    on the live server (and the alert pump asks every minute), while one library's
+    count comes from ``ix_items_extract_error`` in well under a second.
     """
-    rows = await session.execute(
-        text(
-            "SELECT library_id::text AS lib, count(*) AS n FROM items "
-            "WHERE status = 'active' AND metadata ? '_extract_error' "
-            "GROUP BY library_id"
-        )
-    )
-    return {lib: int(n) for lib, n in rows.all()}
+    libraries = (await session.execute(text("SELECT id::text FROM libraries"))).scalars().all()
+    counts = {lib: await extract_error_count(session, lib) for lib in libraries}
+    return {lib: n for lib, n in counts.items() if n}
 
 
 async def failing_items(

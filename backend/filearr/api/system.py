@@ -296,7 +296,7 @@ async def stats(
     # read over procrastinate_jobs; cheap, read-only). Exposes extract backlog
     # depth + done/failed counts so operators can watch a large scan drain.
     queues = await section("queues", queue_snapshot(session), {"queues": {}, "extract": {}})
-    # T11: live per-library extraction-error counts (single GIN-indexed aggregate
+    # T11: live per-library extraction-error counts (one indexed count each
     # over items.metadata ? '_extract_error'). Authoritative, cheap, read-only.
     errors_by_lib = await section("extract_errors", extract_error_counts_by_library(session), {})
     # P9-T7/T8: live Meili health + projection drift (postgres active count vs

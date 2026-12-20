@@ -568,6 +568,43 @@ async def test_embed_missing_caps_and_skips_current(db, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_embed_missing_finds_every_kind_of_outdated_vector(db, monkeypatch):
+    """No fingerprint, an empty one, and another model's on either side of the
+    current one in sort order; never the current one or a deleted file."""
+    import filearr.tasks.embed as embed_task
+
+    s = get_settings()
+    monkeypatch.setattr(s, "semantic_enabled", True)
+    monkeypatch.setattr(s, "embed_model", "m")
+    monkeypatch.setattr(s, "embed_dim", DIM)
+    monkeypatch.setattr(s, "embed_backfill_batch", 50)
+    monkeypatch.setattr(embed_task, "SessionLocal", db)
+    fp = embedder_fingerprint(s.embedder_config)
+    recorded: list = []
+
+    class _Deferrer:
+        async def batch_defer_async(self, *jobs):
+            recorded.extend(j["item_id"] for j in jobs)
+
+    monkeypatch.setattr(embed_task.proc_app, "configure_task", lambda *a, **k: _Deferrer())
+    lib = await _mk_lib(db)
+    want = {
+        str(await _mk_item(db, lib, "none.pdf")),
+        str(await _mk_item(db, lib, "null.pdf", meta={FINGERPRINT_KEY: None})),
+        str(await _mk_item(db, lib, "low.pdf", meta={FINGERPRINT_KEY: "!"})),
+        str(await _mk_item(db, lib, "high.pdf", meta={FINGERPRINT_KEY: "~~~~"})),
+    }
+    await _mk_item(db, lib, "cur.pdf", meta={EMBEDDING_KEY: VEC, FINGERPRINT_KEY: fp})
+    gone = await _mk_item(db, lib, "gone.pdf")
+    async with db() as sess:
+        (await sess.get(Item, gone)).status = ItemStatus.missing
+        await sess.commit()
+
+    assert await embed_task.embed_missing() == 4
+    assert set(recorded) == want
+
+
+@pytest.mark.asyncio
 async def test_embed_item_skips_an_already_current_item(db, monkeypatch):
     """The scheduled backfill can re-select an item whose queued embed has not
     run yet; the duplicate must not pay a second inference."""

@@ -26,7 +26,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from sqlalchemy import or_, select, text
+from sqlalchemy import select, text
 
 from filearr.config import get_settings
 from filearr.db import SessionLocal
@@ -42,6 +42,27 @@ from filearr.models import Item, ItemStatus
 from filearr.worker import proc_app
 
 logger = logging.getLogger(__name__)
+
+# Literal SQL that must repeat the WHERE of ix_items_needs_embedding and
+# ix_items_embedding_fp, or Postgres reads every item's metadata instead (104 s per
+# run on the live catalog, every 10 minutes, with nothing to find).
+if FINGERPRINT_KEY != "_embedding_fp":
+    raise RuntimeError("embed SQL literals are out of sync with FINGERPRINT_KEY")
+_NEVER_EMBEDDED_SQL = text(
+    "SELECT id FROM items WHERE status = 'active'"
+    " AND (metadata ->> '_embedding_fp') IS NULL ORDER BY id LIMIT :cap"
+)
+# "Not equal" cannot use an index; "before or after" can. Each half is sorted by the
+# index key so that it stops at the limit.
+_OTHER_MODEL_SQL = text(
+    " UNION ALL ".join(
+        "(SELECT id FROM items WHERE status = 'active' AND metadata ? '_embedding_fp'"
+        f" AND (metadata ->> '_embedding_fp') {op} :fp"
+        " ORDER BY metadata ->> '_embedding_fp' LIMIT :cap)"
+        for op in ("<", ">")
+    )
+    + " LIMIT :cap"
+)
 
 
 @proc_app.task(queue="embed", name="filearr.tasks.embed.embed_item", retry=2)
@@ -133,24 +154,11 @@ async def embed_missing() -> int:
                 "embed_missing: %d embed_item job(s) still queued; skipping", outstanding
             )
             return 0
-        rows = (
-            (
-                await session.execute(
-                    select(Item.id)
-                    .where(
-                        Item.status == ItemStatus.active,
-                        or_(
-                            ~Item.metadata_.has_key(FINGERPRINT_KEY),
-                            Item.metadata_[FINGERPRINT_KEY].astext != fp,
-                        ),
-                    )
-                    .order_by(Item.id)
-                    .limit(cap)
-                )
-            )
-            .scalars()
-            .all()
-        )
+        rows = list((await session.execute(_NEVER_EMBEDDED_SQL, {"cap": cap})).scalars())
+        if len(rows) < cap:
+            rows += (
+                await session.execute(_OTHER_MODEL_SQL, {"fp": fp, "cap": cap - len(rows)})
+            ).scalars()
     deferrer = proc_app.configure_task(
         "filearr.tasks.embed.embed_item",
         queue=settings.queue_embed,

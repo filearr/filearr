@@ -304,6 +304,84 @@ async def test_semantic_index_matches_query_predicates(client, pg_uri):
         await engine.dispose()
 
 
+async def test_embedding_backfill_reads_indexes_not_the_catalog(client, pg_uri):
+    """It runs every 10 minutes; reading every item's metadata took 104 s live."""
+    from filearr.tasks import embed as embed_task
+
+    engine = create_async_engine(pg_uri.replace("postgresql://", "postgresql+psycopg://", 1))
+    try:
+        async with engine.connect() as conn:
+            await conn.execute(text("SET enable_seqscan = off"))
+            await conn.execute(text("SET plan_cache_mode = force_generic_plan"))
+            for stmt, index in (
+                (embed_task._NEVER_EMBEDDED_SQL, "ix_items_needs_embedding"),
+                (embed_task._OTHER_MODEL_SQL, "ix_items_embedding_fp"),
+            ):
+                rows = await conn.execute(
+                    text("EXPLAIN " + stmt.text), {"fp": "x", "cap": 5}
+                )
+                plan = "\n".join(r[0] for r in rows)
+                assert index in plan, plan
+                assert "Seq Scan" not in plan, plan
+    finally:
+        await engine.dispose()
+
+
+async def test_extract_error_counts_ask_one_library_at_a_time(client, pg_uri):
+    """Asked for all libraries at once, the live server needed over 10 s, every
+    minute; for one library it uses the small index."""
+    import uuid
+
+    from sqlalchemy import event
+
+    from filearr.errors import extract_error_counts_by_library
+
+    engine = create_async_engine(pg_uri.replace("postgresql://", "postgresql+psycopg://", 1))
+    bad, clean = uuid.uuid4(), uuid.uuid4()
+    asked: list[tuple] = []
+    try:
+        async with async_sessionmaker(engine)() as s:
+            for lib in (bad, clean):
+                await s.execute(
+                    text("INSERT INTO libraries (id, name, root_path) VALUES (:i, :n, :n)"),
+                    {"i": lib, "n": f"/errcount/{lib}"},
+                )
+            for n, (lib, status, meta) in enumerate((
+                (bad, "active", '{"_extract_error": "x"}'),
+                (bad, "active", '{"_extract_error": "y"}'),
+                (bad, "missing", '{"_extract_error": "z"}'),
+                (bad, "active", "{}"),
+                (clean, "active", "{}"),
+            )):
+                await s.execute(
+                    text(
+                        "INSERT INTO items (library_id, path, rel_path, filename, size, mtime,"
+                        " status, metadata) VALUES (:l, :p, :p, :p, 1, now(),"
+                        " CAST(:s AS item_status), CAST(:m AS jsonb))"
+                    ),
+                    {"l": lib, "p": f"f{n}", "s": status, "m": meta},
+                )
+            event.listen(
+                engine.sync_engine, "before_cursor_execute",
+                lambda c, cur, sql, params, ctx, many: asked.append((sql, params)),
+            )
+            counts = await extract_error_counts_by_library(s)
+            assert counts[str(bad)] == 2
+            assert str(clean) not in counts
+            reads = [(q, p) for q, p in asked if "_extract_error" in q]
+            assert reads
+            conn = await s.connection()
+            await conn.exec_driver_sql("SET LOCAL enable_seqscan = off")
+            for sql, params in reads:
+                rows = await conn.exec_driver_sql("EXPLAIN " + sql, params)
+                plan = "\n".join(r[0] for r in rows)
+                assert "ix_items_extract_error" in plan, plan
+                assert "Index Cond: (library_id" in plan, plan
+            await s.rollback()
+    finally:
+        await engine.dispose()
+
+
 async def test_slow_disk_probe_reads_unknown_without_costing_other_sections(
     client, monkeypatch
 ):

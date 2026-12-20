@@ -981,7 +981,7 @@ class Settings(BaseSettings):
     alert_digest_max_events: int = 50
     # P8-T10: extract-error-spike system rule threshold (errors ADDED per library
     # within the rolling window). Seeds the is_system rule's threshold_count; the
-    # pump snapshots the GIN-indexed extract_error_counts_by_library() aggregate
+    # pump snapshots the extract_error_counts_by_library() counts
     # every tick and fires when a library's increase over the window exceeds it.
     alert_error_spike_threshold: int = 50
     alert_error_spike_window_s: int = 3600

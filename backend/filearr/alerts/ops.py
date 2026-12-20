@@ -12,7 +12,7 @@ file-watch rules (tasks doc §6). This module owns the two P8 ops rules:
   wraps it so it can **never** mask the original scan failure.
 * **P8-T10 extract-error spike** — :func:`evaluate_extract_error_spike` runs on
   the minutely alert pump (one loop, not a second periodic task). It snapshots
-  the **authoritative, GIN-indexed** ``extract_error_counts_by_library()``
+  the **authoritative** ``extract_error_counts_by_library()``
   aggregate (:mod:`filearr.errors`, the T11 source of truth) and fires when a
   library's *increase* over the rolling ``threshold_window_s`` exceeds
   ``threshold_count``. Threshold, not anomaly detection (roadmap explicit).
@@ -291,8 +291,8 @@ async def evaluate_extract_error_spike(
 ) -> int:
     """Fire the extract-error-spike system rule for libraries over threshold.
 
-    Snapshots ``extract_error_counts_by_library()`` (the authoritative GIN
-    aggregate) each call and compares each library's current total against the
+    Snapshots ``extract_error_counts_by_library()`` (the authoritative
+    counts) each call and compares each library's current total against the
     oldest sample still inside the rolling window: the delta is "errors ADDED in
     the last window". A first observation establishes the baseline (delta 0, no
     fire) so pre-existing errors never trip it at startup; as the window rolls the
