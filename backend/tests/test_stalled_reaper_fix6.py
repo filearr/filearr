@@ -232,6 +232,28 @@ async def test_whole_catalog_jobs_exempt_from_age_net(proc_app_pg, monkeypatch):
         assert _status(conn, j3) == "todo"
 
 
+async def test_file_check_runs_its_whole_window(proc_app_pg):
+    """verify_files reads for FILEARR_VERIFY_HOURS (3 by default), longer than the age
+    net. Live 2026-12-20: it was requeued every hour, and each copy kept reading."""
+    from filearr.worker import reap_stalled_jobs_now
+
+    with _conn(proc_app_pg) as conn:
+        alive = _insert_worker(conn, seconds_ago=2)
+        running = _insert_job(
+            conn, task="filearr.worker.verify_files", queue="maintenance", worker_id=alive
+        )
+        _insert_started(conn, running, seconds_ago=7200)
+        orphan = _insert_job(
+            conn, task="filearr.worker.verify_files", queue="maintenance", worker_id=None
+        )
+
+    await reap_stalled_jobs_now()
+
+    with _conn(proc_app_pg) as conn:
+        assert _status(conn, running) == "doing"
+        assert _status(conn, orphan) == "todo"  # its worker died: still picked up
+
+
 # --------------------------------------------------------------------------- #
 # retry semantics + lock finding                                              #
 # --------------------------------------------------------------------------- #

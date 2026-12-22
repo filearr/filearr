@@ -166,6 +166,7 @@ AGE_NET_EXEMPT_TASKS: tuple[str, ...] = (
     "filearr.worker.backfill_content_hashes",
     "filearr.worker.rehash_library",
     "filearr.worker.sync_directory",
+    "filearr.worker.verify_files",  # reads for FILEARR_VERIFY_HOURS
 )
 
 

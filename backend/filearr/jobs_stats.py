@@ -41,11 +41,6 @@ from filearr.queue_stats import queue_snapshot
 # bulk kwargs (e.g. ``item_ids`` lists on index-sync jobs).
 _ARG_ALLOWLIST = ("item_id", "library_id", "scan_run_id", "rel_path")
 
-# Fully-qualified library-scan task name. Exempt from the reaper's absolute-age
-# stall net (a full walk legitimately runs long), so ``stalled`` below never
-# flags a healthy long scan on age alone (FIX-6 — mirrors worker.SCAN_TASK_NAME).
-_SCAN_TASK = "filearr.tasks.scan.scan_library"
-
 # Hard cap on how many in-flight jobs we return (there are rarely more than the
 # worker's concurrency, but the cap bounds the response regardless).
 _RUNNING_CAP = 50
@@ -88,6 +83,8 @@ async def running_jobs(session: AsyncSession, *, limit: int = _RUNNING_CAP) -> l
 
     Returns ``[]`` when the procrastinate schema is absent (total on fresh DBs).
     """
+    from filearr.worker import age_net_exempt_tasks  # worker imports half the package
+
     limit = max(1, min(limit, _RUNNING_CAP))
 
     exists = (
@@ -129,6 +126,7 @@ async def running_jobs(session: AsyncSession, *, limit: int = _RUNNING_CAP) -> l
     settings = get_settings()
     hb = settings.job_stall_heartbeat_seconds
     age_limit = settings.job_stall_seconds
+    age_exempt = age_net_exempt_tasks()
     now = datetime.now(UTC)
     jobs: list[dict] = []
     wanted_item_ids: set[uuid.UUID] = set()
@@ -148,7 +146,7 @@ async def running_jobs(session: AsyncSession, *, limit: int = _RUNNING_CAP) -> l
         # `stalled` mirrors the reaper's detection EXACTLY so the amber UI badge
         # marks precisely the jobs the reaper would act on:
         #   heartbeat net (all jobs): worker_id NULL or heartbeat stale > hb
-        #   age net (non-scan only): running longer than `age_limit` seconds
+        #   age net (not worker.age_net_exempt_tasks): longer than `age_limit` seconds
         wh = r.worker_heartbeat
         wh_ref = None
         if wh is not None:
@@ -156,7 +154,7 @@ async def running_jobs(session: AsyncSession, *, limit: int = _RUNNING_CAP) -> l
         worker_alive = wh_ref is not None and (now - wh_ref).total_seconds() <= hb
         hb_net = r.worker_id is None or not worker_alive
         age_net = (
-            r.task != _SCAN_TASK
+            r.task not in age_exempt
             and started_ref is not None
             and (now - started_ref).total_seconds() > age_limit
         )

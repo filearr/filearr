@@ -117,6 +117,34 @@ async def test_running_jobs_shape_and_args_allowlist(proc_connector):
     assert job["retry_cap"] == 2
 
 
+async def test_running_jobs_long_whole_catalog_job_is_not_stalled(proc_connector):
+    """The badge follows the reaper: past the age limit only jobs it would requeue."""
+    import psycopg
+
+    from filearr.jobs_stats import running_jobs
+
+    with psycopg.connect(proc_connector.get_uri(), autocommit=True) as conn:
+        worker = conn.execute(
+            "INSERT INTO procrastinate_workers (last_heartbeat) VALUES (NOW()) RETURNING id"
+        ).fetchone()[0]
+        for task in ("filearr.worker.verify_files", "filearr.tasks.extract.extract_item"):
+            conn.execute(
+                "WITH j AS (INSERT INTO procrastinate_jobs"
+                " (queue_name, task_name, status, args, worker_id)"
+                " VALUES ('maintenance', %s, 'doing', '{}', %s) RETURNING id)"
+                " INSERT INTO procrastinate_events (job_id, type, at)"
+                " SELECT id, 'started', NOW() - interval '2 hours' FROM j",
+                (task, worker),
+            )
+
+    engine, Session = _session_maker(proc_connector)
+    async with Session() as session:
+        jobs = await running_jobs(session)
+    await engine.dispose()
+
+    assert {j["task"]: j["stalled"] for j in jobs} == {"verify_files": False, "extract_item": True}
+
+
 async def test_running_jobs_resolves_rel_path(proc_connector):
     import json
     import uuid
