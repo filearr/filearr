@@ -397,6 +397,9 @@ Nothing to do if every user of your Filearr is an admin.
   the earlier copies kept reading beside the new one. A night could read far longer and
   faster than `FILEARR_VERIFY_HOURS` and `FILEARR_VERIFY_RATE_MBPS` allow. Restarting the
   worker for this upgrade ends any extra copies. Results already stored are kept.
+- Fixed: at the end of its time the check went past every file that was left, which took
+  extra time on large catalogs, and logged them all as too large to read. It now stops, and
+  the log names only files that do not fit in a whole night.
 - The Jobs page no longer marks healthy long jobs, such as the nightly search check, as
   stalled after an hour.
 

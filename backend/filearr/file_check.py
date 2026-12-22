@@ -62,11 +62,13 @@ class Outcome:
     damaged: int = 0
     still_damaged: int = 0
     skipped: int = 0
-    #: Larger than what can be read in the time left (``library/path`` examples).
+    #: Would fit in a whole window, but not in what was left of this one.
+    postponed: int = 0
+    #: Larger than what a whole window can read (``library/path`` examples).
     too_big: int = 0
     too_big_examples: list[str] = field(default_factory=list)
     bytes: int = 0
-    #: The time window ended in the middle of a file.
+    #: The time window ended before every file was looked at.
     stopped: bool = False
     #: Files in switched-on libraries that were never read, and all of them.
     never_checked: int = 0
@@ -117,7 +119,8 @@ def _same_date(stored: datetime | None, seen: float) -> bool:
 async def run(*, hours: float, rate_mbps: float, now: datetime | None = None) -> Outcome:
     """One nightly run over every switched-on central library (see the module text)."""
     started = now or datetime.now(UTC)
-    deadline = time.monotonic() + hours * 3600.0
+    window = hours * 3600.0
+    deadline = time.monotonic() + window
     rate = max(0.0, rate_mbps) * 1_000_000.0
     out = Outcome()
     async with db.SessionLocal() as session:
@@ -143,14 +146,17 @@ async def run(*, hours: float, rate_mbps: float, now: datetime | None = None) ->
     async for rows in _batches(list(libs), base, started):
         search: list[str] = []
         for row in rows:
-            verdict, new_hash = await _check_one(row, rate, deadline, started, out)
+            if time.monotonic() >= deadline:
+                out.stopped = True
+                break
+            verdict, new_hash = await _check_one(row, rate, window, deadline, started, out)
             if verdict == "stopped":
                 out.stopped = True
                 break
             if verdict == "too_big" and len(out.too_big_examples) < EXAMPLES:
                 out.too_big_examples.append(f"{libs[row.library_id]}/{row.rel_path}")
             setattr(out, verdict, getattr(out, verdict) + 1)
-            if verdict not in ("skipped", "too_big"):
+            if verdict not in ("skipped", "postponed", "too_big"):
                 out.checked += 1
             if new_hash:
                 search.append(str(row.id))  # content_hash is in the search doc
@@ -173,7 +179,7 @@ async def run(*, hours: float, rate_mbps: float, now: datetime | None = None) ->
     if out.too_big:
         noun = "file" if out.too_big == 1 else "files"
         log.warning(
-            "Check file contents: %d %s too large to read in the time left: %s",
+            "Check file contents: %d %s too large to read in one night: %s",
             out.too_big, noun, ", ".join(out.too_big_examples),
         )
     return out
@@ -223,7 +229,7 @@ async def _batches(lib_ids: list, base: tuple, started: datetime):
 
 
 async def _check_one(
-    row, rate: float, deadline: float, now: datetime, out: Outcome
+    row, rate: float, window: float, deadline: float, now: datetime, out: Outcome
 ) -> tuple[str, bool]:
     """Read one file, then write what it showed. Returns the Outcome field to count and
     whether a new checksum was stored."""
@@ -233,8 +239,11 @@ async def _check_one(
         return "skipped", False  # gone or unreachable: the next scan says which
     if before.st_size != row.size or not _same_date(row.mtime, before.st_mtime):
         return "skipped", False  # changed in the open: the scan's job
-    if row.size > out.speed(rate) * (deadline - time.monotonic()):
-        return "too_big", False  # a later run starts with it, with the whole window
+    speed = out.speed(rate)
+    if row.size > speed * window:
+        return "too_big", False
+    if row.size > speed * (deadline - time.monotonic()):
+        return "postponed", False  # a later run has more time left when it gets here
     stored = row.content_hash
     legacy = stored is not None and len(stored) == 16
     t0 = time.monotonic()

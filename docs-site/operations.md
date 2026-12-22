@@ -190,8 +190,8 @@ about 500 GB a night. 2 TB of photos take 4 nights; 135 TB would take most of a 
 why the check is per library and off by default. Change the time on the Jobs page (**Check
 file contents**, 01:00), and the limits with `FILEARR_VERIFY_HOURS` and
 `FILEARR_VERIFY_RATE_MBPS` (0 = as fast as the disks go). The job pauses in maintenance mode. A file
-too large to read in the time that is left waits for the next night; the log (**Jobs → Logs**)
-names it, so one that never fits in a night does not go unnoticed.
+too large to read in the time that is left waits for the next night. One that does not fit in
+a whole night is never checked; the log (**Jobs → Logs**) names it. Raise the limits to include it.
 
 **Limits.** Filearr only reads your files and cannot repair them. Libraries that belong to an
 agent are not checked here. A change shows only from the second reading of a file on.

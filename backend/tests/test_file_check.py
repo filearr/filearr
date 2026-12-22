@@ -477,8 +477,50 @@ async def test_too_big_for_the_window_is_passed_over(central, tmp_path, caplog):
     out = await _run(hours=2.0 / 3600, rate_mbps=1.0)
     assert (out.too_big, out.baseline, out.stopped) == (1, 2, False)
     assert out.too_big_examples == ["vf-huge/0-huge.bin"]
-    assert "1 file too large to read in the time left: vf-huge/0-huge.bin" in caplog.text
+    assert "1 file too large to read in one night: vf-huge/0-huge.bin" in caplog.text
     assert "0-huge.bin" not in await _checked(central, lib)
+
+
+async def test_run_ends_with_its_window(central, tmp_path, monkeypatch, caplog):
+    """Live 2026-12-21: the read that ended past the window was followed by a look at
+    every other file, a million of them, each logged as too large."""
+    await _lib(central, tmp_path / "l", "vf-end", {f"{i}.jpg": b"x" * 100 for i in range(5)})
+    real_read, real_stat, looked = fc.read_checksum, fc.os.stat, []
+
+    def slow(path, *, deadline, **kw):
+        got = real_read(path, deadline=deadline, **kw)
+        time.sleep(max(0.0, deadline - time.monotonic()) + 0.01)
+        return got
+
+    def stat(path, *a, **kw):
+        looked.append(str(path))
+        return real_stat(path, *a, **kw)
+
+    monkeypatch.setattr(fc, "read_checksum", slow)
+    monkeypatch.setattr(fc.os, "stat", stat)
+    out = await _run(hours=1.0 / 3600)
+
+    assert (out.checked, out.stopped, out.too_big, out.postponed) == (1, True, 0, 0)
+    assert {p.rsplit("/", 1)[-1] for p in looked if p.endswith(".jpg")} == {"0.jpg"}
+    assert "too large" not in caplog.text
+
+
+async def test_file_that_fits_another_night_is_not_called_too_large(
+    central, tmp_path, monkeypatch, caplog
+):
+    """Late in the window a file may not fit any more; tomorrow it does."""
+    await _lib(central, tmp_path / "l", "vf-late", {"a.jpg": b"x" * 10, "b.jpg": b"x" * 1_600_000})
+    real = fc.read_checksum
+
+    def slow(path, **kw):
+        time.sleep(1.0)  # of a window of 2 s, at 1 MB/s
+        return real(path, **kw)
+
+    monkeypatch.setattr(fc, "read_checksum", slow)
+    out = await _run(hours=2.0 / 3600, rate_mbps=1.0)
+
+    assert (out.checked, out.postponed, out.too_big) == (1, 1, 0)
+    assert "too large" not in caplog.text
 
 
 async def test_changed_during_read_is_skipped(central, tmp_path, monkeypatch):

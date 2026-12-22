@@ -128,6 +128,9 @@ def _tables(engine):
 
 @pytest.mark.usefixtures("pg_uri")
 def test_upgrade_downgrade_round_trip(pg_uri):
+    from filearr.config import get_settings
+
+    get_settings.cache_clear()  # alembic/env.py: not an earlier test file's database
     cfg = _cfg()
 
     command.upgrade(cfg, "head")
