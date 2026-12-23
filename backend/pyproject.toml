@@ -57,7 +57,7 @@ dependencies = [
     "numpy-stl==4.0.0",
     # Similar photos (filearr.look_alikes); numpy-stl brings the same one.
     "numpy==2.5.1",
-    "pypdf==6.21.4",
+    "pypdf==7.2.0",
     # P12-T5 PDF first-page thumbnails: pypdfium2 is the Apache-2.0 / BSD-3-Clause
     # Python binding over Google PDFium (bundled libpdfium is BSD-style) -- both
     # AGPL-compatible, no copyleft obligation. Chosen over pdftoppm (GPL
