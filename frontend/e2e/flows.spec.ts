@@ -191,7 +191,7 @@ test("a library's rarer actions sit in a menu, by mouse and keyboard", async ({ 
 test("reports are grouped and explain themselves once chosen", async ({ page }) => {
   await page.goto("/#/reports");
   await expect(page.getByRole("complementary").getByRole("heading", { level: 3 })).toHaveText(
-    ["Catalog health", "Space and duplicates", "Permissions"]);
+    ["Catalog health", "Space and duplicates", "Missing media", "Permissions"]);
   await page.getByRole("button", { name: /^Changes \(drift\)/ }).click();
   await expect(page.getByRole("heading", { name: "Permissions: changes (drift)" })).toBeVisible();
   await page.getByText("About this report").click();
