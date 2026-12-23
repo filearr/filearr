@@ -18,6 +18,7 @@ a 409.
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import delete as sa_delete
@@ -28,7 +29,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from filearr.api.search import SEARCH_PARAM_NAMES
 from filearr.db import get_session
 from filearr.models import SavedSearch
-from filearr.schemas_search import SavedSearchIn, SavedSearchOut, SavedSearchUpdate
+from filearr.schemas_search import (
+    SavedSearchAlertIn,
+    SavedSearchIn,
+    SavedSearchOut,
+    SavedSearchUpdate,
+)
 from filearr.security import require_scope
 
 router = APIRouter()
@@ -131,6 +137,8 @@ async def update_saved_search(
     sent = body.model_fields_set
     if "params" in sent and body.params is not None:
         _validate_params(body.params)
+        if row.params != body.params:
+            row.alert_params = row.alert_through = None  # that was for the old search
         row.params = body.params
     if "name" in sent and body.name is not None:
         row.name = body.name
@@ -143,6 +151,48 @@ async def update_saved_search(
         ) from exc
     await session.refresh(row)
     return row
+
+
+async def _set_alert(session: AsyncSession, search_id: uuid.UUID, params: dict | None):
+    row = await session.get(SavedSearch, search_id)
+    if row is None:
+        raise HTTPException(404, "saved search not found")
+    if params is not None and row.alert_params is None:
+        row.alert_through = datetime.now(UTC)
+    row.alert_params = params
+    await session.commit()
+    await session.refresh(row)
+    return row
+
+
+@router.put(
+    "/{search_id}/alert",
+    response_model=SavedSearchOut,
+    dependencies=[Depends(require_scope("admin"))],
+)
+async def saved_search_alert_on(
+    search_id: uuid.UUID, body: SavedSearchAlertIn, session: AsyncSession = Depends(get_session)
+) -> SavedSearch:
+    """Report new files that match from now on, through the rule "System: saved searches".
+    Administrators only: the alert names files from every library."""
+    from filearr.search_alerts import compile_search
+
+    try:
+        compile_search(body.params)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return await _set_alert(session, search_id, body.params)
+
+
+@router.delete(
+    "/{search_id}/alert",
+    response_model=SavedSearchOut,
+    dependencies=[Depends(require_scope("admin"))],
+)
+async def saved_search_alert_off(
+    search_id: uuid.UUID, session: AsyncSession = Depends(get_session)
+) -> SavedSearch:
+    return await _set_alert(session, search_id, None)
 
 
 @router.delete(

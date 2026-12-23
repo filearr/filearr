@@ -75,6 +75,7 @@ to confirm a change actually reached the containers.
 | `FILEARR_SESSION_ROTATION_MINUTES` | `10` | Opaque-token rotation cadence. |
 | `FILEARR_SESSION_COOKIE_SAMESITE` | `lax` | `lax` (SSO-safe) / `strict` / `none`. |
 | `FILEARR_FRAME_ANCESTORS` | `'self'` | Who may show the console in a frame, space-separated (CSP `frame-ancestors`). To embed it in a dashboard, add that dashboard's origin: `'self' https://dash.example.com`. |
+| `FILEARR_HSTS_SECONDS` | `0` | Tells browsers to use only HTTPS for this name for that many seconds (`Strict-Transport-Security`). Off by default: once a browser has seen it, that browser cannot open the console over plain HTTP, or past a certificate error, until the time is over. Start with a short time such as `86400`. |
 | `FILEARR_ALLOWED_ORIGINS` | *(unset)* | Extra origins (comma-separated `scheme://host[:port]`) allowed to send cookie-authenticated mutations; this instance's own origin is always allowed. See [Security → Origin check](../security.md#origin-check). |
 | `FILEARR_AUTH_RATELIMIT_ENABLED` | `true` | Brute-force limiter. |
 | `FILEARR_AUTH_RATELIMIT_MAX_ATTEMPTS` | `3` | Failures per window → lock. |
@@ -325,6 +326,7 @@ per-library flag.
 | Variable | Default | Meaning |
 |---|---|---|
 | `FILEARR_REPORT_PAGE_TIMEOUT_S` | `60` | How long one on-screen report page may run before it is stopped with a 504 (`0` = no limit). Exports are not affected. |
+| `FILEARR_SIMILAR_PHOTOS_MINUTES` | `45` | How long each nightly run reads thumbnails for the [Similar photos](../reports.md) report. What is left waits for the next night. |
 
 ## Thumbnails
 

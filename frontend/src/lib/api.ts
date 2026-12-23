@@ -1912,6 +1912,8 @@ export interface SavedSearch {
   /** The flat /search params bundle, stored verbatim and replayed via /search. */
   params: Record<string, string>;
   owner_principal: string | null;
+  /** New files that match are reported (rule "System: saved searches"). */
+  alert: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -1929,6 +1931,13 @@ export const updateSavedSearch = (
   id: string,
   patch: Partial<{ name: string; params: Record<string, unknown> }>,
 ) => request<SavedSearch>(`/saved-searches/${id}`, { method: "PATCH", body: JSON.stringify(patch) });
+
+/** `params` null = off. They are the translated /search params (`savedSearchAlertParams`). */
+export const setSavedSearchAlert = (id: string, params: Record<string, string> | null) =>
+  request<SavedSearch>(
+    `/saved-searches/${id}/alert`,
+    params ? { method: "PUT", body: JSON.stringify({ params }) } : { method: "DELETE" },
+  );
 
 export async function deleteSavedSearch(id: string): Promise<void> {
   await send("DELETE", `/saved-searches/${id}`, { expect: "none" });

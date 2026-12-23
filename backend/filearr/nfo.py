@@ -45,10 +45,8 @@ def _int(elem: Any, tag: str) -> int | None:
             digits += ch
         else:
             break
-    try:
-        return int(digits) if digits else None
-    except ValueError:
-        return None
+    # Longer than a database integer holds: not a real year or episode number.
+    return int(digits) if 0 < len(digits) < 10 else None
 
 
 def parse_nfo_bytes(data: bytes) -> dict[str, Any]:

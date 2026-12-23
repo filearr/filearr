@@ -90,3 +90,8 @@ def test_billion_laughs_entity_bomb_is_blocked():
 def test_oversize_nfo_rejected():
     big = b"<movie><title>" + b"A" * (600 * 1024) + b"</title></movie>"
     assert parse_nfo_bytes(big) == {}
+
+
+def test_a_number_the_database_cannot_hold_is_left_out():
+    meta = parse_nfo_bytes(b"<movie><title>X</title><year>20210000000000</year></movie>")
+    assert meta["title"] == "X" and "year" not in meta

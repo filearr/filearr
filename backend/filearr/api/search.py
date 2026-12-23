@@ -81,6 +81,13 @@ POINT_ATTRS = ("id", "title", "filename", "rel_path", "_geo")
 HIGHLIGHT_POST = "</em>"
 
 
+#: Attributes the words are looked up in, per ``search_in`` ("all" is not listed).
+SEARCH_IN_ATTRS: dict[str, list[str]] = {
+    "content": ["body_text", "archive_members"],
+    "names": ["title", "filename", "path", "artist", "album", "author", "tags"],
+}
+
+
 def _encode_cursor(offset: int) -> str:
     return base64.urlsafe_b64encode(json.dumps({"o": offset}).encode()).decode()
 
@@ -725,12 +732,8 @@ async def search(
     # search_in scoping (2026-08-20): restrict which attributes the QUERY TEXT
     # matches (filters/facets/sort untouched). Uses Meili attributesToSearchOn,
     # so ranking still runs over the restricted set.
-    if search_in == "content":
-        search_kwargs["attributes_to_search_on"] = ["body_text", "archive_members"]
-    elif search_in == "names":
-        search_kwargs["attributes_to_search_on"] = [
-            "title", "filename", "path", "artist", "album", "author", "tags",
-        ]
+    if search_in in SEARCH_IN_ATTRS:
+        search_kwargs["attributes_to_search_on"] = SEARCH_IN_ATTRS[search_in]
     if points:
         for key in (
             "attributes_to_highlight", "attributes_to_crop", "crop_length",

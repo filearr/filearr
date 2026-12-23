@@ -99,7 +99,25 @@ flooding your phone.
 | System: agent verification mismatch | an agent `stat_check`/`rehash_check` reports a hosted item gone or changed versus the catalog | — |
 | System: unusual changes | a scan finds very many files renamed, unreadable, changed or gone at once — see [Operations → Unusual changes](operations.md#unusual-changes) | the limit, per library |
 | System: changed file contents | the nightly check finds files whose contents changed while their size and date did not; one alert per run, only for newly found files — see [Operations → Check file contents](operations.md#check-file-contents) | `FILEARR_VERIFY_HOURS`, `FILEARR_VERIFY_RATE_MBPS` |
+| System: saved searches | new files match a saved search whose alert is on — see [New files that match a saved search](#saved-search-alerts) | the searches |
 | System: permission change | a re-inventoried path's permissions differ from its previous snapshot (ACEs added/removed/modified, owner/group changed) — see [Reports → Permission drift](reports.md#permission-drift) | — |
+
+#### New files that match a saved search {#saved-search-alerts}
+
+On the Search page, open **Saved** and switch a search to **Alert on**. Then turn on the rule
+**System: saved searches** and give it a channel. Every 10 minutes Filearr looks at the files
+cataloged since the last time, and sends one alert per search with the number of new files and
+the first five names.
+
+- A file is reported once its contents have been read, usually within half an hour of the scan
+  that found it. During a large first scan it can take longer. A file whose contents are still
+  unread after a day is not reported.
+- Only new files count. An older file that starts to match after an edit is not reported.
+- Every word of the search must match. The page also shows partial matches, lower down.
+  Meaning-based search is ignored.
+- Only administrators can switch an alert on: it names files from every library, also those
+  that the person who saved the search may not see.
+- Searches with an operator that the Search page ignores, such as `path:`, are refused.
 
 Only the channels, enabled flag, throttle/timings and inhibition are editable
 on a system rule; its match logic is fixed. System events dedupe per hour and

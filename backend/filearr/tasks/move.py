@@ -53,6 +53,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 
 from filearr import rbac
+from filearr.content_type import CONTENT_GROUP_KEY
 from filearr.db import scalars_where_in
 from filearr.models import Item, ItemStatus, Library
 from filearr.tasks.extract import full_hash, mid_hash, quick_hash
@@ -85,10 +86,32 @@ class MovedOut:
     survivor_rel_path: str
     duplicate_id: str
     library_id: str | None
+    #: The new name has another type, so the contents must be read again.
+    retyped: bool = False
+
+
+def _take_file_facts(s: Item, d: Item) -> bool:
+    """Give the surviving row what the scan found at the new location. True when the
+    file's type changed with its name.
+
+    The type follows the extension only when that changed: for the same extension it
+    may have been corrected from the contents, which did not change."""
+    retyped = s.extension != d.extension
+    if retyped:
+        s.file_category, s.file_group = d.file_category, d.file_group
+        if CONTENT_GROUP_KEY in (s.metadata_ or {}):
+            s.metadata_ = {k: v for k, v in s.metadata_.items() if k != CONTENT_GROUP_KEY}
+    for name in (
+        "filename", "extension", "size", "mtime", "nlink", "inode", "dev",
+        "symlink_target", "quick_hash", "content_hash", "mid_hash",
+    ):
+        setattr(s, name, getattr(d, name))
+    return retyped
 
 
 def _key(item: Item) -> tuple[str, int] | None:
-    if item.quick_hash is None or item.size is None:
+    # Empty files all have one checksum: which of them moved where cannot be told.
+    if item.quick_hash is None or not item.size:
         return None
     return (item.quick_hash, item.size)
 
@@ -281,15 +304,9 @@ async def detect_moves(
         s.rel_path = d.rel_path
         # P6-T2: the item moved to a new rel_path -> restamp its ltree scope key.
         s.path_scope = rbac.path_to_ltree(d.rel_path, library_id=s.library_id)
-        s.filename = d.filename
-        s.extension = d.extension
-        s.size = d.size
-        s.mtime = d.mtime
+        retyped = _take_file_facts(s, d)
         s.status = d.status  # active
         s.last_seen = now
-        s.quick_hash = d.quick_hash
-        s.content_hash = d.content_hash
-        s.mid_hash = d.mid_hash
         if moved_out is not None:
             # survivor now carries the NEW rel_path; duplicate is about to be gone.
             moved_out.append(
@@ -298,6 +315,7 @@ async def detect_moves(
                     survivor_rel_path=s.rel_path,
                     duplicate_id=str(d.id),
                     library_id=str(s.library_id) if s.library_id is not None else None,
+                    retyped=retyped,
                 )
             )
     await session.flush()
@@ -457,16 +475,10 @@ async def detect_cross_library_moves(
         s.path = d.path
         s.rel_path = d.rel_path
         s.path_scope = rbac.path_to_ltree(d.rel_path, library_id=library_id)
-        s.filename = d.filename
-        s.extension = d.extension
-        s.size = d.size
-        s.mtime = d.mtime
+        _take_file_facts(s, d)
         s.status = ItemStatus.active
         s.last_seen = now
         s.deleted_at = None
-        s.quick_hash = d.quick_hash
-        s.content_hash = d.content_hash
-        s.mid_hash = d.mid_hash
     await session.flush()
 
     stats["cross_moved"] = len(plans)

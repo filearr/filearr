@@ -120,6 +120,9 @@ class Settings(BaseSettings):
     # Who may show the console in a frame (CSP frame-ancestors, space-separated):
     # add a dashboard's origin to embed it there. Empty = nobody.
     frame_ancestors: str = "'self'"
+    # Strict-Transport-Security max-age: browsers then refuse plain HTTP for this name
+    # for that long, and offer no way past a certificate error. 0 = not sent.
+    hsts_seconds: int = 0
 
     # --- Phase 6 P6-T8: brute-force rate limiting + lockout --------------------
     # Postgres-backed fixed-window counter + lock (NO Redis, NO in-memory slowapi
@@ -760,6 +763,9 @@ class Settings(BaseSettings):
     # 0 = unthrottled). Opt-in maintenance task, no default schedule.
     hash_backfill_max_bytes: int = 20 * 1024**3
     hash_backfill_rate_mbps: float = 50.0
+    # Similar photos (filearr.look_alikes): each nightly run reads thumbnails this long.
+    similar_photos_minutes: float = 45.0
+
     # Checking file contents (filearr.file_check): each nightly run stops after this
     # many hours and reads at most this many MB/s (0 = no limit).
     verify_hours: float = 3.0

@@ -1231,12 +1231,21 @@ class SavedSearch(Base):
     name: Mapped[str] = mapped_column(Text)
     owner_principal: Mapped[str | None] = mapped_column(Text, nullable=True)
     params: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    #: Alert on new files that match (``filearr.search_alerts``); NULL = off. Kept apart
+    #: from ``params``, whose text may hold operators only the console translates.
+    alert_params: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    #: Files cataloged before this were looked at.
+    alert_through: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()")
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()")
     )
+
+    @property
+    def alert(self) -> bool:
+        return self.alert_params is not None
 
 
 class ReportDefinition(Base):
@@ -1453,6 +1462,29 @@ class ThumbnailManifest(Base):
     generated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()")
     )
+
+
+class ImagePrint(Base):
+    """What a photo looks like, from its thumbnail (``filearr.look_alikes``). NULL prints:
+    the picture is too plain to compare. Rebuildable, like the thumbnails."""
+
+    __tablename__ = "image_prints"
+    __table_args__ = (
+        Index(
+            "ix_image_prints_group", "group_number",
+            postgresql_where=text("group_number IS NOT NULL"),
+        ),
+    )
+
+    item_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("items.id", ondelete="CASCADE"), primary_key=True
+    )
+    #: The thumbnail that was read: another key means the photo changed.
+    cache_key: Mapped[str] = mapped_column(Text)
+    across: Mapped[int | None] = mapped_column(BigInteger)
+    down: Mapped[int | None] = mapped_column(BigInteger)
+    #: Photos that look alike share it; NULL = none does.
+    group_number: Mapped[int | None] = mapped_column(BigInteger)
 
 
 # --------------------------------------------------------------------------- #

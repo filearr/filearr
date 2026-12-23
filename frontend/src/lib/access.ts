@@ -54,6 +54,8 @@ export const PANEL_ACCESS = {
   // Alerts page: /alert-channels* and /alert-rules* are admin; the events
   // list and its summary (/alert-events*) are read and stay for everyone.
   alertConfig: "admin",
+  // Search page: the alert of a saved search names files from every library.
+  savedSearchAlerts: "admin",
   // Reports page: creating, editing, toggling and deleting a report schedule
   // is `write` (/report-schedules); its channel picker needs `alertConfig`.
   reportSchedulesEdit: "write",

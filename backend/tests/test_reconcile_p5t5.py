@@ -745,3 +745,18 @@ async def test_purge_ignores_non_agent_item(purge_env):
         source_agent_id=None, deleted_at=datetime.now(UTC) - timedelta(days=40),
     )
     assert await _run_purge() == 1  # local item unaffected by the agent gate
+
+
+async def test_purge_works_through_a_large_bin_in_parts(purge_env, monkeypatch):
+    maker, deleted_docs = purge_env
+    monkeypatch.setattr(worker_mod, "PURGE_CHUNK", 2)
+    lib_id = await _seed_library(maker, None)
+    old = datetime.now(UTC) - timedelta(days=40)
+    for n in range(5):
+        await _mk_item(
+            maker, lib_id, f"trash{n}.mkv", status=ItemStatus.trashed,
+            source_agent_id=None, deleted_at=old,
+        )
+    assert await _run_purge() == 5
+    assert await _statuses(maker, lib_id) == {}
+    assert [len(ids) for ids in deleted_docs] == [2, 2, 1]

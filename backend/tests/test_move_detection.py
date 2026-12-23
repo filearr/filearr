@@ -115,6 +115,10 @@ async def session(pg_uri):
     await engine.dispose()
 
 
+#: Ids the last scans queued for reading.
+QUEUED: list[str] = []
+
+
 async def _run_scan(session, library):
     from unittest.mock import patch
 
@@ -123,7 +127,7 @@ async def _run_scan(session, library):
     from filearr.tasks import scan as scan_mod
 
     async def _noop_defer(item_ids, scan_run_id=None):
-        return None
+        QUEUED.extend(item_ids)
 
     async def _noop_sync(**_kw):
         return None
@@ -405,3 +409,45 @@ async def test_moved_file_with_sidecars_relink(session, tmp_path):
     # old-path sidecars are tombstoned (expected: no hash -> no move transfer)
     tombstoned = [r for r in rows if r.status == ItemStatus.missing]
     assert all(t.sidecar_of is None or True for t in tombstoned)  # they simply vanished
+
+
+def test_empty_files_are_never_a_move():
+    """They all have the same checksum: which one moved where cannot be told."""
+    gone = _FakeItem("a/__init__.py", "empty", 0)
+    new = _FakeItem("b/.keep", "empty", 0)
+    assert plan_moves([gone], [new]) == ([], 0)
+
+
+async def test_rename_to_another_type_changes_the_type(session, tmp_path):
+    root = tmp_path / "lib"
+    _write(root / "notes.txt", BODY_A)
+    lib = await _mk_library(session, root, "l-retype")
+    await _run_scan(session, lib)
+    await _hash_all(session, lib)
+    (root / "notes.txt").rename(root / "notes.mkv")
+    QUEUED.clear()
+    assert (await _run_scan(session, lib))["moved"] == 1
+    item = (
+        await session.execute(select(Item).where(Item.library_id == lib.id))
+    ).scalar_one()
+    assert (item.extension, item.file_category, item.file_group) == ("mkv", "video", "video")
+    assert QUEUED == [str(item.id)]  # its details are those of a text file
+
+
+async def test_rename_keeps_a_type_found_from_the_contents(session, tmp_path):
+    root = tmp_path / "lib"
+    _write(root / "a.ts", BODY_A)
+    lib = await _mk_library(session, root, "l-keeptype")
+    await _run_scan(session, lib)
+    await _hash_all(session, lib)
+    item = (
+        await session.execute(select(Item).where(Item.library_id == lib.id))
+    ).scalar_one()
+    item.file_category, item.file_group = "development", "source-code"
+    await session.commit()
+    (root / "a.ts").rename(root / "b.ts")
+    QUEUED.clear()
+    assert (await _run_scan(session, lib))["moved"] == 1
+    await session.refresh(item)
+    assert (item.rel_path, item.file_category) == ("b.ts", "development")
+    assert QUEUED == []

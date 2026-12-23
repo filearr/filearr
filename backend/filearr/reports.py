@@ -67,9 +67,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import Grouping
 
-from filearr import share_map
+from filearr import gaps, share_map
 from filearr.models import (
     Agent,
+    ImagePrint,
     Item,
     ItemStatus,
     Library,
@@ -179,6 +180,7 @@ class ReportParams:
 _HEALTH = "Catalog health"
 _SPACE = "Space and duplicates"
 _PERMISSIONS = "Permissions"
+_COMPLETE = "Missing media"
 
 #: How the console lists the reports: the heading and one line for each, in this
 #: order. The ``description`` has the details.
@@ -195,7 +197,10 @@ LISTING: dict[str, tuple[str, str]] = {
     "duplicate_files": (_SPACE, "Identical files, by the space the extra copies take."),
     "largest_duplicates": (_SPACE, "The biggest files that exist more than once."),
     "duplicate_files_detail": (_SPACE, "Every copy on its own row, for use in a script."),
+    "similar_photos": (_SPACE, "Photos that look the same but are different files."),
     "stale_files": (_SPACE, "Files that have not changed for a long time."),
+    "missing_episodes": (_COMPLETE, "Gaps in the episode numbers of a season, and whole seasons."),
+    "missing_tracks": (_COMPLETE, "Gaps in the track numbers of an album."),
     "permissions_broad_access": (_PERMISSIONS, "Where everyone, or every account, can write."),
     "permissions_share_vs_fs": (
         _PERMISSIONS, "Where a share and its files disagree about who can read.",
@@ -2086,6 +2091,115 @@ _REPORTS = _REPORTS + (
         row=_row_sidecar_hygiene,
         supports_library=True,
         row_link="item",
+        default_limit=1000,
+    ),
+)
+
+def _build_similar_photos(params: ReportParams, scope_clause=None) -> Select:
+    group = {"partition_by": ImagePrint.group_number}
+    content = func.coalesce(Item.content_hash, Item.quick_hash)
+    pixels = func.coalesce(
+        Item.metadata_["width"].as_float() * Item.metadata_["height"].as_float(), 0
+    )
+    inner = (
+        select(
+            ImagePrint.group_number,
+            func.count().over(**group).label("files_in_group"),
+            func.max(Item.size).over(**group).label("largest"),
+            # Byte-identical files are in the duplicate reports.
+            (func.min(content).over(**group) != func.max(content).over(**group)).label("differ"),
+            pixels.label("pixels"),
+            Library.name.label("library"),
+            Item.id.label("item_id"),
+            Item.rel_path,
+            Item.metadata_["width"].as_string().label("width"),
+            Item.metadata_["height"].as_string().label("height"),
+            Item.size,
+            Item.mtime,
+        )
+        .join(Item, Item.id == ImagePrint.item_id)
+        .join(Library, Library.id == Item.library_id)
+        .where(_ACTIVE, ImagePrint.group_number.is_not(None))
+    )
+    inner = _apply_library(inner, params)
+    if scope_clause is not None:
+        inner = inner.where(scope_clause)
+    r = inner.subquery("r")
+    return (
+        select(r)
+        .where(r.c.files_in_group > 1, r.c.differ)
+        .order_by(
+            r.c.largest.desc(), r.c.group_number, r.c.pixels.desc(), r.c.size.desc(), r.c.item_id
+        )
+    )
+
+
+def _row_similar_photo(r: Any) -> dict:
+    return {
+        "group": str(r.group_number),
+        "files_in_group": r.files_in_group,
+        "library": r.library,
+        "rel_path": r.rel_path,
+        "resolution": f"{r.width}x{r.height}" if r.width and r.height else "",
+        "size": int(r.size or 0),
+        "mtime": r.mtime.isoformat() if r.mtime else "",
+        "item_id": str(r.item_id),
+    }
+
+
+_REPORTS = _REPORTS + (
+    CannedReport(
+        id="similar_photos",
+        title="Similar photos",
+        description=(
+            "Photos that look the same but are different files: resized, re-saved or lightly "
+            "edited copies, and shots taken right after each other. One row per file, the "
+            "highest resolution first in each group. Compared by their thumbnails, so look at "
+            "both before you delete one. Identical files are in the duplicate reports; RAW "
+            "files are left out. A nightly job fills this in: a large collection takes "
+            "several nights."
+        ),
+        columns=("group", "files_in_group", "library", "rel_path", "resolution", "size",
+                 "mtime", "item_id"),
+        build=_build_similar_photos,
+        scoped_build=_build_similar_photos,
+        row=_row_similar_photo,
+        supports_library=True,
+        row_link="item",
+        default_limit=1000,
+    ),
+    CannedReport(
+        id="missing_episodes",
+        title="Missing episodes",
+        description=(
+            "One row per season with a gap in its episode numbers, read from file names "
+            "(S01E05, S01E05-E06, 1x05). 'missing' lists the numbers that are absent below "
+            "the highest one you have; 'missing_seasons' names whole seasons absent before "
+            "this one. Specials (season 0) are left out. An episode missing after the last "
+            "one you have cannot be seen: file names do not say how long a season is."
+        ),
+        columns=("library", "show", "season", "have", "highest", "missing_count", "missing",
+                 "missing_seasons"),
+        build=gaps.episodes,
+        scoped_build=gaps.episodes,
+        row=gaps.episode_row,
+        supports_library=True,
+        default_limit=1000,
+    ),
+    CannedReport(
+        id="missing_tracks",
+        title="Missing tracks",
+        description=(
+            "One row per album folder (and disc) with a gap in its track numbers, read from "
+            "file names (07 Song, 07. Song, 1-07 Song, Artist - Album - 07 - Song). Folders "
+            "where few files are numbered, or with more gaps than files, are left out: they "
+            "are not a track list. A track missing after the last one you have cannot be seen."
+        ),
+        columns=("library", "album", "disc", "have", "highest", "missing_count", "missing"),
+        build=gaps.tracks,
+        scoped_build=gaps.tracks,
+        row=gaps.track_row,
+        supports_library=True,
         default_limit=1000,
     ),
 )

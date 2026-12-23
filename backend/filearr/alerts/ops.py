@@ -100,6 +100,8 @@ PERMISSION_CHANGE_RULE_NAME = "System: permission change"
 MASS_CHANGE_RULE_NAME = "System: unusual changes"
 FILE_DAMAGE_EVENT = "file_damage"
 FILE_DAMAGE_RULE_NAME = "System: changed file contents"
+SAVED_SEARCH_EVENT = "saved_search"
+SAVED_SEARCH_RULE_NAME = "System: saved searches"
 
 # Rolling per-library extract-error samples for the spike detector: a list of
 # (sampled_at, {library_id: total_error_count}). Module-level so it persists
@@ -184,6 +186,12 @@ async def seed_system_alert_rules(session_factory=None) -> None:
         {
             "name": FILE_DAMAGE_RULE_NAME,
             "event_types": [FILE_DAMAGE_EVENT],
+            "threshold_count": None,
+            "threshold_window_s": None,
+        },
+        {
+            "name": SAVED_SEARCH_RULE_NAME,
+            "event_types": [SAVED_SEARCH_EVENT],
             "threshold_count": None,
             "threshold_window_s": None,
         },
@@ -927,6 +935,51 @@ async def emit_file_damage(
                 "count": sum(changed.values()) + sum(unsure.values()),
                 "libraries": sorted({*changed, *unsure}),
                 "message": file_damage_alert(changed, unsure),
+            },
+            occurred_at=now,
+        )
+        .on_conflict_do_nothing()
+        .returning(AlertEvent.id)
+    )
+    inserted = (await session.execute(stmt)).first() is not None
+    await session.commit()
+    return inserted
+
+
+async def emit_saved_search(
+    session, *, search_id, name: str, files: list[str], run_key: str, now: datetime
+) -> bool:
+    """One alert per saved search and run that found new files. No-op (``False``) when the
+    rule is off."""
+    from filearr.search_alerts import EXAMPLES
+
+    rule = await _first_enabled_system_rule(session, SAVED_SEARCH_EVENT)
+    if rule is None:
+        return False
+    one = len(files) == 1
+    shown = [sanitize_error(f) for f in files[:EXAMPLES]]
+    more = f" and {len(files) - EXAMPLES:,} more" if len(files) > EXAMPLES else ""
+    message = (
+        f"{len(files):,} new {'file matches' if one else 'files match'} the saved search "
+        f'"{sanitize_error(name)}": {", ".join(shown)}{more}'
+    )
+    key = compute_dedup_key(SAVED_SEARCH_EVENT, str(search_id), str(rule.id))
+    stmt = (
+        pg_insert(AlertEvent)
+        .values(
+            rule_id=rule.id,
+            item_id=None,
+            library_id=None,
+            event_type=SAVED_SEARCH_EVENT,
+            dedup_key=f"{key}:{run_key}",
+            payload={
+                "event_type": SAVED_SEARCH_EVENT,
+                "rule_name": rule.name,
+                "saved_search_id": str(search_id),
+                "saved_search": sanitize_error(name),
+                "count": len(files),
+                "files": shown,
+                "message": message,
             },
             occurred_at=now,
         )

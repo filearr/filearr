@@ -413,6 +413,23 @@ Nothing to do if every user of your Filearr is an admin.
   for their first check. The numbers appear after the first run that finishes.
 - The upgrade adds one small column to the database.
 
+## Upgrading: gap reports, similar photos and saved search alerts {#release-catalog-insights}
+
+- New [reports](../reports.md): missing episodes, missing tracks and similar photos. Similar
+  photos is filled in by a new nightly job (05:15, at most 45 minutes each night). A large
+  photo collection takes several nights.
+- A saved search can now [alert on new files that match it](../alerts.md#saved-search-alerts).
+  An administrator turns it on per search, on the Search page.
+- A file renamed to another type (`notes.txt` to `notes.mkv`) now gets the new type and is read
+  again. Before, it kept the old type.
+- Renamed or moved **empty** files are now listed as gone and new, with a new item each. They
+  all have the same contents, so Filearr could give one file's tags to another.
+- A scheduled scan that could not be queued is tried again the next minute.
+- The console starts even when the search server is down, and sets up search once it answers.
+- New optional setting: `FILEARR_HSTS_SECONDS`, for
+  [HTTPS only](../reference/configuration.md#authentication-sessions). Off by default.
+- The upgrade adds two columns and one table to the database.
+
 ## Migration behavior (Alembic)
 
 The bootstrap, `scripts/init_db.py`, is **idempotent** and handles every state:

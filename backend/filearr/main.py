@@ -1,5 +1,6 @@
 """FastAPI application factory."""
 
+import asyncio
 import logging
 import os
 import sys
@@ -69,6 +70,35 @@ def check_single_process(environ: Mapping[str, str], argv: Sequence[str]) -> Non
         )
 
 
+SEARCH_RETRY_SECONDS = 15.0
+
+
+async def prepare_search() -> asyncio.Task | None:
+    """Apply the search index settings. When the search server does not answer, the API
+    starts without it and the returned task keeps trying; an index with the wrong key
+    (``RuntimeError``) still stops the start."""
+    try:
+        await ensure_index()
+        return None
+    except RuntimeError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - any client or network error
+        logger.warning("Search server not ready, starting without it: %s", exc)
+
+    async def keep_trying() -> None:
+        while True:
+            await asyncio.sleep(SEARCH_RETRY_SECONDS)
+            try:
+                await ensure_index()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Search server still not ready: %s", exc)
+            else:
+                logger.info("Search server is ready")
+                return
+
+    return asyncio.create_task(keep_trying())
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Console Logs panel: persist this process's log stream to app_logs.
@@ -91,7 +121,7 @@ async def lifespan(app: FastAPI):
     # P2-T7: mirror the builtin exclusion presets into preset_bundles and load
     # the operator's custom ones (best-effort: a pre-migration DB just skips).
     await _seed_and_load_presets()
-    await ensure_index()
+    search_task = await prepare_search()
     # Open the procrastinate pool ONCE for the app's lifetime. The defer
     # helpers used to open/close per call, which not only churned pools but
     # let concurrent requests close the pool under each other (same class as
@@ -101,6 +131,8 @@ async def lifespan(app: FastAPI):
 
     await proc_app.open_async()
     yield
+    if search_task is not None:
+        search_task.cancel()
     await proc_app.close_async()
 
 

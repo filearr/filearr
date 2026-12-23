@@ -438,3 +438,21 @@ async def test_supervisor_bound_combines_scan_path_scope(monkeypatch):
     await bound_root("")
     await bound_root("incoming")
     assert calls == [("lib1", None), ("lib1", None), ("lib1", "incoming")]
+
+
+@pytest.mark.asyncio
+async def test_a_scan_that_could_not_be_queued_is_tried_again(tick_env, monkeypatch):
+    maker, worker = tick_env["maker"], tick_env["worker"]
+    lib = await _mk_library(maker, name="first", scan_cron="0 4 * * *")
+    other = await _mk_library(maker, name="second", scan_cron="0 4 * * *")
+    works = worker.defer_scan
+
+    async def fails(library_id: str, **kw):
+        if library_id == lib:
+            raise ConnectionError("queue unreachable")
+        return await works(library_id, **kw)
+
+    monkeypatch.setattr(worker, "defer_scan", fails)
+    assert await worker._defer_due_scans(datetime(2026, 7, 7, 4, 0, 5)) == [other]
+    monkeypatch.setattr(worker, "defer_scan", works)
+    assert await worker._defer_due_scans(datetime(2026, 7, 7, 4, 1, 5)) == [lib]

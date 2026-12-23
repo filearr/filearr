@@ -167,6 +167,7 @@ AGE_NET_EXEMPT_TASKS: tuple[str, ...] = (
     "filearr.worker.rehash_library",
     "filearr.worker.sync_directory",
     "filearr.worker.verify_files",  # reads for FILEARR_VERIFY_HOURS
+    "filearr.worker.similar_photos",  # reads for FILEARR_SIMILAR_PHOTOS_MINUTES
 )
 
 
@@ -893,6 +894,10 @@ async def defer_embed_missing() -> int | None:
             return None  # one is waiting already
 
 
+#: Rows one statement removes from the recycle bin (a statement takes 65,535 values).
+PURGE_CHUNK = 5000
+
+
 # Scheduled by maintenance_tick (registry default "0 4 * * *" in
 # filearr.maintenance; operator-overridable from the Jobs page).
 # FIX-8: periodic maintenance tasks carry NO retry -- a transient failure is
@@ -935,10 +940,11 @@ async def purge_recycle_bin(timestamp: int) -> int:
             )
         )
         ids = [str(i) for (i,) in rows]
-        if ids:
-            await session.execute(delete(Item).where(Item.id.in_(ids)))
+        for at in range(0, len(ids), PURGE_CHUNK):
+            part = ids[at : at + PURGE_CHUNK]
+            await session.execute(delete(Item).where(Item.id.in_(part)))
             await session.commit()
-            await delete_docs(ids)
+            await delete_docs(part)
     return len(ids)
 
 
@@ -1478,6 +1484,33 @@ async def verify_files(timestamp: int) -> dict:
     return await verify_files_now()
 
 
+@proc_app.task(
+    queue="maintenance",
+    name="filearr.worker.similar_photos",
+    queueing_lock="similar-photos",  # no retry: tomorrow's run continues
+    lock="similar-photos",
+)
+async def similar_photos(timestamp: int) -> dict:
+    """Compare photos by their thumbnails (``filearr.look_alikes``)."""
+    from filearr import look_alikes, maintmode
+
+    if await maintmode.is_active_standalone():
+        return {"status": "skipped", "reason": "maintenance_mode"}
+    return await look_alikes.run(minutes=get_settings().similar_photos_minutes)
+
+
+@proc_app.task(
+    queue="maintenance",
+    name="filearr.worker.search_alerts",
+    queueing_lock="search-alerts",  # no retry: the next run looks at the same files
+)
+async def search_alerts(timestamp: int) -> dict:
+    """Report new files that match a saved search (``filearr.search_alerts``)."""
+    from filearr import search_alerts as sa_mod
+
+    return await sa_mod.run()
+
+
 # --- LDAP-T1: AD/LDAP directory sync + SID reconciliation --------------------
 # Enumerate the directory (users + groups), upsert directory_objects, tombstone
 # objects gone from AD, then RECONCILE: every SID an agent pushed into a
@@ -1984,6 +2017,26 @@ async def purge_meili_failed_tasks() -> dict:
 # value. `timestamp` is the Unix time of the tick that fired this run and is used
 # both as the cron reference minute and as Procrastinate's periodic dedup key
 # (a given minute defers at most once, even if the scheduler double-fires).
+async def _defer_occurrence(session, row, occ, library_id: str, **scope) -> bool:
+    """Mark a schedule's occurrence as used, then queue its scan. When the queue
+    cannot be reached the mark is taken back, so the next minute tries again."""
+    before = row.last_cron_fired_at
+    row.last_cron_fired_at = occ
+    await session.commit()
+    try:
+        return await defer_scan(library_id, **scope) is not None
+    except Exception:
+        _logging.getLogger("filearr.schedule").exception(
+            "Could not queue the scheduled scan of library %s; trying again next minute",
+            library_id,
+        )
+        # Without an earlier run only the current minute counts as due, so a first run
+        # is marked as just before this one.
+        row.last_cron_fired_at = before or occ - timedelta(minutes=1)
+        await session.commit()
+        return False
+
+
 async def _defer_due_scans(tick: datetime) -> list[str]:
     """Defer every scan due at ``tick`` and return their scheduling keys.
 
@@ -2068,10 +2121,7 @@ async def _defer_due_scans(tick: datetime) -> list[str]:
                 else None
             )
             if occ is not None and not any_running:
-                library.last_cron_fired_at = occ
-                await session.commit()
-                job = await defer_scan(str(library.id))
-                if job is not None:
+                if await _defer_occurrence(session, library, occ, str(library.id)):
                     deferred.append(str(library.id))
 
             # --- per-path scoped scans (only rows carrying their OWN cron) ---
@@ -2097,10 +2147,9 @@ async def _defer_due_scans(tick: datetime) -> list[str]:
                     continue  # full-scan lock wins; the full scan covers this subtree
                 if sp.rel_path in busy_scopes:
                     continue  # a scoped scan of this exact subtree is already running
-                sp.last_cron_fired_at = sp_occ  # consume in the enqueue commit
-                await session.commit()
-                job = await defer_scan(str(library.id), rel_path=sp.rel_path)
-                if job is not None:
+                if await _defer_occurrence(
+                    session, sp, sp_occ, str(library.id), rel_path=sp.rel_path
+                ):
                     deferred.append(f"{library.id}:{sp.rel_path}")
     return deferred
 

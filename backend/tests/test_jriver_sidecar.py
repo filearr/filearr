@@ -66,3 +66,10 @@ def test_invalid_control_chars_rejected_and_list_capped():
     raw = b'<MPL><Item><Field Name="Genre">' + b"a;" * 200 + b"</Field></Item></MPL>"
     out = parse_jrsidecar_bytes(raw)
     assert len(out["genre"]) == 50
+
+
+def test_a_number_the_database_cannot_hold_is_left_out():
+    from filearr.jriver import _int
+
+    assert _int("2021-01-01") == 2021
+    assert _int("20210000000000") is None

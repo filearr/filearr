@@ -33,6 +33,8 @@
     createSavedSearch,
     updateSavedSearch,
     deleteSavedSearch,
+    setSavedSearchAlert,
+    type AuthPrincipal,
     copyCounts as apiCopyCounts,
     searchTags,
     searchPrincipals,
@@ -77,7 +79,8 @@
     type RangePair,
     type UiState,
   } from "./searchState";
-  import { dslToParams, mergeDslParams, type DslResult } from "./searchDsl";
+  import { dslToParams, mergeDslParams, savedSearchAlertParams, type DslResult } from "./searchDsl";
+  import { canSeePanel } from "./access";
   import {
     boundsProbePairs,
     boundsProbeParams,
@@ -102,6 +105,9 @@
   // facetStats-derived range sliders. P3-T7 — Saved panel + deep-linkable   //
   // param hash (#/search?...). FIX-4 — full-width rows, filename priority.   //
   // ---------------------------------------------------------------------- //
+
+  let { me = null, authDisabled = false }: { me?: AuthPrincipal | null; authDisabled?: boolean } = $props();
+  const canAlert = $derived(canSeePanel("savedSearchAlerts", me, authDisabled));
 
   type Hit = Record<string, unknown>;
   // W8: type filtering is the two-level file taxonomy. ``file_category`` (coarse,
@@ -874,6 +880,26 @@
     try {
       await updateSavedSearch(ss.id, { name });
       await loadSaved();
+    } catch (e) {
+      setSavedError(ss.id, errorMessage(e));
+    }
+  }
+
+  async function toggleSavedAlert(ss: SavedSearch) {
+    setSavedError(ss.id, "");
+    let params: Record<string, string> | null = null;
+    if (!ss.alert) {
+      const watch = savedSearchAlertParams(ss.params ?? {}, (s) => HASH_RE.test(s));
+      if (watch.unsupported.length) {
+        setSavedError(ss.id, `An alert cannot check ${watch.unsupported.join(", ")}. Save the search without it first.`);
+        return;
+      }
+      params = watch.params;
+    }
+    try {
+      await setSavedSearchAlert(ss.id, params);
+      await loadSaved();
+      if (params) toast('Alert on. Give the rule "System: saved searches" on the Alerts page a channel, and turn it on.');
     } catch (e) {
       setSavedError(ss.id, errorMessage(e));
     }
@@ -1843,6 +1869,11 @@
                   class="min-w-0 flex-1 truncate rounded-control px-2 py-1 text-left hover:bg-surface-3"
                   title={`Apply "${ss.name}"`}
                   onclick={() => applySaved(ss)}>{ss.name}</button>
+                {#if canAlert}
+                  <Button size="sm" aria-pressed={ss.alert} aria-label={`Alert for ${ss.name}`}
+                    title="Report new files that match this search"
+                    onclick={() => toggleSavedAlert(ss)}>{ss.alert ? "Alert on" : "Alert off"}</Button>
+                {/if}
                 <Button size="sm" onclick={() => renameSaved(ss)}>Rename</Button>
                 <Button size="sm" variant="danger" onclick={() => removeSaved(ss)}>Delete</Button>
               </div>

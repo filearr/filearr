@@ -251,6 +251,9 @@ async def test_registry_lists_every_canned_report(api):
         "empty_files",
         "sidecar_hygiene",
         "library_health",
+        "missing_episodes",
+        "missing_tracks",
+        "similar_photos",
     }
 
 

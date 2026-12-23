@@ -352,6 +352,28 @@ _SPECS: tuple[MaintTaskSpec, ...] = (
         lock="monitor-disk",
     ),
     MaintTaskSpec(
+        key="similar_photos",
+        task_name="filearr.worker.similar_photos",
+        title="Similar photos",
+        description=(
+            "Compares photos by their thumbnails for the Similar photos report. Reads "
+            "thumbnails for at most FILEARR_SIMILAR_PHOTOS_MINUTES, never the photos."
+        ),
+        category="integrity", default_cron="15 5 * * *",
+        lock="similar-photos", editable=True,
+    ),
+    MaintTaskSpec(
+        key="search_alerts",
+        task_name="filearr.worker.search_alerts",
+        title="Saved search alerts",
+        description=(
+            "Looks for new files that match the saved searches with an alert, and "
+            "reports them through the rule System: saved searches."
+        ),
+        category="monitors", default_cron="*/10 * * * *",
+        lock="search-alerts", editable=True,
+    ),
+    MaintTaskSpec(
         key="monitor_agents",
         task_name="filearr.tasks.agentmon.monitor_agents",
         title="Agent health monitor",
@@ -542,8 +564,8 @@ def _deferrer(spec: MaintTaskSpec):
         kwargs["lock"] = "search-index-rebuild"  # index_sync.REBUILD_LOCK
     if spec.key == "embed_missing":
         kwargs["lock"] = "embed-missing"  # as on the task: one run at a time
-    if spec.key == "verify_files":
-        kwargs["lock"] = "verify-files"
+    if spec.key in ("verify_files", "similar_photos"):
+        kwargs["lock"] = spec.lock
     if spec.key == "rebuild_index":
         kwargs["priority"] = get_settings().index_priority
     elif spec.key in ("embed_missing", "chunk_missing", "rebuild_chunks_index"):

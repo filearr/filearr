@@ -81,3 +81,11 @@ async def test_docs_pages_run_no_script_from_elsewhere(app_factory):  # noqa: F8
             assert "https://cdn" not in r.text, path
         assert (await c.get("/api/llm/v1/redoc")).status_code == 404
         assert (await c.get("/api/llm/v1/openapi.json")).status_code == 200
+
+
+async def test_https_only_is_a_choice(console, monkeypatch):
+    async with console as c:
+        assert "strict-transport-security" not in (await c.get("/")).headers
+        monkeypatch.setattr(get_settings(), "hsts_seconds", 86400)
+        for path in ("/", "/api/v1/nope"):
+            assert (await c.get(path)).headers["strict-transport-security"] == "max-age=86400"

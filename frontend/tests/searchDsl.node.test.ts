@@ -9,7 +9,7 @@ process.env.TZ = "Asia/Tokyo";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { dslToParams, mergeDslParams } from "../src/lib/searchDsl.ts";
+import { dslToParams, mergeDslParams, savedSearchAlertParams } from "../src/lib/searchDsl.ts";
 import { DSL_SECTIONS, dslSectionsFor } from "../src/lib/dslHelp.ts";
 
 const NOW = Date.UTC(2026, 10, 1, 12, 0, 0, 750); // fractional second: floored
@@ -221,4 +221,18 @@ test("the range form the search help documents translates to both bounds", () =>
   const form = /modified:\S+\.\.\S+?(?=\s|$)/.exec(body)?.[0] ?? "";
   assert.equal(form, "modified:2024-01-01..2024-12-31");
   assert.deepEqual(Object.keys(dslToParams(form, NOW).params), ["mtime_gte", "mtime_lte"]);
+});
+
+test("savedSearchAlertParams: operators are translated, a checksum becomes hash", () => {
+  const isHash = (q: string) => /^[0-9a-f]{16,64}$/.test(q);
+  assert.deepEqual(savedSearchAlertParams({ q: "dune ext:mkv", library: "a" }, isHash, NOW), {
+    params: { q: "dune", library: "a", extension: "mkv" },
+    unsupported: [],
+  });
+  assert.deepEqual(savedSearchAlertParams({ q: "0123456789abcdef" }, isHash, NOW), {
+    params: { hash: "0123456789abcdef" },
+    unsupported: [],
+  });
+  assert.deepEqual(savedSearchAlertParams({ q: "dune path:/x" }, isHash, NOW).unsupported, ["path:/x"]);
+  assert.deepEqual(savedSearchAlertParams({ extension: "mkv" }, isHash, NOW).params, { extension: "mkv" });
 });

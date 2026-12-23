@@ -40,6 +40,13 @@ class SavedSearchUpdate(BaseModel):
     params: dict[str, Any] | None = None
 
 
+class SavedSearchAlertIn(BaseModel):
+    """The search to watch, as flat ``/search`` parameters: unlike the saved ones they
+    hold no typed operators (``size:>1G``), which only the console translates."""
+
+    params: dict[str, Any]
+
+
 class SavedSearchOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -47,5 +54,7 @@ class SavedSearchOut(BaseModel):
     name: str
     params: dict[str, Any]
     owner_principal: str | None = None
+    #: New files that match are reported (rule "System: saved searches").
+    alert: bool = False
     created_at: datetime
     updated_at: datetime

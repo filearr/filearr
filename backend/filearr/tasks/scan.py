@@ -1127,6 +1127,7 @@ async def _scan_body(
         # a sync_items after the move commit (cross-library survivors already
         # ride pending_extract -> extract -> index, so only intra moves need this).
         move_survivor_ids = [mo.survivor_id for mo in moved_out]
+        pending_extract.extend(mo.survivor_id for mo in moved_out if mo.retyped)
 
         # --- Cross-library move identity (roadmap §13), after the intra pass --
         # New rows the intra-library pass left unmatched are compared against

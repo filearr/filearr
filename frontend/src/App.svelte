@@ -661,7 +661,7 @@
       <p class="py-8 text-sm text-muted">Authentication is disabled on this deployment — there is no account to manage.</p>
     {/if}
   {:else}
-    {#await loadPage("search")}{@render pageLoading()}{:then m}<m.default />{:catch}{@render pageLoadFailed()}{/await}
+    {#await loadPage("search")}{@render pageLoading()}{:then m}<m.default {me} authDisabled={authMode === "disabled"} />{:catch}{@render pageLoadFailed()}{/await}
   {/if}
   </svelte:boundary>
   {/key}

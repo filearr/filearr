@@ -91,6 +91,9 @@ class SecurityHeadersMiddleware:
                     "content-security-policy",
                     f"{_DOCS_CSP if docs else ''}frame-ancestors {frame_ancestors()}",
                 )
+                # Browsers ignore it over plain HTTP, so it needs no check of its own.
+                if (seconds := get_settings().hsts_seconds) > 0:
+                    headers.setdefault("strict-transport-security", f"max-age={seconds}")
             await send(message)
 
         await self.app(scope, receive, send_wrapper)

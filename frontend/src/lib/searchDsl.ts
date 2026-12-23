@@ -299,3 +299,17 @@ export function mergeDslParams(base: Record<string, string>, dsl: DslResult): Re
   }
   return p;
 }
+
+/** What the alert of a saved search watches: its params as /search receives them, with
+ *  the typed operators translated. `unsupported` lists operators search cannot apply:
+ *  the page ignores them, an alert must not. `isHash`: the text is a checksum. */
+export function savedSearchAlertParams(
+  params: Record<string, string>,
+  isHash: (q: string) => boolean,
+  now: number = Date.now(),
+): { params: Record<string, string>; unsupported: string[] } {
+  const { q = "", ...rest } = params;
+  if (isHash(q.trim())) return { params: { ...rest, hash: q.trim().toLowerCase() }, unsupported: [] };
+  const dsl = dslToParams(q, now);
+  return { params: mergeDslParams(params, dsl), unsupported: dsl.unsupported };
+}
