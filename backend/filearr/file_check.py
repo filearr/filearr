@@ -8,6 +8,8 @@ first and then those checked longest ago, until its time is up:
 * no checksum yet: the one read now is stored (the first round only records);
 * the same checksum: the file is fine; an old 16-character one is upgraded;
 * a different one: the stored checksum is kept and a :class:`DamagedFile` row says so.
+  ``first_check`` marks a file that was never compared before: its checksum may be of
+  an earlier version, so Health shows those apart, as a warning.
 
 A report remembers the checksum, size and date the file had when it was right. It
 closes by itself when a later read finds that checksum again (a good copy was
@@ -28,6 +30,7 @@ import asyncio
 import logging
 import os
 import time
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 
@@ -35,7 +38,8 @@ import xxhash
 from sqlalchemy import func, literal, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from filearr import db
+from filearr import app_settings, db
+from filearr.humanize import human_bytes
 from filearr.models import DamagedFile, FileCheck, Item, ItemStatus, Library
 from filearr.verify import MTIME_EPSILON
 
@@ -310,6 +314,7 @@ async def _write(session, row, stored: str | None, same: bool, h128: str, now) -
     if stamped.first() is None:
         return "skipped", False
     if report is not None:
+        report.found_hash = h128  # "Mark as checked" accepts what was read last
         return "still_damaged", False  # reported before; still not the original contents
     if stored is None:
         return "baseline", new_hash
@@ -325,6 +330,7 @@ async def _write(session, row, stored: str | None, same: bool, h128: str, now) -
             found_hash=h128,
             size=row.size,
             mtime=row.mtime,
+            first_check=row.checked_at is None,
             found_at=now,
         )
         .on_conflict_do_nothing(
@@ -332,6 +338,32 @@ async def _write(session, row, stored: str | None, same: bool, h128: str, now) -
         )
     )
     return "damaged", False
+
+
+def coverage_text(c: dict) -> str:
+    """How far the checks are, from what :func:`save_coverage` stored."""
+    noun = "file" if c["checked"] == 1 else "files"
+    read = f"The last run read {c['checked']:,} {noun} ({human_bytes(c['bytes'])})."
+    if c["never_checked"]:
+        return (
+            f"{read} {c['never_checked']:,} of {c['total']:,} files still wait for "
+            "their first check."
+        )
+    return f"{read} All {c['total']:,} files were checked at least once."
+
+
+async def save_coverage(out: Outcome) -> None:
+    """Keep and log what a run read: counting it again for every look at the Health
+    page would read the whole catalog."""
+    if not out.libraries:
+        return
+    c = {k: getattr(out, k) for k in ("checked", "bytes", "never_checked", "total")}
+    async with db.SessionLocal() as session:
+        await app_settings.set_value(
+            session, app_settings.KEY_FILE_CHECK_COVERAGE, c, updated_by=None
+        )
+        await session.commit()
+    log.info("Check file contents: %s", coverage_text(c))
 
 
 async def alert_new(now: datetime | None = None) -> int:
@@ -344,7 +376,7 @@ async def alert_new(now: datetime | None = None) -> int:
     async with db.SessionLocal() as session:
         rows = (
             await session.execute(
-                select(DamagedFile.id, Library.name)
+                select(DamagedFile.id, DamagedFile.first_check, Library.name)
                 .join(Library, Library.id == DamagedFile.library_id)
                 .where(DamagedFile.checked_at.is_(None), DamagedFile.alerted_at.is_(None))
                 .with_for_update(of=DamagedFile)
@@ -360,8 +392,8 @@ async def alert_new(now: datetime | None = None) -> int:
         await session.commit()
         await emit_file_damage(
             session,
-            count=len(rows),
-            libraries=sorted({r.name for r in rows}),
+            changed=Counter(r.name for r in rows if not r.first_check),
+            unsure=Counter(r.name for r in rows if r.first_check),
             run_key=now.isoformat(),
             now=now,
         )

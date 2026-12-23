@@ -403,6 +403,16 @@ Nothing to do if every user of your Filearr is an admin.
 - The Jobs page no longer marks healthy long jobs, such as the nightly search check, as
   stalled after an hour.
 
+## Upgrading: clearer file check results {#release-file-check-coverage}
+
+- A file that does not match its checksum the first time it is checked is now a warning, not a
+  problem, and is listed apart. Older versions could keep the checksum of an earlier version of
+  a file, so such a file is often fine. Open it, then choose **Mark as checked**.
+- Files already listed before this upgrade stay listed as problems until you mark them.
+- The Health page and the log now say how many files the last run read and how many still wait
+  for their first check. The numbers appear after the first run that finishes.
+- The upgrade adds one small column to the database.
+
 ## Migration behavior (Alembic)
 
 The bootstrap, `scripts/init_db.py`, is **idempotent** and handles every state:

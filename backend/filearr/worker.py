@@ -1454,6 +1454,7 @@ async def verify_files_now() -> dict:
             rate_mbps=settings.verify_rate_mbps,
             now=datetime.now(UTC),
         )
+        await file_check.save_coverage(out)
     finally:
         # Also after a failed run: what it found is already stored.
         await file_check.alert_new()

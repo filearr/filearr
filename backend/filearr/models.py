@@ -872,6 +872,9 @@ class DamagedFile(Base):
     #: Size and date the file had when it was right: a new one means it was edited.
     size: Mapped[int] = mapped_column(BigInteger)
     mtime: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    #: Found the first time the file was compared. Its checksum may then be an old one
+    #: (before December 2026 a change could leave it behind), so this is less certain.
+    first_check: Mapped[bool] = mapped_column(server_default=text("false"))
     #: When the alert for this report went out (or was not wanted).
     alerted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     found_at: Mapped[datetime] = mapped_column(

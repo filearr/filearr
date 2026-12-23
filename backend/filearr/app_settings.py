@@ -42,6 +42,8 @@ KEY_OIDC_CONFIG = "oidc_config"
 # version, never on a bare timer.
 KEY_TAXONOMY_SEED_FINGERPRINT = "taxonomy_seed_fingerprint"
 KEY_TAXONOMY_RECLASSIFIED_VERSION = "taxonomy_reclassified_version"
+#: What the last "Check file contents" run read (``file_check.save_coverage``).
+KEY_FILE_CHECK_COVERAGE = "file_check_coverage"
 KNOWN_KEYS = frozenset(
     {
         KEY_SESSION_INACTIVITY_HOURS,
@@ -51,6 +53,7 @@ KNOWN_KEYS = frozenset(
         KEY_OIDC_CONFIG,
         KEY_TAXONOMY_SEED_FINGERPRINT,
         KEY_TAXONOMY_RECLASSIFIED_VERSION,
+        KEY_FILE_CHECK_COVERAGE,
     }
 )
 

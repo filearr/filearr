@@ -886,15 +886,33 @@ def file_damage_message(count: int, libraries: list[str]) -> str:
     return f"{count} {noun} in {', '.join(libraries)} changed without a new date"
 
 
+def file_first_check_message(count: int, libraries: list[str]) -> str:
+    noun, whose = ("file", "its") if count == 1 else ("files", "their")
+    return f"{count} {noun} in {', '.join(libraries)} did not match at {whose} first check"
+
+
+def file_damage_alert(changed: dict[str, int], unsure: dict[str, int]) -> str:
+    """``changed`` and ``unsure`` (found at a file's first check): files per library."""
+    parts = [
+        message(sum(per_lib.values()), sorted(per_lib))
+        for message, per_lib in (
+            (file_damage_message, changed), (file_first_check_message, unsure),
+        )
+        if per_lib
+    ]
+    return ". ".join([*parts, "The Health page lists them."])
+
+
 async def emit_file_damage(
-    session, *, count: int, libraries: list[str], run_key: str, now: datetime
+    session, *, changed: dict[str, int], unsure: dict[str, int], run_key: str, now: datetime
 ) -> bool:
     """One alert per file-check run that found new changed contents. No-op (``False``)
     when the rule is off."""
     rule = await _first_enabled_system_rule(session, FILE_DAMAGE_EVENT)
     if rule is None:
         return False
-    names = [sanitize_error(n) for n in libraries]
+    changed = {sanitize_error(n): c for n, c in changed.items()}
+    unsure = {sanitize_error(n): c for n, c in unsure.items()}
     stmt = (
         pg_insert(AlertEvent)
         .values(
@@ -906,10 +924,9 @@ async def emit_file_damage(
             payload={
                 "event_type": FILE_DAMAGE_EVENT,
                 "rule_name": rule.name,
-                "count": count,
-                "libraries": names,
-                "message": file_damage_message(count, names)
-                + ". The Health page lists them.",
+                "count": sum(changed.values()) + sum(unsure.values()),
+                "libraries": sorted({*changed, *unsure}),
+                "message": file_damage_alert(changed, unsure),
             },
             occurred_at=now,
         )

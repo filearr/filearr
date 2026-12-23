@@ -497,11 +497,15 @@ async def change_warning_checked(
     dependencies=[Depends(require_scope("admin"))],
 )
 async def damaged_files_checked(
-    library_id: uuid.UUID, request: Request, session: AsyncSession = Depends(get_session)
+    library_id: uuid.UUID,
+    request: Request,
+    first: bool | None = None,
+    session: AsyncSession = Depends(get_session),
 ) -> None:
     """Someone looked at the files whose contents changed in this library and accepts
-    them as they are now: their new checksum becomes the one to compare with."""
-    from sqlalchemy import select, update
+    them as they are now: their new checksum becomes the one to compare with. ``first``
+    limits this to files found at their first check (true) or at a later one (false)."""
+    from sqlalchemy import select, true, update
 
     from filearr import audit
     from filearr.models import DamagedFile, Item
@@ -511,6 +515,7 @@ async def damaged_files_checked(
         await session.execute(
             select(DamagedFile)
             .where(DamagedFile.library_id == library_id, DamagedFile.checked_at.is_(None))
+            .where(true() if first is None else DamagedFile.first_check.is_(first))
             .with_for_update()
         )
     ).scalars().all()

@@ -179,11 +179,17 @@ longest ago.
 | has no checksum yet | the one read now is stored. The first round only records. |
 | reads the same | the date of the check is kept |
 | reads differently | it is shown on the Health page under **Changed file contents** |
+| reads differently at its first check | the same, but as a milder warning: the stored checksum may be of an earlier version |
 | has a new size or date | it is left to the next scan |
 
 **What to do.** Open the file. If it is damaged, restore a good copy from your backup: the next
 check finds the old contents again and the warning goes away by itself. If a program changed
-it on purpose, choose **Mark as checked**; the new contents then count as correct.
+it on purpose, choose **Mark as checked**; the new contents then count as correct. Files that
+did not match at their first check are listed apart and have their own **Mark as checked**.
+If you restored a file, let the next check read it before you mark it.
+
+**How far it is.** The same line on the Health page says how many files the last run read and
+how many still wait for their first check. The log has it too.
 
 **How long a round takes.** Each night's run stops after 3 hours and reads at most 50 MB/s,
 about 500 GB a night. 2 TB of photos take 4 nights; 135 TB would take most of a year, which is

@@ -281,7 +281,9 @@ DAMAGE_EXAMPLES = 5
 
 
 async def check_damage(session: AsyncSession, now: datetime) -> Check:
-    from filearr.alerts.ops import file_damage_message
+    from filearr import app_settings
+    from filearr.alerts.ops import file_damage_message, file_first_check_message
+    from filearr.file_check import coverage_text
     from filearr.models import DamagedFile, Item, ItemStatus, Library
 
     checked = (
@@ -291,7 +293,10 @@ async def check_damage(session: AsyncSession, now: datetime) -> Check:
         return Check("damage", "Changed file contents", "No library is checked.")
     rows = (
         await session.execute(
-            select(Library.id, Library.name, DamagedFile.rel_path, DamagedFile.found_at)
+            select(
+                Library.id, Library.name, DamagedFile.rel_path, DamagedFile.found_at,
+                DamagedFile.first_check,
+            )
             .join(DamagedFile, DamagedFile.library_id == Library.id)
             # A new size or date: someone edited the file, and the scan takes over.
             .join(Item, (Item.id == DamagedFile.item_id)
@@ -304,30 +309,43 @@ async def check_damage(session: AsyncSession, now: datetime) -> Check:
             .order_by(Library.name, DamagedFile.rel_path)
         )
     ).all()
-    by_lib: dict = {}
-    for lib_id, name, rel, found_at in rows:
-        entry = by_lib.setdefault(lib_id, {"name": name, "paths": [], "since": found_at})
+    groups: dict = {}
+    for lib_id, name, rel, found_at, first in rows:
+        entry = groups.setdefault(
+            (lib_id, first), {"name": name, "paths": [], "since": found_at}
+        )
         entry["paths"].append(rel)
         entry["since"] = min(entry["since"], found_at)
     found = []
-    for lib_id, e in by_lib.items():
+    for (lib_id, first), e in groups.items():
         shown = e["paths"][:DAMAGE_EXAMPLES]
         more = len(e["paths"]) - len(shown)
         detail = "\n".join(shown) + (f"\nand {more:,} more" if more else "")
-        detail += (
-            "\nRestore a good copy and the next check clears this, or mark as checked "
-            "to accept the new contents."
-        )
+        if first:
+            detail += (
+                "\nTheir stored checksum may be of an earlier version. Open the files: if "
+                "they are fine, mark as checked. If one is damaged, restore a good copy and "
+                "let the next check read it before you mark it."
+            )
+        else:
+            detail += (
+                "\nRestore a good copy and the next check clears this, or mark as checked "
+                "to accept the new contents."
+            )
+        message = file_first_check_message if first else file_damage_message
         found.append(
             Finding(
-                PROBLEM,
-                file_damage_message(len(e["paths"]), [e["name"]]),
+                WARN if first else PROBLEM,
+                message(len(e["paths"]), [e["name"]]),
                 detail,
                 e["since"],
-                checked_url=f"/system/damaged-files/{lib_id}/checked",
+                checked_url=f"/system/damaged-files/{lib_id}/checked?first={str(first).lower()}",
             )
         )
     summary = "Waiting for someone to look." if found else "No changed contents found."
+    coverage = await app_settings.get_value(session, app_settings.KEY_FILE_CHECK_COVERAGE)
+    if coverage:
+        summary += f" {coverage_text(coverage)}"
     return Check("damage", "Changed file contents", summary, found)
 
 

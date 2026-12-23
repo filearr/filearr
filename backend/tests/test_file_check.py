@@ -356,7 +356,7 @@ async def test_health_lists_damage_per_library(central, tmp_path):
     assert finding.status == "problem"
     assert finding.text == "2 files in vf-health changed without a new date"
     assert "a.jpg" in finding.detail and "b.jpg" in finding.detail
-    assert finding.checked_url == f"/system/damaged-files/{lib.id}/checked"
+    assert finding.checked_url == f"/system/damaged-files/{lib.id}/checked?first=false"
     assert check.as_dict()["findings"][0]["checked_url"] == finding.checked_url
 
 
@@ -574,3 +574,114 @@ async def test_libraries_take_turns(central, tmp_path, monkeypatch):
     assert len(seen) == 6 and seen[0] != seen[1] and seen[2] != seen[3]
     seen.clear()
     assert (await _run()).matched == 6
+
+
+# ------------------------------------------------------------------ first check, coverage
+async def _stale_checksum(s, root, name) -> object:
+    """A file never read by a check, whose stored checksum is of other contents."""
+    lib = await _lib(s, root, name, {"old.jpg": b"o" * 100})
+    (await _items(s, lib))["old.jpg"].content_hash = "0" * 32
+    await s.commit()
+    return lib
+
+
+async def test_mismatch_at_the_first_check_is_only_a_warning(central, tmp_path):
+    lib = await _stale_checksum(central, tmp_path / "l", "vf-first")
+    assert (await _run()).damaged == 1
+    [report] = await _open_reports(central, lib)
+    assert report.first_check is True
+    [finding] = (await health.check_damage(central, datetime.now(UTC))).findings
+    assert finding.status == "warn"
+    assert finding.text == "1 file in vf-first did not match at its first check"
+    assert "old.jpg" in finding.detail
+    # Read again and still different: nothing new is known about it.
+    assert (await _run()).still_damaged == 1
+    assert [r.first_check for r in await _open_reports(central, lib)] == [True]
+
+
+async def test_mismatch_after_a_good_check_is_a_problem(central, tmp_path):
+    lib = await _damage_once(central, tmp_path / "l", "vf-later")
+    await worker.verify_files_now()
+    assert {r.first_check for r in await _open_reports(central, lib)} == {False}
+
+
+async def test_mark_checked_accepts_only_the_kind_it_was_shown_for(
+    central, tmp_path, api, monkeypatch
+):
+    async def _defer(ids):
+        pass
+
+    monkeypatch.setattr(worker, "defer_index_sync", _defer)
+    root = tmp_path / "l"
+    lib = await _lib(central, root, "vf-kinds", {"a.jpg": b"a" * 100})
+    await _run()
+    _rewrite_keeping_date(root / "a.jpg", b"x" * 100)
+    _write(root / "old.jpg", b"o" * 100)
+    await _run_scan(central, lib)
+    (await _items(central, lib))["old.jpg"].content_hash = "0" * 32
+    await central.commit()
+    assert (await _run()).damaged == 2
+
+    findings = (await health.check_damage(central, datetime.now(UTC))).findings
+    by_status = {f.status: f for f in findings}
+    assert "a.jpg" in by_status["problem"].detail and "old.jpg" not in by_status["problem"].detail
+    r = await api.post(f"/api/v1{by_status['warn'].checked_url}")
+    assert r.status_code == 204, r.text
+    assert [r.rel_path for r in await _open_reports(central, lib)] == ["a.jpg"]
+    assert (await _items(central, lib))["old.jpg"].content_hash == full_hash(str(root / "old.jpg"))
+
+
+def test_alert_names_both_kinds():
+    message = ops.file_damage_alert({"photos": 2}, {"documents": 1})
+    assert message == (
+        "2 files in photos changed without a new date. "
+        "1 file in documents did not match at its first check. The Health page lists them."
+    )
+    assert ops.file_damage_alert({}, {"documents": 3}) == (
+        "3 files in documents did not match at their first check. The Health page lists them."
+    )
+
+
+async def test_coverage_of_the_last_run_is_shown(central, tmp_path, monkeypatch, caplog):
+    from filearr import app_settings
+
+    app_settings.reset_for_tests()
+    await _lib(central, tmp_path / "l", "vf-cover", {"a.jpg": b"a" * 2000, "b.jpg": b"b" * 3000})
+    out = fc.Outcome(
+        libraries=1, checked=1200, bytes=5 * 1024**3, total=5000, never_checked=3800, stopped=True
+    )
+
+    async def _fake(**kw):
+        return out
+
+    monkeypatch.setattr(fc, "run", _fake)
+    with caplog.at_level("INFO", logger="filearr.file_check"):
+        await worker.verify_files_now()
+    expected = (
+        "The last run read 1,200 files (5 GiB). "
+        "3,800 of 5,000 files still wait for their first check."
+    )
+    assert expected in caplog.text
+    summary = (await health.check_damage(central, datetime.now(UTC))).summary
+    assert summary.endswith(expected)
+
+    out.never_checked = 0
+    await worker.verify_files_now()
+    summary = (await health.check_damage(central, datetime.now(UTC))).summary
+    assert summary.endswith("All 5,000 files were checked at least once.")
+
+
+async def test_mark_checked_after_a_repeat_check_accepts_what_that_one_read(
+    central, tmp_path, api, monkeypatch
+):
+    async def _defer(ids):
+        pass
+
+    monkeypatch.setattr(worker, "defer_index_sync", _defer)
+    root = tmp_path / "l"
+    lib = await _stale_checksum(central, root, "vf-restored")
+    await _run()
+    _rewrite_keeping_date(root / "old.jpg", b"g" * 100)  # a good copy put back
+    assert (await _run()).still_damaged == 1
+    await api.post(f"/api/v1/system/damaged-files/{lib.id}/checked?first=true")
+    assert (await _items(central, lib))["old.jpg"].content_hash == full_hash(str(root / "old.jpg"))
