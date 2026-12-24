@@ -248,11 +248,14 @@ async def worker_app(maker, pg_uri, monkeypatch):
             )
             if exists["r"] is None:
                 await worker.proc_app.schema_manager.apply_schema_async()
-            await connector.execute_query_async(
+            empty = (
                 "TRUNCATE procrastinate_jobs, procrastinate_events, "
                 "procrastinate_workers RESTART IDENTITY CASCADE"
             )
+            await connector.execute_query_async(empty)
             yield worker
+            # Other tests share the database and count its failed jobs.
+            await connector.execute_query_async(empty)
     worker.proc_app.connector = original
 
 
