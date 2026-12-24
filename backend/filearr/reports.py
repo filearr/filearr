@@ -203,6 +203,7 @@ LISTING: dict[str, tuple[str, str]] = {
     "leftover_folders": (_SPACE, "Folders with only posters, subtitles and .nfo files left."),
     "stale_files": (_SPACE, "Files that have not changed for a long time."),
     "vanished_files": (_COMPLETE, "Files that are gone from the disk, and if a copy is left."),
+    "foreign_audio": (_COMPLETE, "Videos with no audio in your language."),
     "missing_episodes": (_COMPLETE, "Gaps in the episode numbers of a season, and whole seasons."),
     "missing_tracks": (_COMPLETE, "Gaps in the track numbers of an album."),
     "permissions_broad_access": (_PERMISSIONS, "Where everyone, or every account, can write."),
@@ -2249,6 +2250,24 @@ _REPORTS = _REPORTS + (
         build=file_reports.vanished,
         scoped_build=file_reports.vanished,
         row=file_reports.vanished_row,
+        supports_library=True,
+        default_limit=1000,
+    ),
+    CannedReport(
+        id="foreign_audio",
+        title="Audio in another language",
+        description=(
+            "Videos with no audio track in your language, one row per folder. That language "
+            "is English unless FILEARR_AUDIO_LANGUAGES says otherwise. 'audio' lists the "
+            "languages found; 'with_subtitles' counts the files with subtitles in your "
+            "language inside the file. A commentary track does not count as audio. Left out: "
+            "trailers and other extras, and files with a track that has no language label, "
+            "because nobody knows what is spoken there."
+        ),
+        columns=("library", "folder", "files", "audio", "with_subtitles", "size", "example"),
+        build=file_reports.foreign_audio,
+        scoped_build=file_reports.foreign_audio,
+        row=file_reports.foreign_audio_row,
         supports_library=True,
         default_limit=1000,
     ),

@@ -7,6 +7,7 @@ file they may not see is neither listed nor counted as a copy.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from sqlalchemy import (
@@ -15,15 +16,17 @@ from sqlalchemy import (
     and_,
     case,
     cast,
+    distinct,
     false,
     func,
     literal,
+    literal_column,
     not_,
     or_,
     select,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by
 from sqlalchemy.orm import aliased
 
 from filearr.folder_copies import TRUSTED
@@ -240,6 +243,96 @@ def film_row(r: Any) -> dict:
         "minutes": round(r.seconds / 60) if r.seconds else "",
         "size": int(r.size or 0),
         "item_id": str(r.id),
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Audio in another language                                                   #
+# --------------------------------------------------------------------------- #
+#: Trailers and other extras; not seasons, as in ``_EXTRA_DIR``.
+_BONUS_DIR = (
+    r"(^|/)(extras?|featurettes?|trailers?|samples?|behind the scenes|deleted scenes"
+    r"|interviews|scenes|shorts)/"
+)
+#: Not labelled, several, uncoded, no words, private codes: says nothing about the language.
+_UNKNOWN_LANGUAGE = r"(^|\+)(und|unk|mul|mis|zxx|q[a-t][a-z])(\+|-|$)"
+
+
+def _wanted_languages() -> str:
+    """A pattern for a list like "eng+jpn" that has one of the wanted languages."""
+    from filearr.config import get_settings
+
+    codes = [c.strip().lower() for c in get_settings().audio_languages.split(",")]
+    codes = [c for c in codes if re.fullmatch("[a-z]{2,3}", c)] or ["eng", "en"]
+    return rf"(^|\+)({'|'.join(codes)})(\+|-|$)"
+
+
+def _languages(kind: str):
+    """The languages of a file's tracks, "eng+jpn"; NULL without tracks."""
+    tracks = Item.metadata_[kind]
+    is_list = func.jsonb_typeof(tracks) == "array"
+    track = func.jsonb_array_elements(case((is_list, tracks), else_=text("'[]'::jsonb")))
+    track = track.table_valued("value", name="track", joins_implicitly=True).c.value
+    language = func.lower(func.coalesce(track.op("->>")("language"), "und"))
+    return (
+        select(func.string_agg(distinct(language), aggregate_order_by(literal_column("'+'"),
+                                                                      language)))
+        .where(func.coalesce(track.op("->>")("title"), "").op("!~*")("commentary"))
+        .correlate(Item)
+        .scalar_subquery()
+    )
+
+
+def foreign_audio(params, scope_clause=None):
+    wanted = _wanted_languages()
+    name, path = func.lower(Item.filename), func.lower(Item.rel_path)
+    f = _limited(
+        select(
+            Item.library_id, Library.name.label("library"), _FOLDER.label("folder"),
+            Item.filename, Item.size, _languages("audio_tracks").label("audio"),
+            _languages("subtitle_tracks").label("subtitles"),
+        )
+        .join(Library, Library.id == Item.library_id)
+        .where(
+            Item.status == ItemStatus.active,
+            Item.file_category == "video",
+            Item.sidecar_of.is_(None),
+            Item.symlink_target.is_(None),
+            not_(name.op("~")(_EXTRA_NAME)),
+            not_(path.op("~")(_BONUS_DIR)),
+        ),
+        params, scope_clause,
+    ).cte("f").prefix_with("MATERIALIZED")
+    size = func.sum(f.c.size)
+    return (
+        select(
+            func.min(f.c.library).label("library"),
+            f.c.folder,
+            func.count().label("files"),
+            func.string_agg(distinct(f.c.audio), literal_column("', '")).label("audio"),
+            func.count().filter(f.c.subtitles.op("~")(wanted)).label("with_subtitles"),
+            size.label("bytes"),
+            func.min(f.c.filename).label("example"),
+        )
+        .where(
+            f.c.audio.is_not(None),
+            not_(f.c.audio.op("~")(wanted)),
+            not_(f.c.audio.op("~")(_UNKNOWN_LANGUAGE)),
+        )
+        .group_by(f.c.library_id, f.c.folder)
+        .order_by(size.desc(), func.min(f.c.library), f.c.folder)
+    )
+
+
+def foreign_audio_row(r: Any) -> dict:
+    return {
+        "library": r.library,
+        "folder": r.folder or "/",
+        "files": r.files,
+        "audio": r.audio,
+        "with_subtitles": r.with_subtitles,
+        "size": int(r.bytes or 0),
+        "example": r.example,
     }
 
 

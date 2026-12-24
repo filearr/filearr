@@ -1178,6 +1178,9 @@ class Settings(BaseSettings):
     # (research OQ2). Webhook delivery NEVER embeds the file — always a JSON
     # summary + a download URL.
     report_email_max_bytes: int = 10_485_760  # 10 MiB
+    # The languages you understand, as codes in the files' audio tracks: videos without
+    # one of them are in the report "Audio in another language".
+    audio_languages: str = "eng,en"
     # How long one on-screen report page may keep the database busy (0 = no limit).
     report_page_timeout_s: float = 60.0
     # Absolute base URL used to build the download link handed to a webhook /

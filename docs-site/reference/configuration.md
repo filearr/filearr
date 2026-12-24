@@ -326,6 +326,7 @@ per-library flag.
 | Variable | Default | Meaning |
 |---|---|---|
 | `FILEARR_REPORT_PAGE_TIMEOUT_S` | `60` | How long one on-screen report page may run before it is stopped with a 504 (`0` = no limit). Exports are not affected. |
+| `FILEARR_AUDIO_LANGUAGES` | `eng,en` | The languages you understand, as they are labelled in your files, with commas (for German: `ger,deu,de`). Videos without audio in one of them are in the report *Audio in another language*. |
 | `FILEARR_SIMILAR_PHOTOS_MINUTES` | `45` | How long each nightly run reads thumbnails for the [Similar photos](../reports.md) report. What is left waits for the next night. |
 
 ## Thumbnails

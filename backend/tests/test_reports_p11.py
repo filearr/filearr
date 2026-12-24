@@ -258,6 +258,7 @@ async def test_registry_lists_every_canned_report(api):
         "film_copies",
         "leftover_folders",
         "vanished_files",
+        "foreign_audio",
     }
 
 

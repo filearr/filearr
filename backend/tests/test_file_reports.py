@@ -253,3 +253,61 @@ async def test_no_leftovers_where_files_are_filtered(s):
     await s.execute(update(Library).values(exclude_globs=["*.mkv"]))
     await s.commit()
     assert await _rows(s, "leftover_folders", lib) == []
+
+
+# ---- audio in another language ---------------------------------------------- #
+def _spoken(*audio, subs=(), **kw):
+    """``audio``: a language, or ``(language, title)``."""
+    tracks = [{"codec": "ac3", **dict(zip(("language", "title"), (a if isinstance(a, tuple)
+               else (a,)), strict=False))} for a in audio]
+    tracks = [{k: v for k, v in t.items() if v} for t in tracks]
+    return {"metadata_": {"audio_tracks": tracks,
+                          "subtitle_tracks": [{"language": x} for x in subs]}, **kw}
+
+
+async def test_folders_whose_videos_are_in_another_language(s):
+    await _library(s, "A", {
+        "Show/Season 1/1.mkv": _spoken("jpn", subs=["eng"], size=10),
+        "Show/Season 1/2.mkv": _spoken("jpn", "ger", size=20),
+        "Show/Season 1/3.mkv": _spoken("jpn", "eng", size=40),
+        "Film/f.mkv": _spoken("fre", ("eng", "Director's Commentary"), size=500),
+    })
+    rows = await _rows(s, "foreign_audio")
+    assert [(r["folder"], r["files"], r["audio"], r["with_subtitles"], r["size"], r["example"])
+            for r in rows] == [
+        ("Film", 1, "fre", 0, 500, "f.mkv"),
+        ("Show/Season 1", 2, "ger+jpn, jpn", 1, 30, "1.mkv")]
+
+
+async def test_what_is_not_audio_in_another_language(s):
+    lib = await _library(s, "A", {
+        "a/1.mkv": _spoken("eng"), "a/2.mkv": _spoken("EN"), "a/3.mkv": _spoken("en-US"),
+        # Not labelled, or no words: nobody knows.
+        "a/4.mkv": _spoken("jpn", None), "a/5.mkv": _spoken("zxx"), "a/6.mkv": _spoken("und"),
+        "a/7.mkv": {"metadata_": {}}, "a/8.mkv": {"metadata_": {"audio_tracks": None}},
+        "a/9.mkv": _spoken(("ger", "Commentary")),
+        "a/Trailers/t.mkv": _spoken("ger"), "a/f-trailer.mkv": _spoken("ger"),
+        "a/gone.mkv": _spoken("ger", **GONE),
+        "a/link.mkv": _spoken("ger", symlink_target="/x"),
+        "a/song.mka": _spoken("ger", file_category="audio", file_group="lossy-audio"),
+    })
+    assert await _rows(s, "foreign_audio") == []
+    assert await _rows(s, "foreign_audio", lib) == []
+
+
+async def test_the_wanted_language_is_a_setting(s, monkeypatch):
+    from filearr.config import get_settings
+
+    await _library(s, "A", {"d/1.mkv": _spoken("ger", subs=["eng"]), "e/2.mkv": _spoken("eng")})
+    monkeypatch.setattr(get_settings(), "audio_languages", "ger, deu,de")
+    assert [r["folder"] for r in await _rows(s, "foreign_audio")] == ["e"]
+    # Nonsense is ignored, never put into the pattern.
+    monkeypatch.setattr(get_settings(), "audio_languages", ".*, e|g")
+    assert [r["folder"] for r in await _rows(s, "foreign_audio")] == ["d"]
+
+
+async def test_audio_of_files_the_caller_may_not_see(s):
+    a = await _library(s, "A", {"d/1.mkv": _spoken("ger")})
+    await _library(s, "B", {"d/1.mkv": _spoken("ger")})
+    rows = await _rows(s, "foreign_audio", scope=Item.library_id == a.id)
+    assert [r["library"] for r in rows] == ["A"]
