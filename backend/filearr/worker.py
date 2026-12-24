@@ -167,6 +167,7 @@ AGE_NET_EXEMPT_TASKS: tuple[str, ...] = (
     "filearr.worker.rehash_library",
     "filearr.worker.sync_directory",
     "filearr.worker.verify_files",  # reads for FILEARR_VERIFY_HOURS
+    "filearr.worker.folder_copies",  # one pass over all files in the database
     "filearr.worker.similar_photos",  # reads for FILEARR_SIMILAR_PHOTOS_MINUTES
 )
 
@@ -242,7 +243,7 @@ async def _fail_scanrun_for_reaped_scan(args: dict | None) -> None:
         )
         if reg["r"] is None:
             return
-        await connector.execute_query_async(
+        rows = await connector.execute_query_all_async(
             """
             UPDATE scan_runs
             SET status = 'failed',
@@ -258,12 +259,42 @@ async def _fail_scanrun_for_reaped_scan(args: dict | None) -> None:
                     (%(rel_path)s::text IS NULL AND rel_path IS NULL)
                  OR rel_path = %(rel_path)s::text
                   )
+            RETURNING id
             """,
             library_id=str(library_id),
             rel_path=rel_path,
         )
     except Exception:  # noqa: BLE001 - reaper must never fail on the ScanRun net
-        pass
+        return
+    await _alert_lost_scans([r["id"] for r in rows])
+
+
+async def _alert_lost_scans(run_ids: list) -> None:
+    """Send the scan-failure alert for runs that were failed from outside.
+
+    A scan that fails by itself sends it from its own crash handler. When its
+    worker died that handler never ran, so whoever fails the run sends it. Never
+    raises: the cleanup matters more than the alert."""
+    if not run_ids:
+        return
+    from filearr.alerts.ops import emit_scan_failure
+    from filearr.models import Library, ScanRun
+
+    for run_id in run_ids:
+        try:
+            async with SessionLocal() as session:
+                run = await session.get(ScanRun, run_id)
+                library = await session.get(Library, run.library_id) if run else None
+                if library is None:
+                    continue
+                await emit_scan_failure(
+                    session, library=library, run=run,
+                    error="its worker stopped before the scan was done (a restart or a crash)",
+                )
+        except Exception:  # noqa: BLE001
+            _logging.getLogger("filearr.worker").warning(
+                "could not send the scan failure alert for run %s", run_id, exc_info=True
+            )
 
 
 # --- FIX-15: orphaned/stuck ScanRun reconciler ------------------------------
@@ -343,7 +374,9 @@ async def reconcile_orphaned_scan_runs_now() -> dict:
     except Exception:  # noqa: BLE001 - reconciler must never fail the tick
         return {"reconciled": 0, "stopped": 0, "failed": 0}
     stopped = sum(1 for r in rows if r["status"] == "stopped")
-    failed = sum(1 for r in rows if r["status"] == "failed")
+    lost = [r["id"] for r in rows if r["status"] == "failed"]
+    failed = len(lost)
+    await _alert_lost_scans(lost)
     return {"reconciled": len(rows), "stopped": stopped, "failed": failed}
 
 
@@ -1497,6 +1530,35 @@ async def similar_photos(timestamp: int) -> dict:
     if await maintmode.is_active_standalone():
         return {"status": "skipped", "reason": "maintenance_mode"}
     return await look_alikes.run(minutes=get_settings().similar_photos_minutes)
+
+
+@proc_app.task(
+    queue="maintenance",
+    name="filearr.worker.folder_copies",
+    queueing_lock="folder-copies",
+    lock="folder-copies",
+)
+async def folder_copies(timestamp: int) -> dict:
+    """Find folders whose files all exist elsewhere (``filearr.folder_copies``)."""
+    from filearr import folder_copies as fc
+    from filearr import maintmode
+
+    if await maintmode.is_active_standalone():
+        return {"status": "skipped", "reason": "maintenance_mode"}
+    return await fc.run()
+
+
+@proc_app.task(
+    queue="maintenance",
+    name="filearr.worker.library_sizes",
+    queueing_lock="library-sizes",
+)
+async def library_sizes(timestamp: int) -> dict:
+    """Store today's size of each library (``filearr.growth``). Also under maintenance
+    mode: a day that was skipped cannot be made up for."""
+    from filearr import growth
+
+    return await growth.record()
 
 
 @proc_app.task(

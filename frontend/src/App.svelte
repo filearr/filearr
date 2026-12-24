@@ -416,7 +416,7 @@
   );
 
   // The count beside "Health": a fault has to be noticed without opening the page.
-  const HEALTH_POLL_MS = 5 * 60_000;
+  const HEALTH_POLL_MS = 60_000;
   const showsHealth = $derived(authState === "ready" && !gated && canOpenPage("health", me, authOff));
   const healthBadge = $derived(showsHealth ? navBadge(health.report) : null);
   $effect(() => {

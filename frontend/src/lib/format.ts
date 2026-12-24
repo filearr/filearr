@@ -34,6 +34,12 @@ export function fmtBytes(n: number | null | undefined, opts?: { zero?: string })
   return `${s.endsWith(".0") ? s.slice(0, -2) : s} ${UNITS[i]}`;
 }
 
+/** A change in bytes with its sign: "+1.5 GB", "−300 MB"; "" when nothing changed or unknown. */
+export function fmtBytesChange(n: number | null | undefined): string {
+  if (n == null || !Number.isFinite(n) || n === 0) return "";
+  return `${n > 0 ? "+" : "\u2212"}${fmtBytes(Math.abs(n))}`;
+}
+
 type DateInput = number | string | Date | null | undefined;
 
 const EXIF = /^(\d{4}):(\d{2}):(\d{2})(?:[ T](\d{2}):(\d{2}):(\d{2}))?$/;

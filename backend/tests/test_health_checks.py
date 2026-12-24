@@ -243,6 +243,35 @@ async def test_refresh_runs_the_checks_again(client, db, monkeypatch):  # noqa: 
     assert await summary(url + "?refresh=true") == "2"
 
 
+async def test_a_finished_scan_clears_its_failure_at_once(client, db, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(health, "CHECKS", [("scans", "Scans", health.check_scans)])
+    monkeypatch.setattr(sysapi, "HEALTH_MIN_AGE_S", 0.0)
+    now = datetime.now(UTC)
+    lib = Library(name="Movies", root_path="/m", enabled_categories=[])
+    db.add(lib)
+    await db.flush()
+    db.add(ScanRun(library_id=lib.id, status="failed", started_at=now - timedelta(hours=17),
+                   finished_at=now - timedelta(hours=17)))
+    await db.commit()
+
+    async def attention():
+        return (await client.get("/api/v1/system/health-checks")).json()["attention"]
+
+    assert await attention() == 1
+    db.add(ScanRun(library_id=lib.id, status="finished", started_at=now, finished_at=now))
+    await db.commit()
+    assert await attention() == 0  # not the answer from before the scan
+
+
+async def test_health_answers_when_the_scan_lookup_fails(client, db, monkeypatch):  # noqa: F811
+    async def broken():
+        raise RuntimeError("no database")
+
+    monkeypatch.setattr(sysapi, "_last_scan_end", broken)
+    r = await client.get("/api/v1/system/health-checks")
+    assert r.status_code == 200, r.text
+
+
 async def test_a_full_disk_is_a_problem(db, monkeypatch):
     async def disk():
         return {"paths": [{"label": "database", "path": "/db", "status": diskguard.CRITICAL,

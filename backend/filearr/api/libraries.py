@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from filearr import audit, share_map
 from filearr.api.scan_paths import _normalize_rel_path
+from filearr.config import get_settings
 from filearr.db import get_session
 from filearr.errors import collect_retryable_items, extract_error_count, failing_items
 from filearr.models import (
@@ -28,6 +29,7 @@ from filearr.presets import PRESET_BUNDLES
 from filearr.schedule import InvalidCronError, is_network_path, validate_cron
 from filearr.schemas import (
     FailingItem,
+    FolderCopiesResponse,
     LastScan,
     LibraryIn,
     LibraryOut,
@@ -580,6 +582,39 @@ async def browse_tree(
         "items": items,
         "total_items": total_items,
     }
+
+
+@router.get("/{library_id}/folder-copies", response_model=FolderCopiesResponse)
+async def folder_copies_view(
+    library_id: uuid.UUID,
+    path: str = Query(default="", description="rel_path of the folder ('' = whole library)"),
+    session: AsyncSession = Depends(get_session),
+    ctx: PermissionContext = Depends(require_permission("search_metadata")),
+) -> dict:
+    """Is this folder kept elsewhere too? Counts the files in ``path`` (subfolders
+    included) with an identical copy outside it, in any library the caller can see, and
+    lists the largest without one. Compares stored checksums; 504 when it takes too long."""
+    from psycopg.errors import QueryCanceled
+    from sqlalchemy.exc import OperationalError
+
+    from filearr import folder_copies
+
+    if await session.get(Library, library_id) is None:
+        raise HTTPException(404, "Library not found")
+    norm = _normalize_browse_path(path)
+    timeout_s = get_settings().report_page_timeout_s
+    if timeout_s > 0:
+        await session.execute(
+            text("SELECT set_config('statement_timeout', :ms, true)"),
+            {"ms": str(int(timeout_s * 1000))},
+        )
+    try:
+        return await folder_copies.check(session, library_id, norm, ctx.sql_clause())
+    except OperationalError as exc:
+        if not isinstance(exc.orig, QueryCanceled):
+            raise
+        await session.rollback()
+        raise HTTPException(504, "This folder is too large to compare. Try a subfolder.") from exc
 
 
 @router.get(

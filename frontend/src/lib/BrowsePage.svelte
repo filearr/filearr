@@ -34,6 +34,7 @@
   import { shareFormat, detectedPlatform } from "./osFormat.svelte";
   import { gotoBrowse } from "./routes";
   import Breadcrumbs from "./Breadcrumbs.svelte";
+  import FolderCopiesPanel from "./FolderCopiesPanel.svelte";
   import Thumb from "./Thumb.svelte";
   import { Alert, Badge, Button, Checkbox, Field, Input, StateBlock, toneForStatus } from "./ui";
   import { toast } from "./ui/toast.svelte";
@@ -294,6 +295,8 @@
     filesTop?.scrollIntoView({ block: "start" });
   }
 
+  let showCopies = $state(false);
+
   const shownFrom = $derived(tree && tree.total_items > 0 ? offset + 1 : 0);
   const shownTo = $derived(tree ? Math.min(offset + LIMIT, tree.total_items) : 0);
 </script>
@@ -313,6 +316,12 @@
           onNavigate={(p) => gotoBrowse(libraryId, p)}
         />
       </div>
+      <Button
+        size="sm"
+        class="shrink-0"
+        aria-expanded={showCopies}
+        title="See which files in this folder exist nowhere else"
+        onclick={() => (showCopies = !showCopies)}>Copies elsewhere?</Button>
       {#if canScan}
         <Button
           size="sm"
@@ -322,6 +331,10 @@
           onclick={() => (showScanForm = !showScanForm)}>Scan a folder…</Button>
       {/if}
     </div>
+
+    {#if showCopies}
+      <FolderCopiesPanel {libraryId} {path} onOpen={(id) => (selected = id)} onClose={() => (showCopies = false)} />
+    {/if}
 
     {#if showScanForm && canScan}
       <form class="mt-3 border-t border-border pt-3" onsubmit={submitScanForm}>

@@ -23,7 +23,7 @@ from filearr.errors import (
 )
 from filearr.jobs_stats import jobs_summary, running_jobs, thumbnail_totals
 from filearr.meili_stats import recent_meili_snapshot
-from filearr.models import AppLog, Item, Library
+from filearr.models import AppLog, Item, Library, ScanRun
 from filearr.queue_stats import queue_snapshot
 from filearr.recent import Recent
 from filearr.schemas import FailedJobPage
@@ -404,7 +404,25 @@ async def disk_snapshot(wait_s: float | None = None) -> dict:
 async def _health_probe() -> dict:
     from filearr import health
 
-    return await health.run_checks()
+    # Read before the checks run: a scan that ends meanwhile makes them run again.
+    last_scan = await _last_scan_end_or_none()
+    return {**await health.run_checks(), "last_scan_end": last_scan}
+
+
+async def _last_scan_end() -> datetime | None:
+    from filearr.db import SessionLocal
+
+    async with SessionLocal() as session:
+        return await session.scalar(select(func.max(ScanRun.finished_at)))
+
+
+async def _last_scan_end_or_none() -> datetime | None:
+    """When the newest scan ended. None when unknown: Health must still answer."""
+    try:
+        return await _last_scan_end()
+    except Exception:  # noqa: BLE001
+        log.debug("health: could not read the last scan end", exc_info=True)
+        return None
 
 
 HEALTH_TTL_S = 60.0
@@ -453,13 +471,21 @@ async def health_checks_view(refresh: bool = False) -> dict:
     scans, agents, storage, backups, unreadable files, alerts and keys.
 
     ``status`` is the worst check. A check that could not run is ``unknown``, never
-    ``ok``. The result is at most about a minute old; ``refresh=true`` runs the
-    checks now. Not to be confused with ``/health``, which only says that the
-    server answers."""
+    ``ok``. The checks run about once a minute while somebody asks, and again when
+    a scan has ended since; ``refresh=true`` runs them now. Not to be confused with
+    ``/health``, which only says that the server answers."""
     from fastapi import HTTPException
 
     if refresh:
         _health_cache.expire(min_age_s=HEALTH_MIN_AGE_S)
+    else:
+        # A scan runs in the worker, so nothing here is told that it ended. Without
+        # this a failure stayed listed for minutes after a scan had succeeded.
+        last_scan = await _last_scan_end_or_none()
+        known = (await _health_cache.get(wait_s=HEALTH_FIRST_WAIT_S)).value
+        if known and last_scan and last_scan != known["last_scan_end"]:
+            _health_cache.expire(min_age_s=HEALTH_MIN_AGE_S)
+            refresh = True
     snap = await _health_cache.get(wait_s=HEALTH_FIRST_WAIT_S, wait_stale=refresh)
     if snap.value is None:
         raise HTTPException(503, "The checks are still running. Try again in a moment.")

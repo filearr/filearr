@@ -28,6 +28,7 @@ from filearr.models import (
     Item,
     ItemStatus,
     Library,
+    ScanRun,
 )
 from filearr.models import AlertRule as RuleRow
 
@@ -227,6 +228,99 @@ async def test_scan_failure_hook_cannot_mask_original_error(maker, monkeypatch):
     with pytest.raises(Exception) as ei:
         await scan_mod.scan_library(str(lib.id))
     assert "alert layer exploded" not in str(ei.value)
+
+
+@pytest.fixture
+async def worker_app(maker, pg_uri, monkeypatch):
+    """The worker's job queue in the same database as the catalog, as in a real
+    installation."""
+    from procrastinate import PsycopgConnector
+
+    from filearr import worker
+
+    monkeypatch.setattr(worker, "SessionLocal", maker)
+    connector = PsycopgConnector(conninfo=pg_uri)
+    original = worker.proc_app.connector
+    with worker.proc_app.replace_connector(connector):
+        async with worker.proc_app.open_async():
+            exists = await connector.execute_query_one_async(
+                "SELECT to_regclass('procrastinate_jobs') AS r"
+            )
+            if exists["r"] is None:
+                await worker.proc_app.schema_manager.apply_schema_async()
+            await connector.execute_query_async(
+                "TRUNCATE procrastinate_jobs, procrastinate_events, "
+                "procrastinate_workers RESTART IDENTITY CASCADE"
+            )
+            yield worker
+    worker.proc_app.connector = original
+
+
+async def _mk_run(maker, lib, status="running", rel_path=None, minutes=60):
+    async with maker() as s:
+        run = ScanRun(
+            library_id=lib.id, status=status, rel_path=rel_path,
+            started_at=datetime.now(UTC) - timedelta(minutes=minutes),
+        )
+        s.add(run)
+        await s.commit()
+        return run.id
+
+
+async def _mk_dead_scan_job(worker, lib):
+    # worker_id NULL: its worker is gone.
+    await worker.proc_app.job_manager.connector.execute_query_async(
+        "INSERT INTO procrastinate_jobs (queue_name, task_name, args, status) VALUES "
+        "('scan', %(task)s, jsonb_build_object('library_id', %(lib)s::text), 'doing')",
+        task=worker.SCAN_TASK_NAME, lib=str(lib.id),
+    )
+
+
+async def test_a_scan_whose_worker_died_sends_the_alert_once(maker, worker_app):
+    lib = await _mk_library(maker, name="Movies")
+    await _mk_system_rule(maker, ops.SCAN_FAILED_EVENT)
+    run_id = await _mk_run(maker, lib)
+    await _mk_dead_scan_job(worker_app, lib)
+
+    await worker_app.reap_stalled_jobs_now()
+    await worker_app.reap_stalled_jobs_now()
+
+    evs = await _events(maker, event_type=ops.SCAN_FAILED_EVENT)
+    assert len(evs) == 1
+    assert evs[0].library_id == lib.id
+    assert evs[0].payload["run_id"] == str(run_id)
+    assert "Movies" in evs[0].payload["message"]
+    assert "worker stopped" in evs[0].payload["message"]
+
+
+async def test_a_running_scan_without_a_job_sends_the_alert_but_a_stopped_one_does_not(
+    maker, worker_app
+):
+    lost = await _mk_library(maker, name="lost")
+    stopped = await _mk_library(maker, name="stopped", root="/other-root")
+    await _mk_system_rule(maker, ops.SCAN_FAILED_EVENT)
+    await _mk_run(maker, lost)
+    await _mk_run(maker, stopped, status="stopping")
+
+    assert await worker_app.reconcile_orphaned_scan_runs_now() == {
+        "reconciled": 2, "stopped": 1, "failed": 1}
+
+    evs = await _events(maker, event_type=ops.SCAN_FAILED_EVENT)
+    assert [e.library_id for e in evs] == [lost.id]
+
+
+async def test_a_broken_alert_does_not_stop_the_cleanup(maker, worker_app, monkeypatch):
+    async def boom(*a, **k):
+        raise RuntimeError("alert layer exploded")
+
+    monkeypatch.setattr(ops, "emit_scan_failure", boom)
+    lib = await _mk_library(maker)
+    run_id = await _mk_run(maker, lib)
+    await _mk_dead_scan_job(worker_app, lib)
+
+    assert (await worker_app.reap_stalled_jobs_now())["failed"] == 1
+    async with maker() as s:
+        assert (await s.get(ScanRun, run_id)).status == "failed"
 
 
 async def test_extract_error_spike_fires_once_per_window_and_ages_out(maker):

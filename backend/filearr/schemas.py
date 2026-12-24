@@ -1,7 +1,7 @@
 """Pydantic API schemas."""
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -703,6 +703,28 @@ class TreeItem(BaseModel):
     year: int | None = None
 
 
+class FileOnlyHere(BaseModel):
+    id: uuid.UUID
+    rel_path: str
+    size: int
+
+
+class FolderCopiesResponse(BaseModel):
+    """``GET /libraries/{id}/folder-copies``: how much of a folder, subfolders included,
+    exists outside it too. ``files`` = ``copied`` + ``only_here`` + ``not_compared``."""
+
+    files: int
+    copied: int
+    #: Of ``copied``: large files compared in three places, not in full.
+    copied_by_samples: int
+    #: Without a checksum: links, .nfo files, posters, files not read yet.
+    not_compared: int
+    only_here: int
+    only_here_bytes: int
+    #: The largest of ``only_here``, at most 100.
+    largest_only_here: list[FileOnlyHere]
+
+
 class TreeResponse(BaseModel):
     """``GET /libraries/{id}/tree`` payload: the immediate child folders plus the
     files directly in ``path`` (paginated). ``path`` is the normalized rel_path
@@ -804,6 +826,11 @@ class LibraryStatsRow(BaseModel):
     sidecar_count: int = 0
     missing_count: int = 0
     trashed_count: int = 0
+    #: Change since ``growth_since`` (30 days ago, or the first stored day). NULL: no
+    #: history yet, or the caller sees only a part of the library.
+    growth_since: date | None = None
+    growth_files: int | None = None
+    growth_bytes: int | None = None
 
 
 class LibraryStatsResponse(BaseModel):

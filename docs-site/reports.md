@@ -40,6 +40,10 @@ curl -s http://filearr.example.com:8484/api/v1/reports | jq '.reports[].id'
 | `duplicate_files_detail` | One row **per copy**. The actionable one — see [Acting on the duplicate copies export](#acting-on-duplicates). |
 | `largest_duplicates` | Duplicate groups ranked by the **size of one copy** (top N, default 500) — the biggest individual files kept more than once. Complements `duplicate_files`, which ranks by *total* waste (a thousand-copy small file can top that). |
 | `similar_photos` | Photos that **look the same but are different files**: resized, re-saved or lightly edited copies, and shots taken right after each other. One row per file, highest resolution first in each group. A nightly job compares the thumbnails (`FILEARR_SIMILAR_PHOTOS_MINUTES`, default 45), so a large collection takes several nights. RAW files are left out. Look at both files before you delete one. |
+| `copied_folders` | Folders in which **every compared file also exists outside the folder**, largest first — see [Copied folders](#copied-folders). |
+| `film_copies` | Films with the same **title and year** in different files, in any library: one row per file, highest resolution first. Compare `minutes` before you delete one, because a longer one may be another cut. Left out: episodes, extras, multi-part films, disc folders, files without a year, and films whose IMDb or TMDb numbers differ. |
+| `leftover_folders` | Folders that hold only `.nfo` files, posters and subtitles, in their subfolders too: usually the film was deleted and these stayed. Libraries with a file type or name filter are left out. |
+| `vanished_files` | Files that a scan no longer found, one row per folder, with how many still have an **identical copy** in the catalog and how many do not. `last_seen` can be up to two weeks before the file went. |
 | `stale_files` | Files not **modified** in *N* days (default 730) — see [Staleness](#staleness). |
 | `permissions_by_principal` | Every **explicit** (non-inherited) allow/deny from a non-system principal on paths an agent has inventoried with the `permissions` collector — one row per ACE, newest snapshot per path; owner always shown. Read agent-side (Linux mode bits + POSIX ACL xattrs; Windows owner + full DACL, local or UNC). Check `fidelity`: `synthesized_from_mode` means a cifs mount without `cifsacl` — the mount options, not the server's ACL. |
 | `permissions_share_vs_fs` | Files reachable over an **SMB share** whose share-level ACL and file-level ACL **disagree on who can read**. Access through a share is the *intersection* of both (Windows' Effective Access: "Access limited by: Share, File Permissions"), so a share granting Everyone Read over files that only name Authenticated Users does **not** expose them anonymously — but either direction is worth a look: a share wider than its files is a dead grant one file-ACL slip away from being live; files wider than their share are protected only by the share. Per-layer read tier, the effective tier through the share, and a plain-language note. Needs the Windows agent's share-ACL read (agent ≥ 1.5.4). |
@@ -286,6 +290,39 @@ closure is your job; nothing is guessed.
 curl -s -H "Authorization: Bearer $FILEARR_API_KEY" -o stale.xlsx \
   "http://filearr.example.com:8484/api/v1/reports/stale_files?format=xlsx&threshold_days=1095&library_id=$LIB"
 ```
+
+## Copied folders {#copied-folders}
+
+A nightly job (07:20 UTC, **Copied folders** on the Jobs page) compares the stored checksums
+of all files and lists the folders you could do without. Before you delete one:
+
+- **Look at `not_compared`.** These files have no checksum, for example `.nfo` files, posters
+  and links. Files that Filearr leaves out of its scans are not counted at all.
+- **Look at `compared`.** *By samples* means that at least one large file was compared in three
+  places, not in full. [Checking file contents](operations.md#check-file-contents) reads files
+  in full.
+- **Look at `checked_at`.** The list is right for that moment: for every compared file a copy
+  stays outside *all* listed folders, so of two folders that are copies of each other only one
+  is listed. After larger changes, run the job again before you go on.
+- **One share, seen twice.** If an agent and this server list the same share, or two mounts lead
+  to the same disk, a file can look like a copy of itself. Filearr recognizes libraries inside
+  each other and hard links, but not every such case. Look at `copy_folder` first. It says
+  *many places* when every file has more than 20 copies.
+- **Hard links on an agent's machine.** Agents do not report them, so two names of one file look
+  like two copies there. Deleting one name keeps the contents, but frees no space.
+
+If another library lists files in the folder that this library leaves out, they count too.
+
+Libraries that are switched off, whose last scan failed or whose agent has been silent for a week
+are left out: their disk may be gone.
+
+The report is only for accounts that can see every library, because its rows name folders in
+all of them.
+
+**Any other folder:** open it on the **Browse** page and choose **Copies elsewhere?**. It
+compares the folder as it is in the catalog now, and lists the largest files that exist nowhere
+else. That is the quick way to clear out an old backup folder of which most files, but not all,
+were copied.
 
 ## Acting on the duplicate copies export {#acting-on-duplicates}
 

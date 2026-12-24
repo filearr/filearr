@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { fmtBytes, fmtDateTime, fmtUtc, relTime } from "./format";
+  import { fmtBytes, fmtBytesChange, fmtDate, fmtDateTime, fmtUtc, relTime } from "./format";
   import { onDestroy, onMount } from "svelte";
   import { pollResult, usePolling, type Poller } from "./polling";
   import { latest } from "./latest";
@@ -117,6 +117,13 @@
     if (row.missing_count) parts.push(`${row.missing_count.toLocaleString()} missing (tombstoned)`);
     if (row.trashed_count) parts.push(`${row.trashed_count.toLocaleString()} trashed (recycle bin)`);
     return parts.join(" · ");
+  }
+
+  /** "+12 GB since 24 Nov": what the library gained or lost, or "". */
+  function growthText(libId: string): string {
+    const row = statsByLib.get(libId);
+    const change = fmtBytesChange(row?.growth_bytes);
+    return change ? `${change} since ${fmtDate(row?.growth_since)}` : "";
   }
 
   // The part of statTitle beyond the count/size the cell already shows, as
@@ -876,6 +883,9 @@
     <span class="block whitespace-nowrap text-2xs text-muted">{extra}</span>
   {/each}
   <span class="block whitespace-nowrap tabular-nums text-2xs text-muted" title={statTitle(lib.id)}>{statCell(lib.id, "bytes")}</span>
+  {#if growthText(lib.id)}
+    <span class="block whitespace-nowrap tabular-nums text-2xs text-muted">{growthText(lib.id)}</span>
+  {/if}
 {/snippet}
 
 {#snippet errorsCell(lib: Library)}
@@ -1321,7 +1331,8 @@
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
           <span class="font-semibold">{fmtCount(errorTotal)} item{errorTotal === 1 ? "" : "s"} failed extraction.</span>
-          <span class="text-xs"> Expand a library's Errors count for details{canScan ? ", or requeue everything at once" : ""}.</span>
+          <!-- Not on a phone: this box arrives after the table and pushes it down. -->
+          <span class="hidden text-xs sm:inline"> Expand a library's Errors count for details{canScan ? ", or requeue everything at once" : ""}.</span>
         </div>
         {#if canScan}<Button size="sm" disabled={retryingAll} onclick={retryAllFailed}>
           {retryingAll ? "requeuing…" : "Retry all failed"}

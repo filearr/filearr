@@ -14,6 +14,7 @@ Plus: share_prefix survives create (POST) / read (GET) / update (PATCH).
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -357,3 +358,14 @@ async def test_folder_queries_use_their_indexes(wired):
         )
         # Either path index will do for one probe; reading the table will not.
         assert "rel_path ~>=~" in plan and "Index Cond" in plan and "Sort" not in plan
+
+
+async def test_folder_copies_endpoint(tree_lib):
+    url = f"{BASE}/{tree_lib['lib']}/folder-copies"
+    async with _client(tree_lib["app"]) as c:
+        r = await c.get(url, params={"path": "Movies"})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["files"] == body["copied"] + body["only_here"] + body["not_compared"] > 0
+        assert (await c.get(url, params={"path": "../x"})).status_code == 422
+        assert (await c.get(f"{BASE}/{uuid.uuid4()}/folder-copies")).status_code == 404

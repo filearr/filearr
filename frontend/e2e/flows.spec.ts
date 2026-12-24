@@ -24,6 +24,19 @@ test("a comma in a filter value stays one filter", async ({ page }) => {
   expect(asked.at(-1)).toBe("Doe, John|Roe");
 });
 
+test("browse: says which files of a folder exist nowhere else", async ({ page }) => {
+  await page.goto("/#/libraries");
+  await page.getByRole("link", { name: /browse/i }).or(page.getByRole("button", { name: /browse/i })).first().click();
+  await page.getByRole("button", { name: "Copies elsewhere?" }).click();
+  const panel = page.getByRole("region", { name: "Copies elsewhere" });
+  await expect(panel.getByText(/only here/).first()).toBeVisible();
+  await panel.getByRole("listitem").first().getByRole("button").click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await panel.getByRole("button", { name: "Close" }).click();
+  await expect(panel).toBeHidden();
+});
+
 test("browse: paging through files keeps the folders", async ({ page }) => {
   await page.goto("/#/libraries");
   await page.getByRole("link", { name: /browse/i }).or(page.getByRole("button", { name: /browse/i })).first().click();

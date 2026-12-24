@@ -251,7 +251,7 @@
         {#each summary.disk.low as d (d.path)}
           <li>
             <span class="font-medium">{d.label}</span>
-            <span class="text-current/70">({d.path})</span>:
+            <span>({d.path})</span>:
             {fmtGB(d.free)} free of {fmtGB(d.total)}
             ({d.pct_free.toFixed(1)}%) — {d.reason}
           </li>
@@ -302,7 +302,7 @@
                       ? d.members.map((m) => `${diskLabel(m.label)}: ${m.path}`).join("\n")
                       : d.path}>{diskLabel(d.label)}</span>
                   <span
-                    class="tabular-nums text-muted"
+                    class="tabular-nums {crit || warn ? '' : 'text-muted'}"
                     title="{fmtBytes(used)} used of {fmtBytes(d.total)} — {fmtBytes(d.free)} ({d.pct_free.toFixed(0)}%) free">
                     {fmtBytes(d.free)} free · {usedPct.toFixed(0)}% used
                   </span>

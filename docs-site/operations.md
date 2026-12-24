@@ -116,6 +116,7 @@ elsewhere in this guide maps to `docker exec filearr-postgres psql …` /
 **Health** (administrators) lists what needs attention, with the reason, since when, and a
 link to the page where you deal with it. The number beside **Health** in the navigation
 is the number of findings: red when something is not working, yellow when it can wait.
+Both update about once a minute, and the checks run again as soon as a scan has ended.
 
 | Check | It speaks up when |
 |---|---|

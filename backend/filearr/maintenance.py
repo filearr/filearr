@@ -363,6 +363,28 @@ _SPECS: tuple[MaintTaskSpec, ...] = (
         lock="similar-photos", editable=True,
     ),
     MaintTaskSpec(
+        key="folder_copies",
+        task_name="filearr.worker.folder_copies",
+        title="Copied folders",
+        description=(
+            "Finds folders whose files all exist somewhere else too, for the Copied "
+            "folders report. Compares stored checksums; reads no files."
+        ),
+        category="integrity", default_cron="20 7 * * *",
+        lock="folder-copies", editable=True,
+    ),
+    MaintTaskSpec(
+        key="library_sizes",
+        task_name="filearr.worker.library_sizes",
+        title="Library sizes",
+        description=(
+            "Stores the number of files and the size of each library once a day, for the "
+            "growth shown on the Libraries page."
+        ),
+        category="monitors", default_cron="50 23 * * *",
+        lock="library-sizes", editable=True,
+    ),
+    MaintTaskSpec(
         key="search_alerts",
         task_name="filearr.worker.search_alerts",
         title="Saved search alerts",
@@ -564,7 +586,7 @@ def _deferrer(spec: MaintTaskSpec):
         kwargs["lock"] = "search-index-rebuild"  # index_sync.REBUILD_LOCK
     if spec.key == "embed_missing":
         kwargs["lock"] = "embed-missing"  # as on the task: one run at a time
-    if spec.key in ("verify_files", "similar_photos"):
+    if spec.key in ("verify_files", "similar_photos", "folder_copies"):
         kwargs["lock"] = spec.lock
     if spec.key == "rebuild_index":
         kwargs["priority"] = get_settings().index_priority

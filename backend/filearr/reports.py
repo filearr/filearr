@@ -67,7 +67,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import Grouping
 
-from filearr import gaps, share_map
+from filearr import file_reports, folder_copies, gaps, share_map
 from filearr.models import (
     Agent,
     ImagePrint,
@@ -198,7 +198,11 @@ LISTING: dict[str, tuple[str, str]] = {
     "largest_duplicates": (_SPACE, "The biggest files that exist more than once."),
     "duplicate_files_detail": (_SPACE, "Every copy on its own row, for use in a script."),
     "similar_photos": (_SPACE, "Photos that look the same but are different files."),
+    "copied_folders": (_SPACE, "Folders whose files all exist somewhere else too."),
+    "film_copies": (_SPACE, "Films you have in more than one version."),
+    "leftover_folders": (_SPACE, "Folders with only posters, subtitles and .nfo files left."),
     "stale_files": (_SPACE, "Files that have not changed for a long time."),
+    "vanished_files": (_COMPLETE, "Files that are gone from the disk, and if a copy is left."),
     "missing_episodes": (_COMPLETE, "Gaps in the episode numbers of a season, and whole seasons."),
     "missing_tracks": (_COMPLETE, "Gaps in the track numbers of an album."),
     "permissions_broad_access": (_PERMISSIONS, "Where everyone, or every account, can write."),
@@ -2166,6 +2170,86 @@ _REPORTS = _REPORTS + (
         row=_row_similar_photo,
         supports_library=True,
         row_link="item",
+        default_limit=1000,
+    ),
+    CannedReport(
+        id="copied_folders",
+        title="Copied folders",
+        description=(
+            "Folders in which every compared file has an identical copy outside all listed "
+            "folders, largest first: of two folders that are copies of each other only one is "
+            "listed. Subfolders of a listed folder are not repeated. 'copy_folder' is where "
+            "most of the copies are and 'files_there' how many; the others can be spread over "
+            "other folders. 'not_compared' counts files without a checksum (such as .nfo files "
+            "and posters): check them yourself, as well as files that Filearr leaves out of "
+            "its scans. 'by samples' means that large files were compared in three places, "
+            "not in full. The list is as old as 'checked_at'. Libraries that are switched off, "
+            "whose last scan failed or whose agent is silent are left out. If an agent and "
+            "this server list the same share, a file can look like a copy of itself. Only for "
+            "accounts that can see every library."
+        ),
+        columns=("library", "folder", "files", "size", "not_compared", "compared",
+                 "copy_library", "copy_folder", "files_there", "checked_at"),
+        build=folder_copies.report,
+        scoped_build=folder_copies.report,
+        row=folder_copies.row,
+        supports_library=True,
+        default_limit=1000,
+    ),
+    CannedReport(
+        id="film_copies",
+        title="Films kept more than once",
+        description=(
+            "Films with the same title and year in different files, in any library. One row "
+            "per file, the highest resolution first; the films where the extra files take "
+            "the most space come first. Compare 'minutes' before you delete one: a longer "
+            "one may be another cut. Left out: episodes, extras, films in several parts, "
+            "discs stored as folders, and films whose IMDb or TMDb numbers differ. Identical "
+            "files are in the duplicate reports. Films without a year cannot be compared."
+        ),
+        columns=("film", "copies", "library", "rel_path", "resolution", "codec", "minutes",
+                 "size", "item_id"),
+        build=file_reports.films,
+        scoped_build=file_reports.films,
+        row=file_reports.film_row,
+        supports_library=True,
+        row_link="item",
+        default_limit=1000,
+    ),
+    CannedReport(
+        id="leftover_folders",
+        title="Leftover folders",
+        description=(
+            "Folders that hold only companion files (.nfo, posters, subtitles) and no media, "
+            "in their subfolders neither: usually the film or season was deleted and these "
+            "stayed. Look inside before you delete one: media that a preset leaves out of the "
+            "scans is not seen here. Libraries with a file type or name filter are left out. "
+            "Only for accounts that can see every library."
+        ),
+        columns=("library", "folder", "files", "size"),
+        build=file_reports.leftovers,
+        scoped_build=file_reports.leftovers,
+        row=file_reports.leftover_row,
+        supports_library=True,
+        default_limit=1000,
+    ),
+    CannedReport(
+        id="vanished_files",
+        title="Vanished files",
+        description=(
+            "Files that a scan no longer found, one row per folder. 'copy_elsewhere' counts "
+            "those that are still somewhere in the catalog with the same contents, for "
+            "example because they were moved; 'no_copy' counts the rest. The folders with "
+            "the most data and no copy come first. 'last_seen' can be up to two weeks "
+            "before the file went. Large files are compared by samples unless they were "
+            "read in full."
+        ),
+        columns=("library", "folder", "missing_files", "copy_elsewhere", "no_copy", "size",
+                 "size_without_copy", "last_seen", "example"),
+        build=file_reports.vanished,
+        scoped_build=file_reports.vanished,
+        row=file_reports.vanished_row,
+        supports_library=True,
         default_limit=1000,
     ),
     CannedReport(

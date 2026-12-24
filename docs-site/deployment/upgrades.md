@@ -416,7 +416,7 @@ Nothing to do if every user of your Filearr is an admin.
 ## Upgrading: gap reports, similar photos and saved search alerts {#release-catalog-insights}
 
 - New [reports](../reports.md): missing episodes, missing tracks and similar photos. Similar
-  photos is filled in by a new nightly job (05:15, at most 45 minutes each night). A large
+  photos is filled in by a new nightly job (05:15 UTC, at most 45 minutes each night). A large
   photo collection takes several nights.
 - A saved search can now [alert on new files that match it](../alerts.md#saved-search-alerts).
   An administrator turns it on per search, on the Search page.
@@ -429,6 +429,26 @@ Nothing to do if every user of your Filearr is an admin.
 - New optional setting: `FILEARR_HSTS_SECONDS`, for
   [HTTPS only](../reference/configuration.md#authentication-sessions). Off by default.
 - The upgrade adds two columns and one table to the database.
+
+## Upgrading: scan failure alerts and a quicker Health page {#release-scan-alerts}
+
+- The rule **System: scan failure** now also fires when a scan was cut off because its worker
+  stopped, for example by an upgrade in the middle of a scan. Before, only the Health page
+  said so. To avoid the alert, upgrade while no scan is running.
+- The Health page drops a failed scan as soon as a later one succeeds, and the count beside
+  **Health** updates every minute instead of every five.
+- The low-disk and maintenance banners are easier to read.
+- Nothing to set up, and no database change.
+
+## Upgrading: copied folders, film copies and vanished files {#release-folder-insights}
+
+- New [reports](../reports.md#canned-reports): copied folders, films kept more than once,
+  leftover folders and vanished files. Copied folders is filled in by a new nightly job
+  (07:20 UTC, about a minute per 1.5 million files, all of it in the database).
+- **Copies elsewhere?** on the Browse page says how much of a folder also exists outside it.
+- The Libraries page shows how much each library grew in the last 30 days. A daily job stores
+  the sizes from now on; earlier days come from past scans.
+- The upgrade adds two tables to the database.
 
 ## Migration behavior (Alembic)
 

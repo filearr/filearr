@@ -7,7 +7,13 @@ process.env.TZ = "Asia/Tokyo";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { fmtBytes, fmtClock, fmtDate, fmtDateTime, fmtDuration, fmtUtc, relTime } from "../src/lib/format.ts";
+import { fmtBytes, fmtBytesChange, fmtClock, fmtDate, fmtDateTime, fmtDuration, fmtUtc, relTime } from "../src/lib/format.ts";
+
+test("fmtBytesChange: signed, and empty when there is nothing to tell", () => {
+  assert.equal(fmtBytesChange(1536), "+1.5 KB");
+  assert.equal(fmtBytesChange(-(1024 ** 3)), "\u22121 GB");
+  for (const none of [0, null, undefined, NaN]) assert.equal(fmtBytesChange(none), "");
+});
 
 test("fmtBytes: base 1024, integer bytes, one decimal above, exact multiples bare", () => {
   const cases: [number, string][] = [

@@ -131,10 +131,10 @@
           <div class="min-w-0 flex-1">
             <span class="font-semibold">Maintenance mode is active</span>
             {#if c.summary.maintenance.reason}
-              <span class="text-current/80">— {c.summary.maintenance.reason}</span>
+              <span>— {c.summary.maintenance.reason}</span>
             {/if}
             {#if c.summary.maintenance.started_at}
-              <span class="text-xs text-current/70">
+              <span class="text-xs">
                 (since {fmtDateTime(c.summary.maintenance.started_at)})</span>
             {/if}
             <p class="mt-0.5 text-xs">

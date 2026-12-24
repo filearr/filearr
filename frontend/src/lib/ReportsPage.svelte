@@ -84,7 +84,7 @@
   const filter = $derived({ libraryId: library, thresholdDays });
 
   // Bytes-ish columns get human formatting; everything else prints as text.
-  const BYTE_COLUMNS = new Set(["size", "total_bytes", "wasted_bytes"]);
+  const BYTE_COLUMNS = new Set(["size", "total_bytes", "wasted_bytes", "size_without_copy"]);
   // Wide path-context columns: present in every export, hidden in the table by
   // default behind a toggle (keep the table readable — library + rel_path).
   const WIDE_COLUMNS = new Set(["path", "native_path", "share_url"]);

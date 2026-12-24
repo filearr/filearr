@@ -45,6 +45,10 @@ os.environ.update(
     FILEARR_AGENTS_ENABLED="true",
     FILEARR_SEMANTIC_ENABLED="false",
     FILEARR_UPDATE_CHECK_AUTO="false",
+    # A busy machine must not postpone the sample library.
+    FILEARR_EXTRACT_BACKPRESSURE_ENABLED="false",
+    # Always warn, so that the page tests see the low-disk banner on any machine.
+    FILEARR_DISK_WARN_FREE_GB="1000000",
 )
 sys.path.insert(0, str(REPO / "backend"))
 

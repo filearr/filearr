@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from filearr import rbac_sql
+from filearr import growth, rbac_sql
 from filearr.db import get_session
 from filearr.models import Item, ItemStatus, Library
 from filearr.recent import Recent
@@ -189,6 +189,9 @@ async def library_stats(
         ("libraries", rbac_sql.compile_scope_fragment(scope_clause)), count
     )
 
+    # Stored for whole libraries: not to be compared with the part a caller may see.
+    before = await growth.since(session) if scope_clause is None else {}
+
     rows: list[LibraryStatsRow] = []
     total_files = total_bytes = 0
     for lib_id, name, source_agent_id in lib_rows:
@@ -197,8 +200,12 @@ async def library_stats(
         trashed = agg.get((lib_id, ItemStatus.trashed))
         file_count = int(active.n) if active else 0
         lib_bytes = int(active.bytes) if active else 0
+        day, files_then, bytes_then = before.get(lib_id, (None, 0, 0))
         rows.append(
             LibraryStatsRow(
+                growth_since=day,
+                growth_files=file_count - files_then if day else None,
+                growth_bytes=lib_bytes - bytes_then if day else None,
                 library_id=lib_id,
                 name=name,
                 is_agent=source_agent_id is not None,

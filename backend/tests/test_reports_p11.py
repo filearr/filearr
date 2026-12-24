@@ -254,6 +254,10 @@ async def test_registry_lists_every_canned_report(api):
         "missing_episodes",
         "missing_tracks",
         "similar_photos",
+        "copied_folders",
+        "film_copies",
+        "leftover_folders",
+        "vanished_files",
     }
 
 

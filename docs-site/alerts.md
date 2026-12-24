@@ -89,7 +89,7 @@ flooding your phone.
 
 | Rule | Fires when | Knobs |
 | --- | --- | --- |
-| System: scan failure | a scan run ends `failed` | — |
+| System: scan failure | a scan run ends `failed`, also when a restart or a crash cut it off (then up to 10 minutes later) | — |
 | System: extract-error spike | a library's extract errors grow by more than the threshold inside the window | `FILEARR_ALERT_ERROR_SPIKE_THRESHOLD` (50) / `_WINDOW_S` (3600); both editable on the rule |
 | System: low disk space | a watched volume crosses warn/critical (and again on recovery) | `FILEARR_DISK_*` — see [Operations → disk fills up](operations.md#disk-fills-up-unbounded-generation-postgres-crash) |
 | System: scheduled report delivery failure | a scheduled report export cannot be delivered after its retry budget | — |

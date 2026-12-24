@@ -9,12 +9,13 @@ Design notes:
 
 import enum
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     Enum,
     ForeignKey,
@@ -1485,6 +1486,45 @@ class ImagePrint(Base):
     down: Mapped[int | None] = mapped_column(BigInteger)
     #: Photos that look alike share it; NULL = none does.
     group_number: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class FolderCopy(Base):
+    """A folder whose files all exist elsewhere too (``filearr.folder_copies``). Replaced
+    as a whole by each nightly run."""
+
+    __tablename__ = "folder_copies"
+
+    library_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("libraries.id", ondelete="CASCADE"), primary_key=True
+    )
+    folder: Mapped[str] = mapped_column(Text, primary_key=True)  # "" = the whole library
+    files: Mapped[int] = mapped_column(BigInteger)
+    bytes: Mapped[int] = mapped_column(BigInteger)
+    #: Files in it without a checksum: nobody knows whether they are copied.
+    not_compared: Mapped[int] = mapped_column(BigInteger)
+    #: False: at least one file was compared by samples only.
+    read_in_full: Mapped[bool] = mapped_column(Boolean)
+    #: The folder with the most of its copies, and how many are there.
+    copy_library_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("libraries.id", ondelete="SET NULL")
+    )
+    copy_folder: Mapped[str | None] = mapped_column(Text)
+    copy_files: Mapped[int | None] = mapped_column(BigInteger)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class LibrarySize(Base):
+    """How large a library was on a day (``filearr.growth``). Past days cannot be
+    worked out again, so this is kept when everything derived is rebuilt."""
+
+    __tablename__ = "library_sizes"
+
+    library_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("libraries.id", ondelete="CASCADE"), primary_key=True
+    )
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    files: Mapped[int] = mapped_column(BigInteger)
+    bytes: Mapped[int] = mapped_column(BigInteger)
 
 
 # --------------------------------------------------------------------------- #

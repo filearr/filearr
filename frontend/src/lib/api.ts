@@ -1904,6 +1904,20 @@ export const libraryTree = (
     { signal },
   );
 
+export interface FolderCopies {
+  files: number;
+  copied: number;
+  copied_by_samples: number;
+  not_compared: number;
+  only_here: number;
+  only_here_bytes: number;
+  largest_only_here: { id: string; rel_path: string; size: number }[];
+}
+
+/** How much of a folder, subfolders included, also exists outside it. Can take
+ *  up to a minute for a very large folder. */
+export const folderCopies = (id: string, path: string, signal?: AbortSignal) =>
+  send<FolderCopies>("GET", `/libraries/${id}/folder-copies?path=${encodeURIComponent(path)}`, { signal, timeoutMs: SLOW_TIMEOUT_MS });
 
 // ---- P3-T7 saved searches (named, persisted /search queries) ----
 export interface SavedSearch {
@@ -2303,6 +2317,10 @@ export interface LibraryStatsRow {
   sidecar_count: number;
   missing_count: number;
   trashed_count: number;
+  /** Change since that day (30 days ago or the first known day); null = not known. */
+  growth_since: string | null;
+  growth_files: number | null;
+  growth_bytes: number | null;
 }
 
 export interface LibraryStatsResponse {
