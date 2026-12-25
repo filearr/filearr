@@ -305,7 +305,9 @@ async def test_jobs_summary_composition(proc_connector, monkeypatch):
     # per-path detail for the always-on space indicator, plus the low-space
     # ALERT-DELIVERY state (2026-08-08: rule enabled? channels attached?) the
     # banner uses to say "no alert will be sent for this".
-    assert set(summary["disk"]) == {"status", "low", "paths", "alerting"}
+    assert set(summary["disk"]) == {
+        "status", "low", "paths", "alerting", "computed_at", "stale", "pending_refresh"
+    }
     alerting = summary["disk"]["alerting"]
     assert alerting is None or set(alerting) == {"enabled", "channels"}
     # resources.cpu is always present (all-null on a host without getloadavg).

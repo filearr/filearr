@@ -19,7 +19,8 @@ Unraid/Proxmox-friendly, with an optional distributed-agent fleet.
   document body text, archive listings, thumbnails and video poster frames.
 - Extracted metadata and your edits are **separate** — a rescan never clobbers
   your changes.
-- Scans never hard-delete: missing files are tombstoned into a recycle bin.
+- Scans never hard-delete: files that are gone from the disk are marked missing
+  and keep their entry and your edits.
 - A real REST API (search, edits, batch, reports, exports) with OpenAPI docs at
   `/api/docs`.
 - API keys (read/write/admin), sessions, optional OIDC/LDAP, and path-scoped RBAC.

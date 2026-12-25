@@ -747,6 +747,18 @@ async def test_purge_ignores_non_agent_item(purge_env):
     assert await _run_purge() == 1  # local item unaffected by the agent gate
 
 
+async def test_purge_keeps_missing_items(purge_env):
+    """Gone from the disk is not trashed: the entry stays, however old."""
+    maker, _ = purge_env
+    lib_id = await _seed_library(maker, None)
+    await _mk_item(
+        maker, lib_id, "gone.mkv", status=ItemStatus.missing,
+        source_agent_id=None, deleted_at=datetime.now(UTC) - timedelta(days=400),
+    )
+    assert await _run_purge() == 0
+    assert (await _statuses(maker, lib_id)) == {"gone.mkv": "missing"}
+
+
 async def test_purge_works_through_a_large_bin_in_parts(purge_env, monkeypatch):
     maker, deleted_docs = purge_env
     monkeypatch.setattr(worker_mod, "PURGE_CHUNK", 2)

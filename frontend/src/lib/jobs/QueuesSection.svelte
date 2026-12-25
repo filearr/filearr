@@ -236,7 +236,7 @@
   {@const summary = c.summary}
   <!-- FIX-11 low-space banner: danger at critical, warn at warn, hidden when ok.
        Data piggybacks the existing jobs-summary poll (summary.disk). -->
-  {#if summary.disk && summary.disk.status !== "ok"}
+  {#if summary.disk?.status === "warn" || summary.disk?.status === "critical"}
     {@const crit = summary.disk.status === "critical"}
     <Alert tone={crit ? "danger" : "warn"} class="mt-3" title={crit ? "Critically low disk space" : "Low disk space"}>
       <p class="mt-0.5 text-xs">
@@ -284,7 +284,7 @@
             <span
               class="text-xs text-muted"
               title="Free headroom on each filesystem the app monitors: the thumbnail cache, the app container's temp dir (i.e. the disk the app itself runs on), and — when the pgdata volume is mounted (compose default) — the filesystem holding the Postgres database. Roles on the same filesystem merge into one row. Rows turn amber/red as they approach the low-space floors that pause thumbnail writes.">
-              monitored paths
+              {summary.disk.stale && summary.disk.computed_at ? `as of ${relTime(summary.disk.computed_at)}` : "monitored paths"}
             </span>
           </div>
           <div class="mt-2 space-y-2">

@@ -761,8 +761,8 @@ early:
   cancel controls always jump the queue. This is the long part. The Jobs page
   shows throughput; extraction backs off on its own if the database filesystem
   gets tight.
-- **Nothing is ever deleted by a scan.** A file that has gone is tombstoned
-  (`missing`), not removed, and purged later on the recycle-bin schedule.
+- **Nothing is ever deleted by a scan.** A file that has gone is marked
+  `missing` and stays in the catalog.
 
 Search something you know is there. If it comes back, the Simple tier is done —
 stop here unless you want TLS or the agent fleet.

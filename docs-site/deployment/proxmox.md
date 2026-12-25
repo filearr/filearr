@@ -143,7 +143,7 @@ disappears only when the CT is recreated).
 Before a removal or a from-scratch redefine, the wizard **checks the running
 stack for libraries rooted on the affected storage** and asks for explicit
 confirmation if any exist — their files become unreachable, so the next scan
-tombstones every item (recoverable from the recycle bin until retention purges;
+marks every item missing (they come back with the next scan that sees the files;
 nothing is hard-deleted). Delete or repoint such libraries in Admin first if
 that isn't what you want. When the stack isn't reachable the wizard says it
 could not check instead of pretending nothing is affected.

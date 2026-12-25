@@ -924,8 +924,8 @@ both paths keep working and the bytes are stored once).
 ### After you act {#after-acting}
 
 Filearr will not notice the change until the affected library is rescanned. A
-normal scan tombstones the removed files (`missing`, then the recycle-bin purge
-after the retention window) — nothing is hard-deleted from the catalog, so a
+normal scan marks the removed files `missing` and keeps their entries —
+nothing is hard-deleted from the catalog, so a
 mistake stays recoverable on the catalog side even when it is not on the disk
 side. That is the other reason quarantine is the recommended first mode: rescan,
 look at what the catalog now says, and only then empty the holding area.

@@ -28,7 +28,7 @@ from filearr.queue_stats import queue_snapshot
 from filearr.recent import Recent
 from filearr.schemas import FailedJobPage
 from filearr.security import require_scope
-from filearr.swrcache import SWRCache
+from filearr.swrcache import Snapshot, SWRCache
 
 router = APIRouter()
 log = logging.getLogger("filearr.system")
@@ -168,6 +168,9 @@ DISK_TTL_S = 60.0
 #: How long a request waits for the FIRST disk probe (no cached value yet). Past
 #: it the probe keeps running in the background and the section reads unknown.
 DISK_FIRST_WAIT_S = 2.0
+#: How long the Jobs page waits for new numbers when it already has old ones. A
+#: disk that answers normally needs milliseconds; a sleeping one needs 30 s and more.
+DISK_STALE_WAIT_S = 0.5
 #: A disk probe still running after this long is logged (once per probe).
 DISK_SLOW_WARN_S = 10.0
 
@@ -368,18 +371,43 @@ async def stats(
 _DISK_UNKNOWN = {"status": "unknown", "paths": []}
 
 
-async def _disk_probe() -> dict:
+async def _disk_probe() -> list[dict]:
     # statvfs against a wedged network mount blocks in the KERNEL — it cannot be
     # interrupted, only abandoned — so it runs in a worker thread, and the SWR
     # cache's single-flight slot stays taken until the thread actually returns:
     # one stuck thread per process at most, instead of one per dashboard poll.
-    return await asyncio.to_thread(_disk_section)
+    from filearr import diskguard
+
+    return await asyncio.to_thread(diskguard.monitored_statuses, get_settings())
 
 
 _disk_cache = SWRCache(
     "stats.disk", _disk_probe, ttl_s=DISK_TTL_S, retry_after_s=DISK_TTL_S,
     slow_warn_s=DISK_SLOW_WARN_S,
 )
+
+
+def _disk_age(snap: Snapshot) -> dict:
+    out = {
+        "computed_at": snap.computed_at_iso,
+        "stale": snap.stale,
+        "pending_refresh": snap.refreshing,
+    }
+    if snap.error:
+        out["refresh_error"] = snap.error
+    return out
+
+
+async def disk_statuses() -> tuple[list[dict] | None, dict]:
+    """The last known status of every watched path, and how old it is, for the
+    Jobs page. None when no check has answered yet.
+
+    Same cache as :func:`disk_snapshot`, but it waits a moment for new numbers
+    when the old ones have expired: the page is often opened after hours."""
+    snap = await _disk_cache.get(wait_s=DISK_FIRST_WAIT_S)
+    if snap.stale:
+        snap = await _disk_cache.get(wait_s=DISK_STALE_WAIT_S, wait_stale=True)
+    return snap.value, _disk_age(snap)
 
 
 async def disk_snapshot(wait_s: float | None = None) -> dict:
@@ -390,15 +418,8 @@ async def disk_snapshot(wait_s: float | None = None) -> dict:
     ``DISK_FIRST_WAIT_S`` for the first probe, else ``status: unknown`` with
     ``pending_refresh: true`` (the probe keeps running and fills the cache)."""
     snap = await _disk_cache.get(wait_s=DISK_FIRST_WAIT_S if wait_s is None else wait_s)
-    base = dict(snap.value) if snap.value is not None else dict(_DISK_UNKNOWN)
-    base.update(
-        computed_at=snap.computed_at_iso,
-        stale=snap.stale,
-        pending_refresh=snap.refreshing,
-    )
-    if snap.error:
-        base["refresh_error"] = snap.error
-    return base
+    base = _disk_rollup(snap.value) if snap.value is not None else dict(_DISK_UNKNOWN)
+    return {**base, **_disk_age(snap)}
 
 
 async def _health_probe() -> dict:
@@ -581,14 +602,18 @@ def reset_stats_caches() -> None:
 
 
 def _disk_section() -> dict:
+    from filearr import diskguard
+
+    return _disk_rollup(diskguard.monitored_statuses(get_settings()))
+
+
+def _disk_rollup(statuses: list[dict]) -> dict:
     """FIX-11 disk headroom for the dashboard: per-path status + worst rollup.
 
     ``paths`` is one row per watch target (label/path/free/total/pct_free/status/
     reason); ``status`` is the single worst across them (drives the banner)."""
     from filearr import diskguard
 
-    settings = get_settings()
-    statuses = diskguard.monitored_statuses(settings)
     paths = [
         {
             "label": st.get("label", st["path"]),

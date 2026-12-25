@@ -70,9 +70,9 @@ _SPECS: tuple[MaintTaskSpec, ...] = (
         task_name="filearr.worker.purge_recycle_bin",
         title="Purge recycle bin",
         description=(
-            "Permanently deletes tombstoned items (missing/trashed) whose "
-            "recycle-bin retention has expired, and removes their search "
-            "documents. Retention: FILEARR_RECYCLE_RETENTION_DAYS."
+            "Removes catalog entries marked as trashed for longer than "
+            "FILEARR_RECYCLE_RETENTION_DAYS, and their search documents. "
+            "Entries of files that are only missing from the disk stay."
         ),
         category="cleanup", default_cron="0 4 * * *", editable=True,
     ),

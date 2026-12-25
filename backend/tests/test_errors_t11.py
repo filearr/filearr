@@ -201,6 +201,9 @@ async def test_per_run_counter_increments_atomically(wired, monkeypatch):
 
     monkeypatch.setattr(index_sync.sync_items, "defer_async", _noop)
     monkeypatch.setattr(index_sync, "queue_for_search", _noop)
+    # A busy test machine must not send the second job away.
+    monkeypatch.setattr(extract_mod.extract_limiter, "try_acquire", lambda s: True)
+    monkeypatch.setattr(extract_mod.extract_limiter, "release", lambda: None)
 
     lib = await _mk_library(maker)
     async with maker() as s:

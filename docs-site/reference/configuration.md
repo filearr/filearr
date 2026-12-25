@@ -126,7 +126,7 @@ shows reconciliation health.
 | `FILEARR_HASH_BACKFILL_MAX_BYTES` | `21474836480` | Per-run byte budget of the opt-in **Backfill content hashes** maintenance task (20 GiB). |
 | `FILEARR_HASH_BACKFILL_RATE_MBPS` | `50` | Average throughput cap for that task (MB/s; `0` = unthrottled). |
 | `FILEARR_SCAN_BATCH_SIZE` | `500` | Files per batch commit. |
-| `FILEARR_RECYCLE_RETENTION_DAYS` | `30` | Recycle-bin retention before purge. |
+| `FILEARR_RECYCLE_RETENTION_DAYS` | `30` | Days before the recycle-bin purge removes `trashed` entries. Files that are only missing from the disk stay in the catalog. |
 | `FILEARR_STAGED_PIPELINE` | `true` | Defer all extraction to scan end (vs trickle during walk). |
 | `FILEARR_SIDECAR_METADATA_PRIORITY` | `fill` | `fill` = a Kodi NFO / JRiver sidecar only fills an empty title/year; `sidecar` = it overwrites them (sidecar is the authority). Raw values always kept under `nfo_*`/`jr_*`. |
 | `FILEARR_PROVENANCE_ENABLED` | `true` | Read download-origin xattrs (`user.xdg.origin.url`, `kMDItemWhereFroms`) into `origin_url`/`referrer_url` during extract. One `listxattr` per file. |

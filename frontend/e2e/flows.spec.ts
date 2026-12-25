@@ -210,3 +210,29 @@ test("reports are grouped and explain themselves once chosen", async ({ page }) 
   await page.getByText("About this report").click();
   await expect(page.getByText(/consecutive permission snapshots/)).toBeVisible();
 });
+
+test("jobs: a disk that does not answer is not called a full disk", async ({ page }) => {
+  let disk: Record<string, unknown> = {
+    status: "unknown", low: [], paths: [], computed_at: null, stale: false, pending_refresh: true,
+  };
+  await page.route("**/api/v1/system/jobs/summary", async (r) => {
+    const res = await r.fetch();
+    await r.fulfill({ response: res, json: { ...(await res.json()), disk } });
+  });
+  await page.goto("/#/jobs/queues");
+  await expect(page.getByText("Database", { exact: false }).first()).toBeVisible();
+  await expect(page.getByText(/low disk space/i)).toHaveCount(0);
+  await expect(page.getByText("Disk space", { exact: true })).toHaveCount(0);
+  // An answer from two hours ago says so.
+  const row = {
+    label: "tmp", path: "/tmp", total: 100e9, free: 5e9, used: 95e9, pct_free: 5,
+    status: "critical", reason: "below the floor", is_pg: false,
+  };
+  disk = {
+    status: "critical", low: [row], paths: [row], stale: true, pending_refresh: true,
+    computed_at: new Date(Date.now() - 2 * 3600e3).toISOString(),
+  };
+  await page.reload();
+  await expect(page.getByText("Critically low disk space")).toBeVisible();
+  await expect(page.getByText("as of 2 h ago")).toBeVisible();
+});

@@ -1423,9 +1423,11 @@ produced no further upgrade task.)
 
 ## Recycle-bin / tombstone recovery {#recycle-bin-tombstone-recovery}
 
-**Model.** Scans never hard-delete. A file gone from disk is tombstoned `missing`;
-a user-deleted item becomes `trashed` (awaiting recycle-bin purge). Only `active`
-items appear in search and browse.
+**Model.** Scans never hard-delete. A file gone from disk is marked `missing` and
+its entry stays, however long the file is gone. Only `active` items appear in
+search and browse. The daily recycle-bin purge removes entries with the status
+`trashed`. This version has no action that gives an entry that status, so the
+purge normally finds nothing.
 
 **Recovery.**
 
@@ -1838,8 +1840,8 @@ that something specific went right, not a formality:
       moved to the mTLS URL; an agent that never checks in points at step 5 or 7.
 - [ ] **Scan one library** and read the result. Zero or near-zero new tombstones
       is the pass condition. A mass-tombstone report means step 6 was missed —
-      stop and fix the root path before the recycle-bin retention window starts
-      counting.
+      stop and fix the root path. The entries stay and come back with the next
+      good scan.
 - [ ] **Search returns results** for something you know is catalogued (this
       exercises the rebuilt index end to end).
 - [ ] **A duplicate report renders.** It reads hashes, groups and stored

@@ -9,8 +9,7 @@ every verdict it can produce.
     Scans **never hard-delete**. When a file cannot be seen — unmounted share,
     permission error, renamed folder — the item is *tombstoned* (`missing`),
     stays in Postgres, and **comes back on the next scan that sees it**.
-    Tombstoned items are only purged after the recycle-bin retention
-    (`FILEARR_RECYCLE_RETENTION_DAYS`, default 30 days). Fix the cause at
+    Missing items are never purged, however long that takes. Fix the cause at
     your own pace; see [recycle-bin recovery](../operations.md#recycle-bin-tombstone-recovery).
 
 ## The three failure signals {#signals}
@@ -162,10 +161,8 @@ renamed or moved, **edit the library's root path** (Edit → Root path) rather
 than deleting and re-adding it — item identity is `(library, rel_path)`, so an
 edited root keeps every item, its metadata edits and its history.
 
-**Data at risk.** None while the recycle-bin retention has not elapsed. If
-the path was missing for longer than the retention, tombstoned items were
-purged and the next scan re-ingests the files as new (user metadata edits on
-those items are gone).
+**Data at risk.** None. Missing items stay in the catalog with their metadata
+edits until a scan sees the files again.
 
 ### path-not-dir {#path-not-dir}
 
@@ -230,11 +227,10 @@ docker exec filearr ls -la <root_path>
 ```
 
 **Fix.** Mount the share (Unraid: check the Unassigned Devices / SMB mount is
-up), then scan. Do not scan while it is empty if you can avoid it — the
-recycle-bin retention protects tombstoned items meanwhile, but there is no
-reason to spend it.
+up), then scan. Do not scan while it is empty if you can avoid it: the
+items would be marked missing and drop out of search until the next good scan.
 
-**Data at risk.** None within retention. See
+**Data at risk.** None. See
 [scan-tombstoned-all](#scan-tombstoned-all) if a scan already ran.
 
 ### path-ok {#path-ok}
@@ -335,9 +331,8 @@ with the guard disabled.
 **Fix.** Fix the mount, then Scan. **Nothing was deleted** — the next
 successful scan restores every item, including its user metadata edits.
 
-**Data at risk.** Only if the situation persists past the recycle-bin
-retention. Consider raising `FILEARR_RECYCLE_RETENTION_DAYS` while you fix a
-long outage.
+**Data at risk.** None, however long the outage lasts: missing items are not
+purged.
 
 ### The empty-scan guard {#empty-scan-guard}
 
@@ -346,8 +341,8 @@ held active items is refused: the run is marked `failed` with the message
 *"walk saw an empty tree but the library holds N active items … if the
 library really was emptied, rescan with force_empty"*, and **nothing is
 tombstoned**. This closes the classic dead-FUSE/SMB hole — a bind that
-presents as a readable-but-empty mountpoint — which used to tombstone a whole
-library in one pass and then age it out on the recycle-bin schedule.
+presents as a readable-but-empty mountpoint — which used to mark a whole
+library missing in one pass.
 
 When the library genuinely was emptied and you want the catalog to follow:
 
@@ -367,7 +362,7 @@ away — a renamed folder, an unmounted sub-share, a moved collection.
 
 **Fix.** A rename is best handled by moving the files back or, when the
 whole library moved, editing the library root. If the subtree is gone for
-good, the tombstones expire with retention.
+good, nothing needs doing: the entries stay marked missing and out of search.
 
 ### scan-ok {#scan-ok}
 

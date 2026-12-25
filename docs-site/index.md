@@ -41,8 +41,8 @@ index other machines and replicate their catalogs to a central server.
   live in separate columns; a rescan can never clobber what you typed.
 - **Follows your imports.** Sonarr, Radarr and Lidarr can tell Filearr about a new file,
   and its folder is scanned [within seconds](import-connections.md). So can any script.
-- **Nothing is ever hard-deleted by a scan.** Missing files are tombstoned into a
-  recycle bin and purged only after a configurable retention window.
+- **Nothing is ever hard-deleted by a scan.** A file that is gone from the
+  disk is marked missing and keeps its entry and your edits.
 - **A real API.** The public REST surface supports search, item updates, batch
   edits, saved searches, custom reports, exports, and an interactive
   OpenAPI/Swagger UI at `/api/docs`.
@@ -121,9 +121,9 @@ These rules are load-bearing. Everything else in the docs follows from them.
 3. **Item identity is `(library, relative path)`**, not the absolute path. The
    absolute path is refreshed on every scan; the relative path is stable across
    mount relocations.
-4. **Scans never hard-delete.** A missing file is tombstoned (`missing` /
-   `trashed`) and purged only by a scheduled recycle-bin sweep after the
-   retention window.
+4. **Scans never hard-delete.** A file that is gone from the disk is marked
+   `missing` and stays in the catalog. The scheduled recycle-bin purge removes
+   `trashed` entries only.
 5. **Media mounts are read-only.** File write-back is a future (v2) capability.
 6. **No external telemetry.** Filearr never phones home. See
    [Data collected & how](data-collection.md).

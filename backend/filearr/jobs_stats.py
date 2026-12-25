@@ -22,6 +22,7 @@ so a crafted rel_path cannot inject markup.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import uuid
@@ -326,7 +327,8 @@ async def jobs_summary(session: AsyncSession) -> dict:
           "stalled": {"total": n, "by_queue": {<queue>: n, ...}},
           "priorities": {<queue>: <default priority int>, ...},   # UI-T14
           "staged_pipeline": <bool>,                               # UI-T14
-          "disk": {"status", "low": [...], "paths": [...]},        # FIX-11 + monitor
+          "disk": {"status", "low": [...], "paths": [...],         # FIX-11 + monitor
+                   "computed_at", "stale", "pending_refresh"},     # last known values
           "resources": {"cpu": {...}, "io": {...}|None,            # load monitors
                         "net": {...}|None, "db": {...}|None},
           "thumbs": {"generated", "bytes", "failed_jobs", "queue"},# thumbs monitor
@@ -379,14 +381,14 @@ async def jobs_summary(session: AsyncSession) -> dict:
             by_queue[job["queue"]] = by_queue.get(job["queue"], 0) + 1
     stalled = {"total": sum(by_queue.values()), "by_queue": by_queue}
 
-    # FIX-11 + monitor: piggyback the disk-headroom rollup AND the coarse CPU-load
-    # indicator on the Jobs dashboard's existing 4s poll so neither needs an extra
-    # request. os.statvfs on a couple of paths + os.getloadavg + /proc counters,
-    # offloaded together so a slow mount never blocks the event loop and the
-    # statvfs pass runs ONCE.
-    from starlette.concurrency import run_in_threadpool
+    # FIX-11 + monitor: the disk rollup and the CPU-load indicator ride the Jobs
+    # page's 4s poll. Free space comes from the shared cache, never from the disk
+    # itself: a sleeping disk took 35-45 s to answer and the page waited for it.
+    from filearr.api.system import disk_statuses
 
-    disk, resources = await run_in_threadpool(_disk_and_resources)
+    statuses, age = await disk_statuses()
+    disk = {**_disk_rollup(statuses), **age}
+    resources = await asyncio.to_thread(_resources)
 
     # Low-space ALERTING state (live 2026-08-08: a disk hit 0.6% free and the
     # operator only found out from the logs). The seeded "System: low disk
@@ -557,22 +559,22 @@ async def thumbnail_totals(session: AsyncSession) -> dict:
     return {"count": total_count, "bytes": total_bytes, "by_source": by_source}
 
 
-def _disk_and_resources() -> tuple[dict, dict]:
-    """Combined FIX-11 disk rollup + coarse resource indicators, computed in ONE
-    threadpool offload (a single ``os.statvfs`` pass + ``os.getloadavg`` + two
-    ``/proc`` reads) so a slow mount never blocks the event loop.
+def _resources() -> dict:
+    """:func:`_cpu_load` plus CUMULATIVE ``io``/``net`` counters (``None`` off
+    Linux). The ``db`` health tile is filled by the async caller (needs the DB
+    session)."""
+    return {"cpu": _cpu_load(), "io": _diskstats_bytes(), "net": _net_bytes()}
 
-    ``disk`` keeps the untouched banner contract ``{status, low}`` (``low`` lists
-    only the non-ok watch paths, per watch-role) and ADDS ``paths`` -- the full
-    per-DEVICE detail (co-located watch roles collapsed by ``st_dev`` via
-    :func:`diskguard.dedupe_by_device`) the always-on space indicator renders.
-    ``resources`` carries :func:`_cpu_load`, plus CUMULATIVE ``io``/``net``
-    counters (``None`` off Linux). The ``db`` health tile is filled by the async
-    caller (needs the DB session)."""
+
+def _disk_rollup(statuses: list[dict] | None) -> dict:
+    """The banner contract ``{status, low}`` (``low`` lists only the non-ok watch
+    paths, per watch-role) plus ``paths``: the per-DEVICE detail (co-located watch
+    roles collapsed by ``st_dev`` via :func:`diskguard.dedupe_by_device`) the
+    always-on space indicator renders. ``None`` = no check has answered yet."""
     from filearr import diskguard
 
-    settings = get_settings()
-    statuses = diskguard.monitored_statuses(settings)
+    if statuses is None:
+        return {"status": "unknown", "low": [], "paths": []}
     merged = diskguard.dedupe_by_device(statuses)
     paths = [
         {
@@ -602,8 +604,7 @@ def _disk_and_resources() -> tuple[dict, dict]:
         for st in statuses
         if st["status"] != diskguard.OK
     ]
-    disk = {"status": diskguard.overall_status(statuses), "low": low, "paths": paths}
-    return disk, {"cpu": _cpu_load(), "io": _diskstats_bytes(), "net": _net_bytes()}
+    return {"status": diskguard.overall_status(statuses), "low": low, "paths": paths}
 
 
 # --- /proc I/O + network counters (cumulative; rates computed client-side) --- #

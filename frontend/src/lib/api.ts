@@ -1592,7 +1592,13 @@ export interface DiskPathStatus {
  *  monitor additions also carry `paths`: the full per-path detail (every watch
  *  target, with `used`/`is_pg`) the always-on space indicator renders. */
 export interface DiskSummary {
-  status: "ok" | "warn" | "critical";
+  /** "unknown": no check has answered yet. */
+  status: "ok" | "warn" | "critical" | "unknown";
+  /** When the numbers were read; `stale` while a slow disk keeps newer ones waiting. */
+  computed_at: string | null;
+  stale: boolean;
+  pending_refresh: boolean;
+  refresh_error?: string;
   low: DiskPathStatus[];
   paths: (DiskPathStatus & {
     used: number;

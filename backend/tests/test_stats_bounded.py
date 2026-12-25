@@ -313,6 +313,8 @@ async def test_embedding_backfill_reads_indexes_not_the_catalog(client, pg_uri):
         async with engine.connect() as conn:
             await conn.execute(text("SET enable_seqscan = off"))
             await conn.execute(text("SET plan_cache_mode = force_generic_plan"))
+            # With hardly any rows, sorting costs the same as the right index.
+            await conn.execute(text("SET enable_sort = off"))
             for stmt, index in (
                 (embed_task._NEVER_EMBEDDED_SQL, "ix_items_needs_embedding"),
                 (embed_task._OTHER_MODEL_SQL, "ix_items_embedding_fp"),
@@ -431,3 +433,63 @@ async def test_stale_disk_value_is_served_while_refreshing(client, monkeypatch):
     assert disk["stale"] is True and disk["pending_refresh"] is True
     assert disk["paths"] == first["paths"]
     await asyncio.wait({sysapi._disk_cache._task}, timeout=5)
+
+
+async def test_jobs_summary_does_not_wait_for_a_slow_disk(client, monkeypatch):
+    """The Jobs page took 35-45 s while a sleeping disk answered (live 2026-12-24)."""
+    import asyncio
+    import time
+
+    first = (await client.get("/api/v1/system/jobs/summary")).json()["disk"]
+    assert first["status"] == diskguard.OK and first["stale"] is False
+
+    def _asleep(s):
+        time.sleep(2.0)
+        return []
+
+    monkeypatch.setattr(diskguard, "monitored_statuses", _asleep)
+    monkeypatch.setattr(sysapi, "DISK_STALE_WAIT_S", 0.1)
+    monkeypatch.setattr(sysapi._disk_cache, "ttl_s", 0)
+    loop = asyncio.get_running_loop()
+    t0 = loop.time()
+    r = await client.get("/api/v1/system/jobs/summary")
+    assert loop.time() - t0 < 1.5
+    disk = r.json()["disk"]
+    assert disk["paths"] == first["paths"]  # the last known numbers, with their age
+    assert disk["stale"] is True and disk["computed_at"] == first["computed_at"]
+    await asyncio.wait({sysapi._disk_cache._task}, timeout=5)
+
+
+async def test_jobs_summary_without_any_disk_answer_yet(client, monkeypatch):
+    import asyncio
+    import time
+
+    def _asleep(s):
+        time.sleep(2.0)
+        return []
+
+    monkeypatch.setattr(diskguard, "monitored_statuses", _asleep)
+    monkeypatch.setattr(sysapi, "DISK_FIRST_WAIT_S", 0.1)
+    loop = asyncio.get_running_loop()
+    t0 = loop.time()
+    r = await client.get("/api/v1/system/jobs/summary")
+    assert loop.time() - t0 < 1.5
+    disk = r.json()["disk"]
+    assert disk["status"] == "unknown"
+    assert disk["low"] == [] and disk["paths"] == []
+    assert {"cpu", "io", "net", "db"} <= set(r.json()["resources"])
+    await asyncio.wait({sysapi._disk_cache._task}, timeout=5)
+
+
+async def test_jobs_summary_shows_a_quick_new_answer_at_once(client, monkeypatch):
+    """After an idle hour the first poll must not show hour-old numbers when the
+    disk answers right away."""
+    await client.get("/api/v1/system/jobs/summary")
+    row = {**diskguard.monitored_statuses(None)[0], "free": 5 * diskguard.GB,
+           "status": diskguard.CRITICAL}
+    monkeypatch.setattr(diskguard, "monitored_statuses", lambda s: [row])
+    sysapi._disk_cache.expire()
+    disk = (await client.get("/api/v1/system/jobs/summary")).json()["disk"]
+    assert disk["status"] == diskguard.CRITICAL
+    assert [p["label"] for p in disk["low"]] == ["thumbnails"]
+    assert disk["stale"] is False
