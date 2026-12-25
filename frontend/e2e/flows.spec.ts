@@ -236,3 +236,113 @@ test("jobs: a disk that does not answer is not called a full disk", async ({ pag
   await expect(page.getByText("Critically low disk space")).toBeVisible();
   await expect(page.getByText("as of 2 h ago")).toBeVisible();
 });
+
+test("browse: files that are gone from the disk are marked and counted apart", async ({ page }) => {
+  await page.route("**/api/v1/libraries/*/tree*", async (r) => {
+    const res = await r.fetch();
+    const tree = await res.json();
+    tree.folders = [{ name: "Old", item_count: 5, missing_count: 3 }];
+    tree.folders_total = 1;
+    tree.items = [{
+      id: "01a00dcc-ff82-74f0-b0eb-786b3b3a2157", rel_path: "gone.mkv", filename: "gone.mkv",
+      file_category: "video", file_group: null, size: 5, title: null, year: null,
+      status: "missing", mtime: "2026-01-02T00:00:00Z",
+    }];
+    tree.total_items = 1;
+    tree.missing_items = 1;
+    await r.fulfill({ response: res, json: tree });
+  });
+  await page.goto("/#/libraries");
+  await page.getByRole("link", { name: /browse/i }).or(page.getByRole("button", { name: /browse/i })).first().click();
+  await expect(page.getByRole("button", { name: /Old.*2.*3 missing/ })).toBeVisible();
+  await expect(page.getByText("showing 1–1 of 1, 1 missing")).toBeVisible();
+  await expect(page.getByRole("button", { name: /gone\.mkv missing/ })).toBeVisible();
+});
+
+test("browse: missing files are removed from the catalog and brought back", async ({ page }) => {
+  const url = "**/api/v1/libraries/*/";
+  const facts = {
+    files: 2, bytes: 2048, recent: 0, copied: 1, edited: 1, seen_at: "2026-12-25T00:00:00Z", missing_since: "2026-09-04T00:00:00Z",
+    warning_open: false, keep_days: 30, removals: [] as unknown[],
+  };
+  const removal = {
+    id: "01a00dcc-ff82-74f0-b0eb-786b3b3a2157", folder: "", files: 2, bytes: 2048,
+    removed_at: "2026-12-25T00:00:00Z", deleted_after: "2027-01-24T00:00:00Z",
+  };
+  let sent: unknown = null;
+  await page.route(`${url}missing?*`, (r) => r.fulfill({ json: facts }));
+  await page.route(`${url}missing/remove`, (r) => {
+    sent = r.request().postDataJSON();
+    Object.assign(facts, { files: 0, removals: [removal] });
+    return r.fulfill({ json: removal });
+  });
+  await page.route(`${url}removals/*/undo`, (r) => {
+    Object.assign(facts, { files: 2, removals: [] });
+    return r.fulfill({ json: { files: 2 } });
+  });
+  await page.goto("/#/libraries");
+  await page.getByRole("link", { name: /browse/i }).or(page.getByRole("button", { name: /browse/i })).first().click();
+  await page.getByRole("button", { name: "Missing files…" }).click();
+  const panel = page.getByRole("region", { name: "Missing files" });
+  await expect(panel).toContainText("The scan no longer finds 2 files");
+  await panel.getByRole("button", { name: "Remove from catalog…" }).click();
+  const ask = page.getByRole("alertdialog").or(page.getByRole("dialog"));
+  await expect(ask).toContainText("Nothing on the disk is touched");
+  await expect(ask).toContainText("1 file has tags or details you added");
+  await ask.getByRole("button", { name: "Remove from catalog" }).click();
+  await expect(panel).toContainText("No files are missing here.");
+  expect(sent).toEqual({ path: "", seen_at: "2026-12-25T00:00:00Z" });
+  await panel.getByRole("button", { name: /^Undo/ }).click();
+  await expect(panel).toContainText("The scan no longer finds 2 files");
+  // With a warning open there is nothing to press.
+  facts.warning_open = true;
+  await panel.getByRole("button", { name: "Close" }).click();
+  await page.getByRole("button", { name: "Missing files…" }).click();
+  await expect(panel.getByRole("link", { name: "Health page" })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Remove from catalog…" })).toHaveCount(0);
+});
+
+test("reports: a row that is fine as it is can be kept out of the report", async ({ page }) => {
+  let kept = false;
+  let frame: object | undefined;
+  const asked: string[] = [];
+  await page.route("**/api/v1/reports/vanished_files?*", async (r) => {
+    asked.push(new URL(r.request().url()).search);
+    // The answer's frame comes from the server once; a superseded request loses its own.
+    frame ??= await (await page.request.get("/api/v1/reports/vanished_files?limit=1")).json();
+    const all = asked.at(-1)!.includes("show_kept=true");
+    const row = {
+      library_id: "l", library: "Films", folder: "Old", missing_files: 1, copy_elsewhere: 0, no_copy: 1, size: 5,
+      size_without_copy: 5, last_seen: "", example: "x.mkv", keep: { key: "k", mark: "m", kept },
+    };
+    await r.fulfill({
+      json: {
+        ...frame, rows: kept && !all ? [] : [row], count: kept && !all ? 0 : 1,
+        kept: kept ? 1 : 0, can_keep: true, computed_at: new Date(Date.now() - 3 * 3600e3).toISOString(),
+      },
+    });
+  });
+  await page.route("**/api/v1/reports/vanished_files/kept", (r) => {
+    kept = r.request().postDataJSON().kept;
+    return r.fulfill({ status: 204, body: "" });
+  });
+  await page.goto("/#/reports");
+  await page.getByRole("button", { name: /Vanished files/ }).click();
+  await expect(page.getByText("Worked out 3 h ago.")).toBeVisible();
+  await page.getByRole("button", { name: "Keep", exact: true }).click();
+  await expect(page.getByRole("cell", { name: "Old", exact: true })).toHaveCount(0);
+  await page.getByText("Show 1 kept row").click();
+  await page.getByRole("button", { name: "Stop keeping" }).click();
+  await expect(page.getByRole("button", { name: "Keep", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Work it out again" }).click();
+  await expect.poll(() => asked.at(-1)).toContain("fresh=true");
+});
+
+test("timeline: recently added files, by day and folder", async ({ page }) => {
+  await page.goto("/#/timeline");
+  await page.getByRole("button", { name: "Recently added" }).click();
+  const line = page.getByRole("main").getByRole("link").filter({ hasText: "Example" }).first();
+  await expect(line).toBeVisible();
+  await line.click();
+  await expect(page).toHaveURL(/#\/browse\//);
+});

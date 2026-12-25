@@ -21,6 +21,7 @@
   // hash changes via gotoBrowse). All names render as text (untrusted).
   import {
     canWrite,
+    isAdminPrincipal,
     libraryTree,
     targetedScan,
     type AuthPrincipal,
@@ -35,6 +36,7 @@
   import { gotoBrowse } from "./routes";
   import Breadcrumbs from "./Breadcrumbs.svelte";
   import FolderCopiesPanel from "./FolderCopiesPanel.svelte";
+  import MissingFilesPanel from "./MissingFilesPanel.svelte";
   import Thumb from "./Thumb.svelte";
   import { Alert, Badge, Button, Checkbox, Field, Input, StateBlock, toneForStatus } from "./ui";
   import { toast } from "./ui/toast.svelte";
@@ -296,6 +298,13 @@
   }
 
   let showCopies = $state(false);
+  // Removing entries is for administrators. In the library's root the panel is always
+  // on offer, because removals are undone there too.
+  let showMissing = $state(false);
+  const missingBelow = $derived(
+    (tree?.missing_items ?? 0) + (tree?.folders ?? []).reduce((n, f) => n + f.missing_count, 0),
+  );
+  const offerMissing = $derived((authDisabled || isAdminPrincipal(me)) && (missingBelow > 0 || !path || showMissing));
 
   const shownFrom = $derived(tree && tree.total_items > 0 ? offset + 1 : 0);
   const shownTo = $derived(tree ? Math.min(offset + LIMIT, tree.total_items) : 0);
@@ -305,7 +314,7 @@
 
 <div class="mx-auto max-w-5xl">
   <div class="mt-2 rounded-panel border border-border p-3">
-    <div class="flex items-center gap-2">
+    <div class="flex flex-wrap items-center gap-2">
       <div class="min-w-0 grow">
         <Breadcrumbs
           libraryName={libName || tree?.library_name || "Library"}
@@ -322,6 +331,14 @@
         aria-expanded={showCopies}
         title="See which files in this folder exist nowhere else"
         onclick={() => (showCopies = !showCopies)}>Copies elsewhere?</Button>
+      {#if offerMissing}
+        <Button
+          size="sm"
+          class="shrink-0"
+          aria-expanded={showMissing}
+          title="Files the scan no longer finds: remove them from the catalog, or undo that"
+          onclick={() => (showMissing = !showMissing)}>Missing files…</Button>
+      {/if}
       {#if canScan}
         <Button
           size="sm"
@@ -334,6 +351,10 @@
 
     {#if showCopies}
       <FolderCopiesPanel {libraryId} {path} onOpen={(id) => (selected = id)} onClose={() => (showCopies = false)} />
+    {/if}
+
+    {#if showMissing && offerMissing}
+      <MissingFilesPanel {libraryId} {path} onChanged={() => { folderCache = null; void load(); }} onClose={() => (showMissing = false)} />
     {/if}
 
     {#if showScanForm && canScan}
@@ -387,7 +408,10 @@
               onclick={() => gotoBrowse(libraryId, folderRel(f.name))}>
               <span class="text-muted">📁</span>
               <span class="truncate font-medium" title={f.name}>{f.name}</span>
-              <span class="ml-auto shrink-0 text-xs text-muted">{f.item_count}</span>
+              <span class="ml-auto shrink-0 text-xs text-muted">{f.item_count - f.missing_count}</span>
+              {#if f.missing_count > 0}
+                <span class="shrink-0" title="Files the scan no longer finds"><Badge tone="warn">{f.missing_count.toLocaleString()} missing</Badge></span>
+              {/if}
             </button>
             <button
               type="button"
@@ -446,7 +470,7 @@
     {#if tree.items.length > 0}
       <div class="mt-6 flex scroll-mt-4 items-baseline gap-3" bind:this={filesTop}>
         <h2 class="text-sm font-semibold text-muted">Files</h2>
-        <span class="text-xs text-muted">showing {shownFrom}–{shownTo} of {tree.total_items}</span>
+        <span class="text-xs text-muted">showing {shownFrom}–{shownTo} of {tree.total_items}{tree.missing_items > 0 ? `, ${tree.missing_items.toLocaleString()} missing` : ""}</span>
         <span class="grow"></span>
         <div class="flex items-center overflow-hidden rounded-full border border-border-strong text-xs" role="group" aria-label="File layout">
           <button
@@ -473,7 +497,7 @@
                 <span class="truncate text-sm font-medium" title={it.filename}>{it.title || it.filename}</span>
                 <span class="flex items-center gap-1">
                   <span class="shrink-0 rounded-control bg-surface-3 px-1.5 py-0.5 text-2xs">{it.file_category}</span>
-                  {#if it.status && it.status !== "active"}<Badge tone={toneForStatus(it.status)}>{it.status}</Badge>{/if}
+                  {#if it.status !== "active"}<Badge tone={toneForStatus(it.status)}>{it.status}</Badge>{/if}
                   <span class="ml-auto shrink-0 text-2xs text-muted">{fmtBytes(it.size)}</span>
                 </span>
               </div>
@@ -493,9 +517,9 @@
                 <span class="shrink-0 rounded-control bg-surface-3 px-2 py-0.5 text-xs">{it.file_category}</span>
                 <span class="min-w-0 truncate font-medium" title={it.filename}>{it.title || it.filename}</span>
                 {#if it.year}<span class="shrink-0 text-sm text-muted">({it.year})</span>{/if}
-                {#if it.status && it.status !== "active"}<Badge class="shrink-0" tone={toneForStatus(it.status)}>{it.status}</Badge>{/if}
+                {#if it.status !== "active"}<Badge class="shrink-0" tone={toneForStatus(it.status)}>{it.status}</Badge>{/if}
                 <span class="grow"></span>
-                {#if it.mtime != null}<span class="hidden shrink-0 text-xs text-muted sm:inline">{fmtDate(it.mtime)}</span>{/if}
+                <span class="hidden shrink-0 text-xs text-muted sm:inline">{fmtDate(it.mtime)}</span>
                 <span class="shrink-0 text-xs text-muted">{fmtBytes(it.size)}</span>
               </button>
               {#if canScan}

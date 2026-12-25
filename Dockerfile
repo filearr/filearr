@@ -46,7 +46,7 @@ RUN set -eu; \
 # workflow installs, and --strict mirrors its validation.
 FROM --platform=$BUILDPLATFORM python:3.14.6-slim AS docs
 WORKDIR /docs
-RUN pip install --no-cache-dir mkdocs-material
+RUN pip install --no-cache-dir mkdocs-material==9.8.3
 COPY mkdocs.yml ./
 COPY docs-site/ ./docs-site/
 # The manual brings its own copy of mermaid: a pinned release, checked against the
@@ -60,7 +60,7 @@ RUN python scripts/docs_mermaid.py fetch \
 # python:3.14.6-slim: every pinned C-extension dep ships cp314 wheels
 # (verified against PyPI 2026-07-27); patch-pinned like the rest of the stack.
 FROM python:3.14.6-slim AS runtime
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.14.0 /uv /usr/local/bin/uv
 
 # libmagic + libmediainfo for python-magic / pymediainfo; ffmpeg provides ffprobe.
 # P3-T6 OCR: tesseract-ocr (engine) + poppler-utils (pdftoppm, scanned-PDF raster).
@@ -102,14 +102,16 @@ https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo "$VERSION_C
     pg_dump --version
 
 WORKDIR /app
-COPY backend/pyproject.toml ./
-RUN uv pip install --system -r pyproject.toml
+# Every package at the version and hash in backend/uv.lock, the same ones the tests run on.
+COPY backend/pyproject.toml backend/uv.lock ./
 # P8-T3 (2026-08-19): the apprise alert channel ships IN the image. It stays an
 # optional extra for bare-Python installs (pyproject `[apprise]`), but every
 # supported deployment (compose, Unraid, Proxmox) runs this image, and a
 # channel type the console offers must work without a rebuilt image. Pinned
 # via the extra's `==`; ~30 MB of pure-Python deps.
-RUN uv pip install --system "apprise==1.12.0"
+RUN uv export --frozen --no-dev --extra apprise --no-emit-project -o /tmp/requirements.txt \
+ && uv pip install --system --require-hashes -r /tmp/requirements.txt \
+ && rm /tmp/requirements.txt
 COPY backend/ .
 COPY --from=frontend /build/dist ./static
 # Bundled documentation served by the /docs StaticFiles mount in main.py.

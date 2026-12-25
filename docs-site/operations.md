@@ -217,12 +217,17 @@ for ~48 h, failures for days).
   A 409 means a run is already queued or executing — the queueing lock
   prevents pile-ups.
 - **Edit** (admin) overrides a cleanup/integrity task's cron (five fields,
-  evaluated in UTC) or disables its schedule entirely. Changes are picked up
+  in the server's time zone) or disables its schedule entirely. Changes are picked up
   by the next scheduler tick — **within one minute, no restart**. "Reset to
   default" drops the override.
 - Monitors and the minutely system ticks are **fixed by design**: the reaper
   and health monitors are the crash-safety net, and the scheduler ticks are
   the cron engine's own clock. They're shown read-only for visibility.
+
+**Time zone of the tasks.** {#task-time-zone} The built-in times mean the wall clock of the
+server: `FILEARR_TIMEZONE` (for example `Europe/Berlin`), else the container's `TZ`, else UTC.
+The Jobs page names the zone. A time you changed before this existed stays in UTC until you
+save it again. Scan times of libraries are not affected.
 
 Overrides live in the `maintenance_schedules` table (row per task; no row =
 default schedule, enabled). The API surface is
@@ -1361,7 +1366,7 @@ Their ratio is the fragmentation. Around 1.0 is healthy; past
 reclaim.
 
 **Fix.** The **Compact search index** maintenance task runs weekly (Sunday 06:00
-UTC by default, editable on the Jobs page) and compacts only when the ratio is
+by default, editable on the Jobs page) and compacts only when the ratio is
 past the threshold — otherwise it logs "not fragmented" and stops. **Run now**
 on the Jobs page triggers it immediately.
 
@@ -1423,30 +1428,34 @@ produced no further upgrade task.)
 
 ## Recycle-bin / tombstone recovery {#recycle-bin-tombstone-recovery}
 
-**Model.** Scans never hard-delete. A file gone from disk is marked `missing` and
-its entry stays, however long the file is gone. Only `active` items appear in
-search and browse. The daily recycle-bin purge removes entries with the status
-`trashed`. This version has no action that gives an entry that status, so the
-purge normally finds nothing.
+Scans never delete an entry. A file that is gone from the disk is marked **missing**: it
+drops out of search, Browse marks it, and everything you added to it is kept, however long the
+file is gone. When a scan sees the file again, the entry comes back by itself.
 
-**Recovery.**
+### Removing missing files from the catalog {#remove-missing}
 
-- A **`missing`** item returns to `active` automatically the next time a scan sees
-  the file again (identity is `(library, rel_path)`, so it re-attaches — no manual
-  step).
-- A **`trashed`** item is recoverable until the recycle-bin purge removes it.
-  Retention is `FILEARR_RECYCLE_RETENTION_DAYS` (default **30**); the purge runs
-  daily.
-- Inspect what is recoverable:
+When files are gone for good, an administrator can take their entries out:
 
-    ```sql
-    SELECT status, count(*) FROM items GROUP BY status;
-    SELECT id, rel_path, status, deleted_at FROM items
-    WHERE status='trashed' ORDER BY deleted_at DESC LIMIT 50;
-    ```
+1. Open the folder in **Browse** and choose **Missing files…**. The panel says how many are
+   missing, how many still have an identical copy somewhere, and how many carry tags or details
+   you added. In the library's root it covers the whole library.
+2. **Remove from catalog…** removes the entries of that folder and the folders below it. Nothing
+   on the disk is touched.
 
-- **Buy time before a purge:** raise `FILEARR_RECYCLE_RETENTION_DAYS` and restart
-  before the daily purge runs.
+Only files that have been missing for a day or longer can go. A file is also missing when you
+excluded it from the library: look at the filters before you remove many.
+
+For `FILEARR_RECYCLE_RETENTION_DAYS` (default **30**) the same panel lists the removal with
+**Undo**. After that the daily **Purge recycle bin** task deletes the entries for good. A file
+that turns up again in the same place before then brings its entry back.
+
+While the Health page shows a warning about
+[unusual changes](#unusual-changes) for the library, nothing can be removed: a disk
+that is not mounted looks exactly like deleted files. Scans of a single folder and libraries of
+agents give no such warning, so check there yourself.
+
+To keep removed entries longer, raise `FILEARR_RECYCLE_RETENTION_DAYS` and restart before the
+daily purge runs.
 
 ## Backup and restore {#backup-and-restore}
 
@@ -1533,7 +1542,7 @@ SSH — and it is deliberately **honest about being partial**:
     perform one. Pair it with a copy of `.env` and the CA volume, or use
     `scripts/backup.sh`, which takes all three.
 
-It runs **every night at 02:10 UTC** unless you change or turn off its schedule on the
+It runs **every night at 02:10** (the server's [time zone](#task-time-zone)) unless you change or turn off its schedule on the
 Jobs page, keeps the newest `FILEARR_BACKUP_KEEP` bundles (default 7) and skips a run the
 disk cannot hold. `pg_dump` must be at
 least the server's major version; the task reads `SHOW server_version_num`,
@@ -1583,11 +1592,14 @@ docker volume create filearr_stepca_data
 docker run --rm -i -v filearr_stepca_data:/ca alpine:3.21 \
   tar -xz -C /ca < "$BUNDLE/stepca/stepca-data.tar.gz"
 
-# 4. load the dump (--clean --if-exists makes it re-runnable)
+# 4. load the dump into a NEW, empty database. This deletes what is in it now. (Loading
+#    over a database of a newer version leaves a mixture of both, with few signs of it.)
 docker compose up -d postgres
 docker compose exec -T postgres pg_isready -U filearr
+docker compose exec -T postgres dropdb -U filearr --if-exists --force filearr
+docker compose exec -T postgres createdb -U filearr filearr
 docker compose exec -T postgres \
-  pg_restore -U filearr -d filearr --clean --if-exists --no-owner < "$BUNDLE"/*.dump
+  pg_restore -U filearr -d filearr --no-owner --exit-on-error < "$BUNDLE"/*.dump
 
 # 5. bring the schema to head (idempotent; the only thing that can stamp/upgrade
 #    from an arbitrary prior state — always AFTER the load, never before)
@@ -1709,7 +1721,8 @@ not sufficient. No superuser is required — ordinary `CREATE` on its own databa
 ### 3. Restore the dump, THEN let the app migrate
 
 ```bash
-pg_restore --clean --if-exists --no-owner -U filearr -d filearr \
+# into an empty database: drop and create it first if anything is in it
+pg_restore --no-owner --exit-on-error -U filearr -d filearr \
   backups/filearr-<timestamp>/filearr-<timestamp>.dump
 ```
 

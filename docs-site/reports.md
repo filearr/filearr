@@ -82,6 +82,19 @@ Common parameters:
 `format`
 :   `json` (default, the paginated envelope) or an export format — next section.
 
+### Keeping rows, and stored results {#keep-rows}
+
+- **Keep** on a row says: this is fine as it is. The row is left out of the report, its downloads
+  and its scheduled mails, for everybody, until something about it changes (another file, another
+  gap). **Show kept rows** lists them again, with **Stop keeping**. It is there on the reports about
+  copied folders, film copies, leftover folders, vanished files, audio language, missing episodes
+  and missing tracks, for accounts that may write and see every library. Film copies are kept with all
+  libraries shown.
+- A report that takes a second or longer is stored and opens at once from then on. The page says how
+  old the result is; **Work it out again** makes a new one. The **Stored reports** task renews them
+  every night. Downloads are always worked out fresh, and so is everything for accounts that see only
+  part of the catalog.
+
 ### Copying and editing reports {#copy-reports}
 
 Canned reports are fixed, code-defined views. The editable kind is a **custom
@@ -294,7 +307,7 @@ curl -s -H "Authorization: Bearer $FILEARR_API_KEY" -o stale.xlsx \
 
 ## Copied folders {#copied-folders}
 
-A nightly job (07:20 UTC, **Copied folders** on the Jobs page) compares the stored checksums
+A nightly job (07:20, **Copied folders** on the Jobs page) compares the stored checksums
 of all files and lists the folders you could do without. Before you delete one:
 
 - **Look at `not_compared`.** These files have no checksum, for example `.nfo` files, posters

@@ -184,6 +184,8 @@ def _dump_args(settings) -> list[str]:
 
     url = make_url(settings.database_url)
     args = ["-Fc", "--no-owner"]
+    if not settings.backup_vectors:
+        args.append("--exclude-table-data=item_embeddings")
     if url.host:
         args += ["-h", str(url.host)]
     if url.port:
@@ -239,7 +241,7 @@ async def run_backup(session: AsyncSession, settings, *, now=None) -> dict:
     # than filling the last of the disk with a dump. A backup is exactly the
     # kind of large unattended write that turns "low disk" into "Postgres
     # cannot write its WAL".
-    status = diskguard.guard_write(directory, settings)
+    status = await diskguard.guard_write_async(directory, settings, stale_ok=False)
     _check_headroom(settings, status)
 
     name = bundle_name(now)

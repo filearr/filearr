@@ -35,6 +35,7 @@ a new outage. Only a *positively observed* critical free level fail-closes.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import tempfile
@@ -183,9 +184,13 @@ def status_for_path(path: str, settings) -> dict:
     """Full status dict for ``path``: raw ``statvfs`` + policy verdict.
 
     Fails OPEN: an unstatable path returns an ``ok`` row flagged ``exists=False``
-    so a broken watch entry never blocks a producer or spams a false alert."""
+    so a broken watch entry never blocks a producer or spams a false alert.
+
+    Can take half a minute (seen live), so never call it on an event loop."""
+    asked = time.monotonic()
     try:
         raw = disk_status(path)
+        _log_if_slow(path, asked)
     except OSError as exc:
         log.debug("statvfs failed for %s: %s", path, exc)
         return {
@@ -215,6 +220,21 @@ def status_for_path(path: str, settings) -> dict:
         "status": status,
         "reason": reason,
     }
+
+
+SLOW_ANSWER_S = 5.0
+_SLOW_LOGGED: dict[str, float] = {}
+
+
+def _log_if_slow(path: str, asked: float) -> None:
+    """Name the path that keeps everybody waiting, at most once an hour."""
+    now = time.monotonic()
+    if now - asked < SLOW_ANSWER_S:
+        return
+    last = _SLOW_LOGGED.get(path)
+    if last is None or now - last > 3600:
+        _SLOW_LOGGED[path] = now
+        log.warning("%s took %.0f s to say how much space is free", path, now - asked)
 
 
 # --- watch-path resolution -------------------------------------------------- #
@@ -394,6 +414,14 @@ def clear_cache() -> None:
     """Drop the cached statvfs results (tests + a forced re-check)."""
     _CACHE.clear()
     _WARN_LOGGED.clear()
+    _SLOW_LOGGED.clear()
+    _ASKING.clear()
+
+
+def remember(statuses: list[dict], *, clock=time.monotonic) -> None:
+    """Let the producers use what the disk monitor just read."""
+    for st in statuses:
+        _CACHE[st["path"]] = (clock(), st)
 
 
 def cached_status_for_path(path: str, settings, *, clock=time.monotonic) -> dict:
@@ -408,8 +436,55 @@ def cached_status_for_path(path: str, settings, *, clock=time.monotonic) -> dict
     if hit is not None and (now - hit[0]) < ttl:
         return hit[1]
     st = status_for_path(path, settings)
-    _CACHE[path] = (now, st)
+    # Counted from the answer: one that takes longer than its lifetime would
+    # otherwise never be used twice.
+    _CACHE[path] = (clock(), st)
     return st
+
+
+#: How old an answer may be while a new one is on its way.
+STALE_OK_S = 600.0
+#: How long a writer waits for a new answer when it has an older one.
+FRESH_WAIT_S = 0.2
+_ASKING: dict[str, asyncio.Task] = {}
+
+
+async def current_status(path: str, settings, *, stale_ok: bool = True) -> dict:
+    """:func:`cached_status_for_path` for an event loop, which it never blocks.
+
+    However many callers ask, the disk is asked once at a time. While it takes its
+    time, they get the last answer; without one (or a too old one) they wait, and so
+    does a caller that wants a new one (``stale_ok=False``: a large write)."""
+    now = time.monotonic()
+    hit = _CACHE.get(path)
+    if hit is not None and now - hit[0] < settings.disk_guard_cache_s:
+        return hit[1]
+    loop = asyncio.get_running_loop()
+    task = _ASKING.get(path)
+    if task is None or task.done() or task.get_loop() is not loop:
+        task = loop.create_task(_ask(path, settings))
+        _ASKING[path] = task
+    if stale_ok and hit is not None and now - hit[0] < STALE_OK_S:
+        done, _ = await asyncio.wait({task}, timeout=FRESH_WAIT_S)
+        return task.result() if done else hit[1]
+    # A caller that gives up must not take the answer from the others.
+    return await asyncio.shield(task)
+
+
+async def _ask(path: str, settings) -> dict:
+    st = await asyncio.to_thread(status_for_path, path, settings)
+    _CACHE[path] = (time.monotonic(), st)
+    return st
+
+
+async def guard_write_async(path: str, settings, *, stale_ok: bool = True) -> dict:
+    """:func:`guard_write` for an event loop."""
+    st = await current_status(path, settings, stale_ok=stale_ok)
+    return _verdict(path, st, time.monotonic)
+
+
+async def is_critical_async(path: str, settings) -> bool:
+    return (await current_status(path, settings))["status"] == CRITICAL
 
 
 def guard_write(path: str, settings, *, clock=time.monotonic) -> dict:
@@ -424,7 +499,10 @@ def guard_write(path: str, settings, *, clock=time.monotonic) -> dict:
     * ``ok`` -> return.
 
     Returns the status dict so a caller can inspect/propagate it."""
-    st = cached_status_for_path(path, settings, clock=clock)
+    return _verdict(path, cached_status_for_path(path, settings, clock=clock), clock)
+
+
+def _verdict(path: str, st: dict, clock) -> dict:
     if st["status"] == CRITICAL:
         raise DiskGuardError(path, st)
     if st["status"] == WARN:

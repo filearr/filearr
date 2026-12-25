@@ -954,3 +954,31 @@ async def test_report_head_refuses_exactly_like_get(api, monkeypatch, query):
     h = await client.head(query)
     assert h.status_code == g.status_code
     assert h.content == b""
+
+
+async def test_reports_about_folders_open_browse(api):
+    client, maker = api
+    wanted = {"copied_folders", "leftover_folders", "vanished_files", "foreign_audio",
+              "missing_episodes", "missing_tracks", "largest_folders"}
+    reports = {r["id"]: r for r in (await client.get("/api/v1/reports")).json()["reports"]}
+    assert {i for i, r in reports.items() if r["row_link"] == "browse"} == wanted
+    async with maker() as s:
+        lib = Library(name="gone", root_path="/gone")
+        s.add(lib)
+        await s.flush()
+        for path in ("top.bin", "Show/Season 1/Show S01E01.mkv", "Show/Season 1/Show S01E04.mkv"):
+            for status in ("missing", "active"):
+                name = path if status == "active" else path.replace(".", "-old.")
+                s.add(Item(library_id=lib.id, path=f"/gone/{name}", rel_path=name, size=1,
+                           filename=name.rsplit("/", 1)[-1], extension=name.rsplit(".", 1)[-1],
+                           file_category="video", status=status, mtime=datetime.now(UTC)))
+        await s.commit()
+        lib_id = str(lib.id)
+
+    async def rows(rid):
+        got = (await client.get(f"/api/v1/reports/{rid}?library_id={lib_id}")).json()["rows"]
+        assert all(r["library_id"] == lib_id for r in got), rid
+        return {r["folder"] for r in got}
+
+    assert await rows("vanished_files") == {"/", "Show/Season 1"}
+    assert await rows("missing_episodes") == {"Show"}

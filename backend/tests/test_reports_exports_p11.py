@@ -15,6 +15,7 @@ import io
 import zipfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -44,11 +45,11 @@ from filearr.models import (
 def _no_disk_guard(monkeypatch):
     """FIX-11 guard reads the REAL statvfs (sandbox tmp sits below the 5GB
     floor); force 'ok' by default — the diskguard-critical test overrides
-    filearr.exports.diskguard.guard_write itself, which wins over this."""
+    filearr.exports.diskguard.guard_write_async itself, which wins over this."""
     from filearr import diskguard
 
-    monkeypatch.setattr(diskguard, "is_critical", lambda *a, **k: False)
     monkeypatch.setattr(diskguard, "guard_write", lambda *a, **k: None)
+    monkeypatch.setattr(diskguard, "guard_write_async", AsyncMock())
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 
@@ -346,10 +347,10 @@ async def test_export_job_diskguard_critical_fails(env, monkeypatch):
 
     from filearr import diskguard
 
-    def _boom(path, settings, **kw):
+    async def _boom(path, settings, **kw):
         raise diskguard.DiskGuardError(path, {"free": 0, "pct_free": 0.0, "reason": "test"})
 
-    monkeypatch.setattr("filearr.exports.diskguard.guard_write", _boom)
+    monkeypatch.setattr("filearr.exports.diskguard.guard_write_async", _boom)
     async with maker() as s:
         res = await exports_mod.run_export(s, ex_id, settings)
     assert res["status"] == "failed"

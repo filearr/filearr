@@ -46,7 +46,7 @@ os.environ.update(
     FILEARR_SEMANTIC_ENABLED="false",
     FILEARR_UPDATE_CHECK_AUTO="false",
     # A busy machine must not postpone the sample library.
-    FILEARR_EXTRACT_BACKPRESSURE_ENABLED="false",
+    FILEARR_EXTRACT_BACKPRESSURE="false",
     # Always warn, so that the page tests see the low-disk banner on any machine.
     FILEARR_DISK_WARN_FREE_GB="1000000",
 )

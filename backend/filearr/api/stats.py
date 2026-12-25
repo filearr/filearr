@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from filearr import growth, rbac_sql
+from filearr import arrivals, growth, rbac_sql
 from filearr.db import get_session
 from filearr.models import Item, ItemStatus, Library
 from filearr.recent import Recent
@@ -54,6 +54,20 @@ def _next_boundary(start: datetime, bucket: str) -> datetime:
 #: Counts over the whole catalog, see filearr.recent. The caller's access scope
 #: is part of every key.
 _counts = Recent()
+
+
+@router.get("/arrivals")
+async def arrivals_view(
+    library: uuid.UUID | None = Query(default=None, description="scope to one library"),
+    before: uuid.UUID | None = Query(default=None, description="next_before of the last page"),
+    session: AsyncSession = Depends(get_session),
+    ctx: PermissionContext = Depends(require_permission("search_metadata")),
+) -> dict:
+    """What came into the catalog lately, newest first: one line per day and folder.
+    A page covers a number of files, so a folder can go on in the next one."""
+    return await arrivals.page(
+        session, library_id=library, before=before, scope_clause=ctx.sql_clause()
+    )
 
 
 @router.get(

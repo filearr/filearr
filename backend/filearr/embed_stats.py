@@ -21,8 +21,9 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from filearr.config import get_settings
-from filearr.embed import FINGERPRINT_KEY, embedder_fingerprint
+from filearr.embed import embedder_fingerprint
 from filearr.swrcache import SWRCache
+from filearr.vectors import short_fp
 
 #: Recompute at most this often per process. Coverage moves at embed-queue speed
 #: (lowest priority); five minutes is far finer than anyone acts on.
@@ -32,22 +33,16 @@ SEMANTIC_TTL_S = 300.0
 #: applies to it.
 SEMANTIC_STATEMENT_TIMEOUT_MS = 60_000
 
-# The predicates are LITERAL SQL on purpose, and must stay textually equal to
-# ix_items_embedding_fp's (alembic 9c3f1e7a2b58): a partial index is only usable
-# when the planner can PROVE the query's WHERE implies the index's WHERE, and a
-# bound ``metadata ? $1`` proves nothing under a generic plan (psycopg prepares
-# a statement after 5 executions, and the dashboard repeats this one forever).
-# Only the fingerprint value is a bind — it is the index KEY, which a generic
-# plan can still use as an Index Cond.
-if FINGERPRINT_KEY != "_embedding_fp":  # the literals below must track embed.py
-    raise RuntimeError("embed_stats SQL literals are out of sync with FINGERPRINT_KEY")
+# Answered from ix_items_active_id and ix_item_embeddings_fp alone; no item is read.
 _ACTIVE_SQL = text("SELECT count(*) FROM items WHERE status = 'active'")
-_WITH_FP_SQL = text(
-    "SELECT count(*) FROM items WHERE status = 'active' AND metadata ? '_embedding_fp'"
+_BY_MODEL_SQL = text(
+    "SELECT count(*) FILTER (WHERE e.fp = :fp), count(*) FROM item_embeddings e"
+    " JOIN items i ON i.id = e.item_id WHERE i.status = 'active'"
 )
-_CURRENT_SQL = text(
-    "SELECT count(*) FROM items WHERE status = 'active' AND metadata ? '_embedding_fp'"
-    " AND (metadata ->> '_embedding_fp') = :fp"
+#: Still inside the metadata right after an upgrade (filearr.vectors.move_old).
+_OLD_SQL = text(
+    "SELECT count(*) FILTER (WHERE (metadata ->> '_embedding_fp') = :fp), count(*)"
+    " FROM items WHERE status = 'active' AND metadata ? '_embedding_fp'"
 )
 
 
@@ -72,35 +67,13 @@ async def semantic_counts(session: AsyncSession) -> dict:
             "fp_mismatches": 0,
         }
 
-    fp = embedder_fingerprint(s.embedder_config)
-
-    # History. 2026-08-11: the one obvious three-way ``count(*) FILTER (...)``
-    # hung /stats — reading ``metadata -> key`` materializes the WHOLE metadata
-    # blob for every active row, and OCR/PDF text pushes many of them over the
-    # TOAST threshold (a million de-TOASTs per dashboard load). That was split
-    # into WHERE-clause counts answerable from the GIN index, which removed the
-    # hang but not the cost: once most of the catalog is embedded, "GIN-narrowed"
-    # is ~1M rows, the bitmap goes lossy and the recheck de-TOASTs anyway, and
-    # the drift count read the fingerprint VALUE of every embedded row. Live
-    # 2026-10/11: the with-fingerprint count hit the 5 s statement timeout 50x.
-    #
-    # Now (2026-11-02), with ix_items_embedding_fp — a narrow btree over
-    # ``metadata ->> '_embedding_fp'`` restricted to active embedded rows:
-    #   * total    — no JSONB touched at all (seq/bitmap on status).
-    #   * with_fp  — index-only scan of the partial index (its predicate IS the
-    #     query): ~17 ms for 190k matches on a 200k-row seeded table vs ~270 ms.
-    #   * current  — Index Cond on the indexed expression = :fp; heap visits are
-    #     visibility checks on the main tuple only, never a de-TOAST.
-    #   * drift    = with_fp - current — no query reads a fingerprint value
-    #     (the old ``<> fp`` scan was ~320 ms on the same table, index or not).
-    # pending and embedded fall out by subtraction, as before. (A JSON-null
-    # fingerprint now counts as drift rather than vanishing — it IS one.)
-    async def _count(stmt, **params) -> int:
-        return int((await session.execute(stmt, params)).scalar_one())
-
-    total_active = await _count(_ACTIVE_SQL)
-    with_fp = await _count(_WITH_FP_SQL)
-    current = await _count(_CURRENT_SQL, fp=fp)
+    total_active = await session.scalar(_ACTIVE_SQL)
+    cfg = s.embedder_config
+    current, stored = (await session.execute(_BY_MODEL_SQL, {"fp": short_fp(cfg)})).one()
+    old_current, old = (
+        await session.execute(_OLD_SQL, {"fp": embedder_fingerprint(cfg)})
+    ).one()
+    current, with_fp = current + old_current, stored + old
     return {
         "enabled": True,
         "model": s.embed_model,

@@ -26,7 +26,6 @@ from filearr.custom_fields import (
     def_from_model,
     project_custom_fields_to_meili,
 )
-from filearr.embed import EMBEDDING_KEY, has_current_embedding
 from filearr.exif import strip_gps
 from filearr.file_groups import detect_category, detect_group
 from filearr.meili_ops import (
@@ -571,6 +570,11 @@ def _index_archive_members(value: Any) -> str | None:
     return value[:cap] if len(value) > cap else value
 
 
+#: A caller that does not know about vectors would write a document without one, and
+#: nobody would notice until the semantic search finds less and less.
+_NOT_SAID: Any = object()
+
+
 def build_doc(
     item: Item,
     custom_defs: list[CustomFieldDef] | None = None,
@@ -578,6 +582,7 @@ def build_doc(
     expose_gps: bool = False,
     parent_path_scope: str | None = None,
     perm: dict[str, Any] | None = None,
+    vector: Any = _NOT_SAID,
 ) -> dict[str, Any]:
     """Flatten an Item (with user_metadata overlaid) into a search document.
 
@@ -712,9 +717,10 @@ def build_doc(
     # (old-model) or missing vector is silently omitted — never mixed with current
     # ones (the /stats semantic section counts the mismatches for observability).
     if get_settings().semantic_enabled:
-        cfg = get_settings().embedder_config
-        if has_current_embedding(meta, cfg):
-            doc["_vectors"] = {DEFAULT_EMBEDDER_NAME: meta[EMBEDDING_KEY]}
+        if vector is _NOT_SAID:
+            raise TypeError("build_doc needs the item's vector, or None: see filearr.vectors")
+        if vector:
+            doc["_vectors"] = {DEFAULT_EMBEDDER_NAME: vector}
         else:
             # An EXPLICIT null, never an absent key. With a ``userProvided``
             # embedder registered, Meilisearch (>= the 1.12 indexer; verified on
@@ -757,6 +763,7 @@ async def project_items(session: Any, items: list[Item], custom_defs: list | Non
     the library's GPS opt-in, the parent's scope and the newest permissions."""
     from sqlalchemy import select
 
+    from filearr import vectors
     from filearr.models import Library
     from filearr.permission_projection import permission_summary_map
 
@@ -772,6 +779,7 @@ async def project_items(session: Any, items: list[Item], custom_defs: list | Non
     )
     pscope = await parent_scope_map(session, items)
     perms = await permission_summary_map(session, items)
+    vecs = await vectors.for_projection(session, items)
     return [
         build_doc(
             i,
@@ -779,6 +787,7 @@ async def project_items(session: Any, items: list[Item], custom_defs: list | Non
             expose_gps=bool(expose.get(i.library_id, False)),
             parent_path_scope=pscope.get(i.sidecar_of),
             perm=perms.get(i.id),
+            vector=vecs.get(i.id),
         )
         for i in items
     ]

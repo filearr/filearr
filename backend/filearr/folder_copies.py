@@ -432,6 +432,7 @@ def report(params, scope_clause=None):
     copy_library = aliased(Library)
     stmt = (
         select(
+            FolderCopy.library_id,
             Library.name.label("library"),
             FolderCopy.folder,
             FolderCopy.files,
@@ -457,6 +458,7 @@ def report(params, scope_clause=None):
 
 def row(r: Any) -> dict:
     return {
+        "library_id": str(r.library_id),
         "library": r.library,
         "folder": r.folder or "/",
         "files": r.files,

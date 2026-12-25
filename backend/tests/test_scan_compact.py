@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -65,23 +66,50 @@ async def test_a_file_trashed_during_the_scan_stays_trashed(session, tmp_path): 
 
     root, lib = await _scan_twice(session, tmp_path, "compact-trash")
     (root / "a.mkv").unlink()
-    original = scan_mod._set_status
+    original = scan_mod._mark_missing
 
-    async def trash_first(s, ids, status, only_from):
-        if ids and status == ItemStatus.missing:
-            await s.execute(
-                update(Item).where(Item.id.in_(ids)).values(status=ItemStatus.trashed)
-            )
-        await original(s, ids, status, only_from)
+    async def trash_first(s, ids):
+        await s.execute(update(Item).where(Item.id.in_(ids)).values(status=ItemStatus.trashed))
+        await original(s, ids)
 
-    scan_mod._set_status = trash_first
+    scan_mod._mark_missing = trash_first
     try:
         await _run_scan(session, lib)
     finally:
-        scan_mod._set_status = original
+        scan_mod._mark_missing = original
     status = (
         await session.execute(
             select(Item.status).where(Item.library_id == lib.id, Item.filename == "a.mkv")
         )
     ).scalar_one()
     assert status == ItemStatus.trashed
+
+
+async def test_missing_files_are_dated_and_removed_ones_come_back(session, tmp_path):  # noqa: F811
+    from filearr import missing_files
+
+    root, lib = await _scan_twice(session, tmp_path, "compact-missing")
+    mine = (
+        select(Item).where(Item.library_id == lib.id, Item.filename == "a.mkv")
+        .execution_options(populate_existing=True)
+    )
+    body, stat = (root / "a.mkv").read_bytes(), (root / "a.mkv").stat()
+    (root / "a.mkv").unlink()
+    await _run_scan(session, lib)
+    a = await session.scalar(mine)
+    a_id, since = a.id, a.missing_since
+    assert a.status == ItemStatus.missing and since is not None
+    await _run_scan(session, lib)
+    assert (await session.scalar(mine)).missing_since == since  # the first time counts
+    await session.execute(
+        update(Item).where(Item.id == a_id).values(missing_since=since - timedelta(days=2))
+    )
+    await missing_files.remove(session, lib.id, "", None, datetime.now(UTC))
+    await _run_scan(session, lib)
+    assert (await session.scalar(mine)).status == ItemStatus.trashed
+    # The very same file again: neither its size nor its date differs.
+    _write(root / "a.mkv", body)
+    os.utime(root / "a.mkv", ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    await _run_scan(session, lib)
+    a = await session.scalar(mine)
+    assert (a.id, a.status, a.deleted_at, a.missing_since) == (a_id, ItemStatus.active, None, None)

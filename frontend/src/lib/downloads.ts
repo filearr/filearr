@@ -53,12 +53,16 @@ export function reportQueryString(opts: {
   offset?: number;
   libraryId?: string;
   thresholdDays?: number;
+  fresh?: boolean;
+  showKept?: boolean;
 }): string {
   const qs = new URLSearchParams();
   if (opts.limit != null) qs.set("limit", String(opts.limit));
   if (opts.offset != null) qs.set("offset", String(opts.offset));
   if (opts.libraryId) qs.set("library_id", opts.libraryId);
   if (opts.thresholdDays != null) qs.set("threshold_days", String(opts.thresholdDays));
+  if (opts.fresh) qs.set("fresh", "true");
+  if (opts.showKept) qs.set("show_kept", "true");
   const s = qs.toString();
   return s ? `?${s}` : "";
 }

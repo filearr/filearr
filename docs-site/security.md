@@ -575,10 +575,10 @@ Three complementary trust layers:
 ## Data-safety model (recycle bin / tombstones)
 
 Scans **never hard-delete** (architecture invariant 4). A file gone from disk is
-marked `missing` and its entry stays. Only entries with the status `trashed` are
-removed, by the scheduled recycle-bin purge (retention
-`FILEARR_RECYCLE_RETENTION_DAYS`, default 30 days); this version has no action
-that gives an entry that status. Only `active` items appear in search and browse. A `missing` item
+marked `missing` and its entry stays. An administrator can
+[remove missing entries](operations.md#remove-missing); they become `trashed` and the scheduled
+recycle-bin purge deletes them after `FILEARR_RECYCLE_RETENTION_DAYS` (default 30 days). Until
+then it can be undone. Only `active` items appear in search. A `missing` item
 returns to `active` automatically if a later scan sees the file again — identity
 is `(library, relative path)`, so re-appearance re-attaches. See
 [Operations → recycle-bin recovery](operations.md#recycle-bin-tombstone-recovery).

@@ -19,6 +19,8 @@ from sqlalchemy import text
 #: The rows both indexes hold. Queries must repeat these texts literally, or
 #: Postgres does not see that the index applies.
 BROWSABLE = "status <> 'trashed' AND sidecar_of IS NULL"
+#: The rows of ``ix_items_missing_path``: browsable files that are gone from the disk.
+MISSING = "status = 'missing' AND sidecar_of IS NULL"
 #: ``a/b/c.jpg`` -> ``a/b/``; a file in the library root -> ``''``.
 FOLDER_OF = "regexp_replace(rel_path, '[^/]*$', '')"
 
@@ -41,7 +43,7 @@ _PAGE = """
 , page AS (
   SELECT name FROM seg WHERE name IS NOT NULL ORDER BY name LIMIT :limit OFFSET :offset
 )
-SELECT t.total, p.name, c.item_count
+SELECT t.total, p.name, c.item_count, m.missing_count
 FROM (SELECT count(name) AS total FROM seg) t
 LEFT JOIN page p ON true
 LEFT JOIN LATERAL (
@@ -50,6 +52,12 @@ LEFT JOIN LATERAL (
     AND rel_path ~>=~ (CAST(:prefix AS text) || p.name || '/')
     AND rel_path ~<~ (CAST(:prefix AS text) || p.name || '0')
 ) c ON p.name IS NOT NULL
+LEFT JOIN LATERAL (
+  SELECT count(*) AS missing_count FROM items
+  WHERE library_id = :lib AND {missing}{scope}
+    AND rel_path ~>=~ (CAST(:prefix AS text) || p.name || '/')
+    AND rel_path ~<~ (CAST(:prefix AS text) || p.name || '0')
+) m ON p.name IS NOT NULL
 ORDER BY p.name
 """
 
@@ -61,9 +69,10 @@ def _and_scope(scope: str) -> str:
 async def subfolders(
     session, library_id, folder: str, scope: str, *, limit: int, offset: int
 ) -> tuple[list[dict], int]:
-    """``([{name, item_count}], total)``: the folders directly in ``folder``, by
-    name. ``item_count`` covers everything below. ``scope`` is the caller's
-    compiled access predicate, or empty."""
+    """``([{name, item_count, missing_count}], total)``: the folders directly in
+    ``folder``, by name. The counts cover everything below; the missing files are
+    part of ``item_count``. ``scope`` is the caller's compiled access predicate, or
+    empty."""
     prefix = f"{folder}/" if folder else ""
     where = (
         f"library_id = :lib AND {BROWSABLE}{_and_scope(scope)}"
@@ -77,17 +86,21 @@ async def subfolders(
         where += " AND rel_path ~<~ CAST(:upper AS text)"
         params["upper"] = f"{folder}0"
     sql = _SUBFOLDERS.format(where=where) + _PAGE.format(
-        browsable=BROWSABLE, scope=_and_scope(scope)
+        browsable=BROWSABLE, missing=MISSING, scope=_and_scope(scope)
     )
     rows = (await session.execute(text(sql), params)).all()
-    found = [{"name": r.name, "item_count": r.item_count} for r in rows if r.name is not None]
+    found = [
+        {"name": r.name, "item_count": r.item_count, "missing_count": r.missing_count}
+        for r in rows if r.name is not None
+    ]
     return found, rows[0].total
 
 
 async def files_in(
     session, library_id, folder: str, scope: str, *, limit: int, offset: int
-) -> tuple[int, list]:
-    """``(total, rows)``: the files directly in ``folder``, by name."""
+) -> tuple[int, int, list]:
+    """``(total, missing, rows)``: the files directly in ``folder``, by name.
+    ``missing`` of the ``total`` are gone from the disk."""
     where = (
         f"library_id = :lib AND {BROWSABLE}{_and_scope(scope)} AND {FOLDER_OF} = :folder"
     )
@@ -95,14 +108,27 @@ async def files_in(
     total = (
         await session.execute(text(f"SELECT count(*) FROM items WHERE {where}"), params)
     ).scalar_one()
+    prefix = params["folder"]
+    # The range keeps it to one folder's part of the small index of missing files.
+    below = " AND rel_path ~>=~ CAST(:folder AS text) AND rel_path ~<~ CAST(:upper AS text)"
+    missing = (
+        await session.execute(
+            text(
+                f"SELECT count(*) FROM items WHERE library_id = :lib AND {MISSING}"
+                f"{_and_scope(scope)} AND {FOLDER_OF} = :folder{below if prefix else ''}"
+            ),
+            {**params, **({"upper": f"{folder}0"} if prefix else {})},
+        )
+    ).scalar_one()
     rows = (
         await session.execute(
             text(
-                "SELECT id, rel_path, filename, file_category, file_group, size, title, year"
+                "SELECT id, rel_path, filename, file_category, file_group, size, title, year,"
+                " status, mtime"
                 f" FROM items WHERE {where}"
                 " ORDER BY filename LIMIT :limit OFFSET :offset"
             ),
             {**params, "limit": limit, "offset": offset},
         )
     ).all()
-    return total, rows
+    return total, missing, rows

@@ -20,6 +20,7 @@ refusal/skip below is a free choice, never a risk to data.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -294,7 +295,7 @@ async def test_disk_critical_refuses_to_start_a_compaction(
 
     fake = _use(monkeypatch, FakeClient(database_size=200, used_database_size=100))
     monkeypatch.setattr(settings, "meili_data_path", "/config/meili")
-    monkeypatch.setattr(diskguard, "is_critical", lambda path, s, **kw: True)
+    monkeypatch.setattr(diskguard, "is_critical_async", AsyncMock(return_value=True))
 
     with caplog.at_level("WARNING", logger="filearr.meili_ops"):
         res = await compact_if_fragmented()
@@ -310,7 +311,7 @@ async def test_headroom_above_the_floor_still_compacts(settings, monkeypatch):
 
     fake = _use(monkeypatch, FakeClient(database_size=200, used_database_size=100))
     monkeypatch.setattr(settings, "meili_data_path", "/config/meili")
-    monkeypatch.setattr(diskguard, "is_critical", lambda path, s, **kw: False)
+    monkeypatch.setattr(diskguard, "is_critical_async", AsyncMock(return_value=False))
 
     assert (await compact_if_fragmented())["status"] == "compacted"
     assert fake.compacts == [settings.meili_index]
@@ -328,7 +329,7 @@ async def test_disk_guard_is_only_consulted_when_compaction_is_wanted(
 
     _use(monkeypatch, FakeClient(database_size=100, used_database_size=100))
     monkeypatch.setattr(settings, "meili_data_path", "/config/meili")
-    monkeypatch.setattr(diskguard, "is_critical", _boom)
+    monkeypatch.setattr(diskguard, "is_critical_async", _boom)
 
     assert (await compact_if_fragmented())["status"] == "not_fragmented"
 
@@ -342,7 +343,7 @@ async def test_unset_data_path_skips_the_guard_entirely(settings, monkeypatch):
         raise AssertionError("disk guard consulted with no meili_data_path set")
 
     fake = _use(monkeypatch, FakeClient(database_size=200, used_database_size=100))
-    monkeypatch.setattr(diskguard, "is_critical", _boom)
+    monkeypatch.setattr(diskguard, "is_critical_async", _boom)
 
     assert (await compact_if_fragmented())["status"] == "compacted"
     assert fake.compacts == [settings.meili_index]

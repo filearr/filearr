@@ -23,11 +23,13 @@ The registry is the single source of truth for WHAT may be triggered by the
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import bindparam, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from filearr import schedule
 from filearr.config import get_settings
 from filearr.models import MaintenanceSchedule
 
@@ -38,13 +40,18 @@ class AlreadyQueued(Exception):
 
 
 async def _table_exists(session: AsyncSession) -> bool:
-    """True once the ``maintenance_schedules`` migration has applied. The
+    """True once the ``maintenance_schedules`` migrations have applied. The
     minutely tick (and the status API) must degrade gracefully in the deploy
     window where the new worker boots BEFORE alembic runs — a periodic task
     hard-failing there pollutes the failed-jobs surface for a race that
     self-heals one migration later (live 2026-07-29)."""
     return (
-        await session.execute(text("SELECT to_regclass('maintenance_schedules')"))
+        await session.execute(
+            text(
+                "SELECT 1 FROM pg_attribute WHERE NOT attisdropped AND attname = 'timezone'"
+                " AND attrelid = to_regclass('maintenance_schedules')"
+            )
+        )
     ).scalar() is not None
 
 
@@ -70,9 +77,9 @@ _SPECS: tuple[MaintTaskSpec, ...] = (
         task_name="filearr.worker.purge_recycle_bin",
         title="Purge recycle bin",
         description=(
-            "Removes catalog entries marked as trashed for longer than "
-            "FILEARR_RECYCLE_RETENTION_DAYS, and their search documents. "
-            "Entries of files that are only missing from the disk stay."
+            "Deletes the entries of missing files that somebody removed from the "
+            "catalog more than FILEARR_RECYCLE_RETENTION_DAYS ago. Entries of files "
+            "that are only missing from the disk stay."
         ),
         category="cleanup", default_cron="0 4 * * *", editable=True,
     ),
@@ -374,6 +381,17 @@ _SPECS: tuple[MaintTaskSpec, ...] = (
         lock="folder-copies", editable=True,
     ),
     MaintTaskSpec(
+        key="report_results",
+        task_name="filearr.worker.report_results",
+        title="Stored reports",
+        description=(
+            "Works out again the reports that take long to open, so that they open at "
+            "once. Only reports that somebody has opened. Reads no files."
+        ),
+        category="integrity", default_cron="40 7 * * *",
+        lock="report-results", editable=True,
+    ),
+    MaintTaskSpec(
         key="library_sizes",
         task_name="filearr.worker.library_sizes",
         title="Library sizes",
@@ -586,7 +604,7 @@ def _deferrer(spec: MaintTaskSpec):
         kwargs["lock"] = "search-index-rebuild"  # index_sync.REBUILD_LOCK
     if spec.key == "embed_missing":
         kwargs["lock"] = "embed-missing"  # as on the task: one run at a time
-    if spec.key in ("verify_files", "similar_photos", "folder_copies"):
+    if spec.key in ("verify_files", "similar_photos", "folder_copies", "report_results"):
         kwargs["lock"] = spec.lock
     if spec.key == "rebuild_index":
         kwargs["priority"] = get_settings().index_priority
@@ -625,6 +643,14 @@ async def run_now(key: str) -> int | None:
 # --------------------------------------------------------------------------- #
 
 
+def _zone_of(row: MaintenanceSchedule | None) -> ZoneInfo:
+    """The zone a task's time is read in. A changed time keeps the zone it was
+    entered in (none stored = UTC, how it was read before zones existed)."""
+    if row is not None and row.cron:
+        return schedule.resolve_schedule_tz(row.timezone) or ZoneInfo("UTC")
+    return schedule.server_zone()
+
+
 async def run_maintenance_tick(tick: datetime, *, defer=_defer_spec) -> list[str]:
     """Defer every editable maintenance task due at ``tick`` (once per cron
     occurrence, override-aware) and return the fired keys.
@@ -638,7 +664,6 @@ async def run_maintenance_tick(tick: datetime, *, defer=_defer_spec) -> list[str
 
     from filearr import maintmode
     from filearr.db import SessionLocal
-    from filearr.schedule import due_occurrence
 
     # Global maintenance MODE (operator switch) suspends the editable
     # maintenance TASKS too: occurrences are not consumed, so each task fires
@@ -662,12 +687,22 @@ async def run_maintenance_tick(tick: datetime, *, defer=_defer_spec) -> list[str
             cron = (row.cron if row is not None and row.cron else None) or spec.default_cron
             if not cron:
                 continue  # opt-in task with no operator schedule yet (BK-T3)
+            zone = _zone_of(row)
+            if row is not None and not row.cron and (row.timezone or "UTC") != zone.key:
+                # The built-in time moved. Seen from the new zone every daily task has
+                # an unused time in the past; start counting here instead of running
+                # all of them at once.
+                row.timezone = zone.key
+                row.updated_at = tick
+                if row.last_cron_fired_at is not None:
+                    row.last_cron_fired_at = tick - timedelta(minutes=1)
+                await session.commit()
             last = row.last_cron_fired_at if row is not None else None
-            occ = due_occurrence(cron, tick, last, max_catchup_minutes=cap)
+            occ = schedule.due_occurrence(cron, tick, last, max_catchup_minutes=cap, tz=zone)
             if occ is None:
                 continue
             if row is None:
-                row = MaintenanceSchedule(task_key=spec.key)
+                row = MaintenanceSchedule(task_key=spec.key, timezone=zone.key)
                 session.add(row)
             row.last_cron_fired_at = occ
             await session.commit()
@@ -800,8 +835,6 @@ async def maintenance_status(session: AsyncSession) -> list[dict]:
     Tasks whose optional feature is currently OFF also carry a ``gate``
     ``{"enabled": False, "reason": ...}``; the key is ABSENT when the task
     would really do work, so the UI can render the warning unconditionally."""
-    from filearr import schedule
-
     now = datetime.now(UTC)
     gates = await _gates(session)
     rows: dict[str, MaintenanceSchedule] = {}
@@ -816,8 +849,9 @@ async def maintenance_status(session: AsyncSession) -> list[dict]:
         row = rows.get(spec.key) if spec.editable else None
         enabled = row.enabled if row is not None else True
         cron = (row.cron if row is not None and row.cron else None) or spec.default_cron
+        zone = _zone_of(row) if spec.editable else ZoneInfo("UTC")
         next_at = (
-            schedule.next_occurrence(cron, now)
+            schedule.next_occurrence(cron, now, tz=zone)
             if cron and enabled
             else None
         )
@@ -832,6 +866,13 @@ async def maintenance_status(session: AsyncSession) -> list[dict]:
                 "queue": spec.queue,
                 "cron": cron,
                 "default_cron": spec.default_cron,
+                # Its clock has not been set to this zone yet: nothing can be overdue.
+                "settling": spec.editable and not (row and row.cron)
+                and ((row and row.timezone) or "UTC") != zone.key,
+                # The zone ``cron`` is read in, and the one a new time would get.
+                "timezone": zone.key,
+                "server_timezone": schedule.server_zone().key,
+                "changed_at": row.updated_at if row is not None else None,
                 "overridden": bool(row is not None and row.cron),
                 "enabled": enabled,
                 "editable": spec.editable,
@@ -865,6 +906,11 @@ async def set_schedule(
         session.add(row)
     if set_cron:
         row.cron = cron.strip() if cron else None
+        # Reset to the built-in time: the next tick sets the zone and starts counting.
+        row.timezone = schedule.server_zone().key if row.cron else None
+        if row.last_cron_fired_at is not None:
+            # A new time counts from now on: its earlier occurrences were not missed.
+            row.last_cron_fired_at = datetime.now(UTC)
     if enabled is not None:
         row.enabled = enabled
     row.updated_at = datetime.now(UTC)

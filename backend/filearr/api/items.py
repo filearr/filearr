@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from filearr import audit, frecency
+from filearr import audit, frecency, vectors
 from filearr import thumbs as th
 from filearr.config import get_settings
 from filearr.custom_fields import (
@@ -23,7 +23,7 @@ from filearr.custom_fields import (
     validate_custom_values,
 )
 from filearr.db import get_session
-from filearr.embed import has_current_embedding, strip_embedding
+from filearr.embed import strip_embedding
 from filearr.exif import strip_gps
 from filearr.llm import RateLimiter
 from filearr.meili_ops import DEFAULT_EMBEDDER_NAME
@@ -955,7 +955,7 @@ async def item_similar(
         scope_filter = ctx.search_filter()
     except CompilationRefused as exc:  # R2: refuse, never coarsen
         raise HTTPException(422, str(exc)) from exc
-    if not has_current_embedding(item.metadata_, settings.embedder_config):
+    if not await vectors.has_current(session, item, settings.embedder_config):
         raise HTTPException(
             409, "This item has no current embedding yet (run the embed backfill)"
         )

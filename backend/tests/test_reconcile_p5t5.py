@@ -354,7 +354,7 @@ async def test_finish_full_antijoin_all_counters(db_maker):
     )  # reactivated
     await _mk_item(
         db_maker, lib_id, "trash.mkv", status=ItemStatus.trashed, source_agent_id=a
-    )  # trashed_conflict
+    )  # removed from the catalog, and back
 
     manifest = [
         _mrow("keep.mkv"),
@@ -375,8 +375,8 @@ async def test_finish_full_antijoin_all_counters(db_maker):
     assert res["upserted"] == 1          # new.mkv
     assert res["updated"] == 1           # changed.mkv
     assert res["tombstoned"] == 1        # gone.mkv
-    assert res["reactivated"] == 1       # back.mkv
-    assert res["trashed_conflicts"] == 1  # trash.mkv left alone
+    assert res["reactivated"] == 2       # back.mkv, trash.mkv
+    assert res["trashed_conflicts"] == 0
     assert res["unchanged"] == 1         # keep.mkv
 
     statuses = await _statuses(db_maker, lib_id)
@@ -385,7 +385,7 @@ async def test_finish_full_antijoin_all_counters(db_maker):
         "changed.mkv": "active",
         "gone.mkv": "missing",       # tombstoned
         "back.mkv": "active",        # reactivated
-        "trash.mkv": "trashed",      # untouched (user intent wins)
+        "trash.mkv": "active",       # the file is there after all
         "new.mkv": "active",         # created
     }
     async with db_maker() as s:

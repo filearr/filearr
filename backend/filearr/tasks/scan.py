@@ -461,7 +461,8 @@ _WRITE_CHANGED = (
     sa_update(_ITEMS)
     .where(_ITEMS.c.id == bindparam("row_id"))
     .values(
-        status=ItemStatus.active, quick_hash=None, mid_hash=None, content_hash=None,
+        status=ItemStatus.active, missing_since=None, deleted_at=None,
+        quick_hash=None, mid_hash=None, content_hash=None,
         **{c: bindparam(f"v_{c}") for c in (
             "size", "mtime", "path", "nlink", "inode", "dev", "symlink_target", "last_seen",
         )},
@@ -478,12 +479,23 @@ _WRITE_UNCHANGED = (
 )
 
 
-async def _set_status(session, ids: list, status: ItemStatus, only_from: ItemStatus) -> None:
+async def _mark_missing(session, ids: list) -> None:
+    now = datetime.now(UTC)
     for start in range(0, len(ids), 5000):
         await session.execute(
             sa_update(Item)
-            .where(Item.id.in_(ids[start : start + 5000]), Item.status == only_from)
-            .values(status=status)
+            .where(Item.id.in_(ids[start : start + 5000]), Item.status == ItemStatus.active)
+            .values(status=ItemStatus.missing, missing_since=now)
+        )
+
+
+async def _mark_found(session, ids: list) -> None:
+    """The files are back, also those that were removed from the catalog meanwhile."""
+    for start in range(0, len(ids), 5000):
+        await session.execute(
+            sa_update(Item)
+            .where(Item.id.in_(ids[start : start + 5000]), Item.status != ItemStatus.active)
+            .values(status=ItemStatus.active, missing_since=None, deleted_at=None)
         )
 
 
@@ -784,7 +796,7 @@ async def _scan_body(
                 if rows:
                     await session.execute(statement, rows)
                     rows.clear()
-            await _set_status(session, revived_ids, ItemStatus.active, ItemStatus.missing)
+            await _mark_found(session, revived_ids)
             revived_ids.clear()
 
         async def publish_progress() -> bool:
@@ -958,7 +970,7 @@ async def _scan_body(
                 now = datetime.now(UTC)
                 if inode is None:  # not reported by this mount: keep what is stored
                     nlink, inode, dev = known.nlink, known.inode, known.dev
-                back = known.status == ItemStatus.missing
+                back = known.status != ItemStatus.active
                 # Identity is kept current without a re-extract: it backfills rows
                 # scanned before §27 (NULL) and follows hardlink counts. Nothing is
                 # written for a file that is exactly as the last scan left it.
@@ -1194,7 +1206,7 @@ async def _scan_body(
                     status_changed.append(str(known.id))
                     missing += 1
                     _capture("deleted", rel, str(known.id))
-            await _set_status(session, gone, ItemStatus.missing, ItemStatus.active)
+            await _mark_missing(session, gone)
         hints = None
         # After a partial walk nothing is known about the files it did not reach.
         if watch is not None and not stop_requested:
@@ -1285,6 +1297,17 @@ async def _scan_body(
         await _defer_extract_batch(pending_extract, str(run.id))
         pending_extract.clear()
 
+        # Before the sidecar pass, which can take long or fail: a warning that comes
+        # late or never would let somebody remove files of a disk that is not there.
+        if hints is not None:
+            try:
+                await change_watch.finish(session, library, run.id, hints)
+            except Exception:  # noqa: BLE001 - the scan itself is done and committed
+                logger.warning("could not check for unusual changes", exc_info=True)
+                await session.rollback()
+                await session.refresh(run)
+                await session.refresh(library)
+
         # Associate sidecars to their parents + fold NFO metadata into parents.
         # Runs AFTER the batch commits so every parent row is committed and visible
         # (avoids the worker-race the defer-after-commit rule guards against). The
@@ -1318,12 +1341,6 @@ async def _scan_body(
         await notify_scan_progress(session, run.id)
         await session.commit()
         stats = run.stats
-        if hints is not None:
-            try:
-                await change_watch.finish(session, library, run.id, hints)
-            except Exception:  # noqa: BLE001 - the scan itself is done and committed
-                logger.warning("could not check for unusual changes", exc_info=True)
-                await session.rollback()
         return stats
 
 

@@ -679,7 +679,7 @@ index sync, purge). One container, because its Post Arguments say `all`.
 | Field | Required | Default | Notes |
 |---|---|---|---|
 | WebUI Port | required | `8484` | Container port 8000. |
-| Config | required | `/mnt/user/appdata/filearr` | Thumbnails, caches, exports. Lock-insensitive, so the FUSE path is fine here. |
+| Config | required | `/mnt/user/appdata/filearr` | Thumbnails, caches, exports, backups. See [slow answers from `/mnt/user`](#slow-user-share). |
 | Media | required | `/mnt/user/data/media` (ro) | Read-only. Library paths you create later are *in-container* paths under this mapping. |
 | Database URL | required | `postgresql+psycopg://filearr:…@filearr-postgres:5432/filearr` | Password must match step 1. |
 | Procrastinate DSN | required | `postgresql://filearr:…@filearr-postgres:5432/filearr` | Same database, no driver prefix. |
@@ -707,7 +707,7 @@ index sync, purge). One container, because its Post Arguments say `all`.
 | Trusted Proxies | optional | *(empty)* | Proxied tier only: your reverse proxy's IP/CIDR so real client IPs reach the audit log — see the [Proxied-tier note](#proxied-trusted-proxies). |
 | CA URL / CA Root Fingerprint / CA Provisioner | optional | — / — / `filearr-agents` | Full parity only; see [step 4](#step-4-stepca). |
 | CA Provisioner JWK | **secret**, optional | *(empty)* | Full parity only. |
-| PUID / PGID / TZ | optional | `99` / `100` / `Etc/UTC` | |
+| PUID / PGID / TZ | optional | `99` / `100` / `Etc/UTC` | `TZ` is the zone of the nightly tasks' times. |
 
 !!! note "The `--stop-timeout=60` in Extra Parameters is load-bearing"
     Docker sends `SIGTERM` to the container, waits, then `SIGKILL`s — and the
@@ -1184,6 +1184,23 @@ the **`filearr`** container's Extra Parameters:
 Safe to skip — the thumbnail pipeline probes for the render node once and falls
 back to software decoding with zero failed attempts when it is absent.
 
+
+## Slow answers from `/mnt/user` {#slow-user-share}
+
+If the log says `/config/thumbnails took 25 s to say how much space is free`, ask the server
+itself, after it has been idle for a while:
+
+```bash
+time stat -f /mnt/user/appdata/filearr
+time stat -f /mnt/cache/appdata/filearr
+```
+
+When only the first one is slow, `/config` is better off on the pool. Check that the pool has
+room: the nightly backups are in there too. Then stop the `filearr` container, make sure all
+files of the folder are on the pool (set the share to use the pool only and run the mover), and
+change **Config** in the template to `/mnt/cache/appdata/filearr`. The console works either way;
+it uses the last known number while it waits.
+
 ## Backup and restore {#backup-and-restore}
 
 Everything else in the manual takes backups through `docker compose`, which
@@ -1292,7 +1309,7 @@ the Filearr stack deliberately splits them:
 
 | Container | Appdata path | Why |
 |---|---|---|
-| `filearr` | `/mnt/user/appdata/filearr` | `/config` is lock-insensitive, so the FUSE path is fine |
+| `filearr` | `/mnt/user/appdata/filearr` | `/config` holds no database, so the FUSE path is safe. If it is slow, see [below](#slow-user-share) |
 | `filearr-postgres`, `filearr-meilisearch`, `filearr-stepca` | `/mnt/cache/appdata/...` | direct pool path — `/mnt/user`'s shfs layer has unreliable file locking/mmap, the classic Unraid cause of database corruption |
 
 A plugin configuration that only sweeps `/mnt/user/appdata` therefore backs up
@@ -1331,9 +1348,11 @@ encrypted alert-channel secrets in this dump cannot be read by this deployment.*
 # 3. Stop the app so nothing writes during the load.
 docker stop filearr
 
-# 4. Load the dump.
+# 4. Load the dump into a NEW, empty database. This deletes what is in it now.
+docker exec filearr-postgres dropdb -U filearr --if-exists --force filearr
+docker exec filearr-postgres createdb -U filearr filearr
 docker exec -i filearr-postgres pg_restore -U filearr -d filearr \
-  --clean --if-exists --no-owner < /mnt/user/backups/filearr/filearr-YYYYmmddTHHMMSSZ.dump
+  --no-owner --exit-on-error < /mnt/user/backups/filearr/filearr-YYYYmmddTHHMMSSZ.dump
 
 # 5. Start the app. It runs the idempotent scripts/init_db.py bootstrap itself,
 #    which is the only thing that can bring an arbitrary prior schema to head.

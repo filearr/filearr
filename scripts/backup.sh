@@ -40,6 +40,7 @@
 #   CA_SERVICE     compose service name for step-ca (default step-ca)
 #   SKIP_ENV=1     omit env.backup (you archive .env by other means)
 #   SKIP_CA=1      omit the step-ca tar
+#   WITH_VECTORS=1 include the search vectors (large; the worker can make them again)
 #
 # Restore: docs-site/operations.md#backup-and-restore. VERIFY FIRST with
 # scripts/verify-backup.sh — that is a numbered step of the restore, not an aside.
@@ -108,7 +109,8 @@ docker compose exec -T "$PG_SERVICE" pg_isready -U "$PG_USER" >/dev/null
 dump_name="filearr-${ts}.dump"
 echo "==> dumping ${PG_DB} -> ${dump_name}"
 # -Fc: compressed custom format (parallel/selective restore via pg_restore).
-docker compose exec -T "$PG_SERVICE" pg_dump -U "$PG_USER" -Fc "$PG_DB" \
+docker compose exec -T "$PG_SERVICE" pg_dump -U "$PG_USER" -Fc \
+  $([[ -n "${WITH_VECTORS:-}" ]] || echo --exclude-table-data=item_embeddings) "$PG_DB" \
   > "${work}/${dump_name}"
 dump_bytes="$(wc -c < "${work}/${dump_name}" | tr -d ' ')"
 echo "    ${dump_name} (${dump_bytes} bytes)"

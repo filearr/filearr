@@ -8,6 +8,7 @@ from procrastinate.exceptions import AlreadyEnqueued
 from sqlalchemy import delete, select, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+from filearr import vectors
 from filearr.config import get_settings
 from filearr.db import SessionLocal, scalars_where_in
 from filearr.models import Item, ItemStatus, Library, SearchPending, search_pending_seq
@@ -241,6 +242,7 @@ async def reproject_library(library_id: str) -> int:
                 break
             pscope = await parent_scope_map(session, items)
             perms = await permission_summary_map(session, items)
+            vecs = await vectors.for_projection(session, items)
             await replace_docs(
                 [
                     build_doc(
@@ -249,6 +251,7 @@ async def reproject_library(library_id: str) -> int:
                         expose_gps=expose,
                         parent_path_scope=pscope.get(i.sidecar_of),
                         perm=perms.get(i.id),
+                        vector=vecs.get(i.id),
                     )
                     for i in items
                 ]

@@ -11,6 +11,7 @@
   } from "./api";
   import { encodeSearchHash } from "./searchparams";
   import { UNDATED_BEFORE, bucketLabel, compactCount, fillTimeline, splitUndated } from "./timelineFill";
+  import RecentArrivals from "./RecentArrivals.svelte";
   import { Alert, RefreshCue, Select, StateBlock } from "./ui";
 
   // ------------------------------------------------------------------ //
@@ -29,6 +30,8 @@
 
   let bucket = $state<"month" | "year">("year");
   let library = $state("");
+  // Two questions about time: which date do files carry, and when did they come in.
+  let view = $state<"dates" | "added">("dates");
   let libs = $state<Library[]>([]);
   let data = $state<TimelineResponse | null>(null);
   // The bucket and library `data` was fetched for. Labels and bar links read
@@ -128,7 +131,19 @@
         </Select>
       </div>
     </div>
-    <!-- Segment toggle (bespoke chrome, not an action button). -->
+    <!-- Segment toggles (bespoke chrome, not action buttons). -->
+    <div class="flex gap-1" role="group" aria-label="View">
+      {#each [["dates", "By file date"], ["added", "Recently added"]] as [v, name] (v)}
+        <button
+          type="button"
+          class="rounded-control px-3 py-1 text-sm {view === v
+            ? 'bg-accent text-accent-fg'
+            : 'border border-border-strong text-muted hover:text-fg'}"
+          aria-pressed={view === v}
+          onclick={() => (view = v as "dates" | "added")}>{name}</button>
+      {/each}
+    </div>
+    {#if view === "dates"}
     <div class="flex gap-1" role="group" aria-label="Bucket size">
       {#each ["year", "month"] as b (b)}
         <button
@@ -140,8 +155,12 @@
           onclick={() => { bucket = b as "month" | "year"; load(); }}>{b}</button>
       {/each}
     </div>
+    {/if}
   </div>
 
+  {#if view === "added"}
+    <RecentArrivals {library} />
+  {:else}
   {#if error && data}
     <!-- A failed refresh keeps the last histogram on screen. -->
     <Alert tone="danger" class="mt-4" onDismiss={() => (error = "")}>{error}</Alert>
@@ -236,4 +255,5 @@
       </div>
     </div>
   {/if}
+{/if}
 </div>

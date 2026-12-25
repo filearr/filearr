@@ -21,11 +21,14 @@ so they are unit-testable without a running Postgres or Procrastinate:
 
 from __future__ import annotations
 
+import logging
 import os
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo
 
 from cronsim import CronSim, CronSimError
+
+log = logging.getLogger("filearr.schedule")
 
 
 class InvalidCronError(ValueError):
@@ -186,20 +189,26 @@ def _due_occurrence_tz(
     else:
         lf = last_fired.replace(tzinfo=UTC) if last_fired.tzinfo is None else last_fired
         lf = lf.astimezone(tz).replace(second=0, microsecond=0)
-        lower = max(lf, cap_lower)
+        lower = max(lf, cap_lower, key=_instant)
+    # Compared as instants: two times of one zone compare by their wall clock, and in
+    # the hour that comes twice in autumn the second round would look like the first.
     try:
         latest: datetime | None = None
         for occ in CronSim(expr.strip(), lower):
-            if occ > floored:
+            if _instant(occ) > _instant(floored):
                 break
-            latest = occ
+            latest = _instant(occ)
     except (CronSimError, StopIteration, ValueError):
         return None
     if latest is None:
         return None
-    if lf is not None and latest <= lf:
+    if lf is not None and latest <= _instant(lf):
         return None
-    return latest.astimezone(UTC)
+    return latest
+
+
+def _instant(at: datetime) -> datetime:
+    return at.astimezone(UTC)
 
 
 # --- schedule timezones (2026-08-23) ----------------------------------------
@@ -255,7 +264,27 @@ def resolve_schedule_tz(
         return None
 
 
-def next_occurrence(expr: str, now: datetime) -> datetime | None:
+def server_zone() -> ZoneInfo:
+    """The zone the built-in times of maintenance tasks are read in:
+    ``FILEARR_TIMEZONE``, else the container's ``TZ``, else UTC."""
+    from filearr.config import get_settings
+
+    name = get_settings().timezone or os.environ.get("TZ") or "UTC"
+    try:
+        return ZoneInfo(name)
+    except Exception:  # noqa: BLE001 - unknown or malformed name
+        if name not in _UNKNOWN_ZONES:
+            _UNKNOWN_ZONES.add(name)
+            log.warning("unknown time zone %r: maintenance times are read as UTC", name)
+        return ZoneInfo("UTC")
+
+
+_UNKNOWN_ZONES: set[str] = set()
+
+
+def next_occurrence(
+    expr: str, now: datetime, *, tz: tzinfo | None = None
+) -> datetime | None:
     """The next cron occurrence strictly AFTER ``now`` (tz-aware UTC), or ``None``.
 
     The forward-looking counterpart of :func:`due_occurrence` (which finds the
@@ -267,9 +296,17 @@ def next_occurrence(expr: str, now: datetime) -> datetime | None:
     current minute is treated as already-in-progress and the NEXT one is returned.
 
     Invalid/empty expressions return ``None`` (never raise into a UI projection).
+    ``tz``: the zone whose wall clock ``expr`` means, as in :func:`due_occurrence`.
     """
     if not expr or not expr.strip():
         return None
+    if tz is not None:
+        at = now if now.tzinfo is not None else now.replace(tzinfo=UTC)
+        at = at.astimezone(tz).replace(second=0, microsecond=0)
+        try:
+            return next(CronSim(expr.strip(), at)).astimezone(UTC)
+        except (CronSimError, StopIteration, ValueError):
+            return None
     floored = now.astimezone(UTC).replace(second=0, microsecond=0, tzinfo=None) \
         if now.tzinfo is not None else now.replace(second=0, microsecond=0)
     try:

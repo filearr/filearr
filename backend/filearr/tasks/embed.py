@@ -28,40 +28,25 @@ import logging
 
 from sqlalchemy import select, text
 
+from filearr import vectors
 from filearr.config import get_settings
 from filearr.db import SessionLocal
 from filearr.embed import (
-    EMBEDDING_KEY,
-    FINGERPRINT_KEY,
     embed_source_from_item,
     embed_text_for_item,
     embed_texts,
-    embedder_fingerprint,
 )
-from filearr.models import Item, ItemStatus
+from filearr.models import Item, ItemEmbedding, ItemStatus
 from filearr.worker import proc_app
 
 logger = logging.getLogger(__name__)
 
-# Literal SQL that must repeat the WHERE of ix_items_needs_embedding and
-# ix_items_embedding_fp, or Postgres reads every item's metadata instead (104 s per
-# run on the live catalog, every 10 minutes, with nothing to find).
-if FINGERPRINT_KEY != "_embedding_fp":
-    raise RuntimeError("embed SQL literals are out of sync with FINGERPRINT_KEY")
-_NEVER_EMBEDDED_SQL = text(
-    "SELECT id FROM items WHERE status = 'active'"
-    " AND (metadata ->> '_embedding_fp') IS NULL ORDER BY id LIMIT :cap"
-)
-# "Not equal" cannot use an index; "before or after" can. Each half is sorted by the
-# index key so that it stops at the limit.
-_OTHER_MODEL_SQL = text(
-    " UNION ALL ".join(
-        "(SELECT id FROM items WHERE status = 'active' AND metadata ? '_embedding_fp'"
-        f" AND (metadata ->> '_embedding_fp') {op} :fp"
-        " ORDER BY metadata ->> '_embedding_fp' LIMIT :cap)"
-        for op in ("<", ">")
-    )
-    + " LIMIT :cap"
+# Compares two indexes in order of id and reads no item: ix_items_active_id and
+# ix_item_embeddings_fp. (Reading the items took 104 s per run on the live catalog.)
+_NEEDED_SQL = text(
+    "SELECT i.id FROM items i WHERE i.status = 'active' AND NOT EXISTS ("
+    "SELECT 1 FROM item_embeddings e WHERE e.fp = :fp AND e.item_id = i.id)"
+    " ORDER BY i.id LIMIT :cap"
 )
 
 
@@ -71,28 +56,27 @@ async def embed_item(item_id: str) -> bool:
 
     No-op (returns False) when semantic search is disabled or the row is gone /
     not active — so a stale queued job after a disable is harmless. On success the
-    vector + fingerprint land in ``metadata_`` and the Meili projection is
+    vector lands in ``item_embeddings`` and the Meili projection is
     refreshed (``build_doc`` picks up ``_vectors`` on the next sync)."""
     settings = get_settings()
     if not settings.semantic_enabled:
         return False
     cfg = settings.embedder_config
-    fp = embedder_fingerprint(cfg)
     async with SessionLocal() as session:
         item = (
             await session.execute(select(Item).where(Item.id == item_id))
         ).scalar_one_or_none()
         if item is None or item.status != ItemStatus.active:
             return False
-        meta = item.metadata_ or {}
-        if meta.get(FINGERPRINT_KEY) == fp and meta.get(EMBEDDING_KEY) is not None:
-            # Already current: a duplicate job (the scheduled backfill can
-            # re-select an item whose queued embed has not run yet) costs one
-            # row read, never a second ONNX inference.
-            return False
         doc_text = embed_text_for_item(embed_source_from_item(item))
+        have = await session.get(ItemEmbedding, item.id)
+        if have and (have.fp, have.text_hash) == (
+            vectors.short_fp(cfg), vectors.text_hash(doc_text)
+        ):
+            # A duplicate job, or a file whose text did not change: no second inference.
+            return False
         vec = (await asyncio.to_thread(embed_texts, [doc_text], cfg))[0]
-        item.metadata_ = {**item.metadata_, EMBEDDING_KEY: vec, FINGERPRINT_KEY: fp}
+        await vectors.store(session, item.id, vec, cfg=cfg, of_text=doc_text)
         await session.commit()
 
     from filearr.tasks.index_sync import queue_for_search
@@ -135,17 +119,20 @@ async def embed_missing() -> int:
     """Backfill embeddings for active items lacking a CURRENT-fingerprint vector,
     capped at ``FILEARR_EMBED_BACKFILL_BATCH`` per run (P3-T8).
 
-    "Missing" = the item has no ``_embedding_fp`` OR its stored fingerprint no
-    longer matches the configured embedder (drift after a model change). Defers a
+    "Missing" = the item has no vector of the configured embedder: a new file, a
+    changed model, or a restore of a backup without vectors. Defers a
     low-priority ``embed_item`` per selected id and returns how many were deferred;
     Scheduled by the maintenance tick (review-3 L2: a manual-only backfill left
     745k items unembedded for months). A run is skipped while a full batch of
     ``embed_item`` jobs is still queued, so the drain paces itself to the embed
     worker's throughput instead of stacking duplicate batches."""
+    async with SessionLocal() as session:
+        old_ones = await vectors.old_ones_left(session)
+    if old_ones:  # after an upgrade; also when semantic search has been switched off
+        await vectors.move_old()
     settings = get_settings()
     if not settings.semantic_enabled:
         return 0
-    fp = embedder_fingerprint(settings.embedder_config)
     cap = settings.embed_backfill_batch
     async with SessionLocal() as session:
         outstanding = await _outstanding_embed_jobs(session)
@@ -154,11 +141,13 @@ async def embed_missing() -> int:
                 "embed_missing: %d embed_item job(s) still queued; skipping", outstanding
             )
             return 0
-        rows = list((await session.execute(_NEVER_EMBEDDED_SQL, {"cap": cap})).scalars())
-        if len(rows) < cap:
-            rows += (
-                await session.execute(_OTHER_MODEL_SQL, {"fp": fp, "cap": cap - len(rows)})
-            ).scalars()
+        if await vectors.old_ones_left(session):
+            return 0  # interrupted: they would look as if they had no vector
+        rows = list(
+            await session.scalars(
+                _NEEDED_SQL, {"fp": vectors.short_fp(settings.embedder_config), "cap": cap}
+            )
+        )
     deferrer = proc_app.configure_task(
         "filearr.tasks.embed.embed_item",
         queue=settings.queue_embed,

@@ -408,3 +408,115 @@ async def test_jobs_summary_disk_banner_contract(client, monkeypatch):
     assert disk["status"] == dg.CRITICAL
     # Only the non-ok path is listed for the banner.
     assert [p["label"] for p in disk["low"]] == ["thumbnails"]
+
+
+# --------------------------------------------------------------------------- #
+# A disk that takes its time (live 2026-12-25: 10-45 s for one answer)         #
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def slow_disk(monkeypatch):
+    import time as _time
+
+    dg.clear_cache()
+    calls: list[str] = []
+    state = {"delay": 0.0, "status": dg.OK}
+
+    def _status_for(path, settings):
+        calls.append(path)
+        _time.sleep(state["delay"])
+        return _status(state["status"], path=path)
+
+    monkeypatch.setattr(dg, "status_for_path", _status_for)
+    yield calls, state
+    dg.clear_cache()
+
+
+def test_the_age_of_an_answer_counts_from_when_it_came(slow_disk, monkeypatch):
+    """Counted from the question, an answer slower than its lifetime was never reused."""
+    calls, _ = slow_disk
+    answer = dg.status_for_path
+    now = {"t": 0.0}
+
+    def _takes_30_s(path, settings):
+        now["t"] += 30.0
+        return answer(path, settings)
+
+    monkeypatch.setattr(dg, "status_for_path", _takes_30_s)
+    settings = SimpleNamespace(disk_guard_cache_s=5.0)
+    dg.cached_status_for_path("/config", settings, clock=lambda: now["t"])
+    dg.cached_status_for_path("/config", settings, clock=lambda: now["t"])
+    assert len(calls) == 1
+
+
+async def test_the_guard_does_not_block_the_event_loop(slow_disk):
+    import asyncio
+
+    calls, state = slow_disk
+    state["delay"] = 0.6
+    settings = SimpleNamespace(disk_guard_cache_s=5.0)
+    beats = 0
+
+    async def _heartbeat():
+        nonlocal beats
+        while True:
+            await asyncio.sleep(0.02)
+            beats += 1
+
+    beat = asyncio.create_task(_heartbeat())
+    # Ten writers at once ask the disk once.
+    await asyncio.gather(*(dg.guard_write_async("/config", settings) for _ in range(10)))
+    beat.cancel()
+    assert beats > 10
+    assert calls == ["/config"]
+
+
+async def test_the_guard_uses_the_last_answer_while_a_slow_one_is_on_its_way(slow_disk):
+    import asyncio
+
+    calls, state = slow_disk
+    settings = SimpleNamespace(disk_guard_cache_s=0.0)
+    await dg.guard_write_async("/config", settings)
+    state.update(delay=1.0, status=dg.CRITICAL)
+    loop = asyncio.get_running_loop()
+    t0 = loop.time()
+    await dg.guard_write_async("/config", settings)
+    assert loop.time() - t0 < 0.8
+    await asyncio.sleep(1.1)
+    # The new answer counts as soon as it is there.
+    with pytest.raises(dg.DiskGuardError):
+        await dg.guard_write_async("/config", settings)
+
+
+async def test_a_large_write_waits_for_a_new_answer(slow_disk):
+    _, state = slow_disk
+    settings = SimpleNamespace(disk_guard_cache_s=0.0)
+    await dg.guard_write_async("/config", settings)
+    state.update(delay=0.5, status=dg.CRITICAL)
+    with pytest.raises(dg.DiskGuardError):
+        await dg.guard_write_async("/config", settings, stale_ok=False)
+
+
+async def test_an_old_answer_is_not_trusted_for_ever(slow_disk, monkeypatch):
+    calls, state = slow_disk
+    settings = SimpleNamespace(disk_guard_cache_s=0.0)
+    await dg.guard_write_async("/config", settings)
+    monkeypatch.setattr(dg, "STALE_OK_S", 0.0)
+    state.update(delay=0.5, status=dg.CRITICAL)
+    with pytest.raises(dg.DiskGuardError):
+        await dg.guard_write_async("/config", settings)
+
+
+def test_a_slow_answer_is_logged_with_its_path(monkeypatch, caplog):
+    dg.clear_cache()
+    ticks = iter([0.0, 12.0, 100.0, 112.0])
+    monkeypatch.setattr(dg.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(dg, "disk_status", lambda p: {
+        "total": 100 * dg.GB, "free": 90 * dg.GB, "used": 10 * dg.GB, "pct_free": 90.0,
+        "dev": 1, "fsid": 0,
+    })
+    with caplog.at_level("WARNING", logger="filearr.diskguard"):
+        dg.status_for_path("/config/thumbnails", get_settings())
+        dg.status_for_path("/config/thumbnails", get_settings())  # once an hour is enough
+    assert [r.getMessage() for r in caplog.records] == [
+        "/config/thumbnails took 12 s to say how much space is free"
+    ]

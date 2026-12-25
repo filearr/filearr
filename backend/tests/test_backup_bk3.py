@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -51,7 +52,7 @@ async def ctx(pg_uri, tmp_path, monkeypatch):
     # test_disk_guard_refusal_propagates below.
     from filearr import diskguard
 
-    monkeypatch.setattr(diskguard, "guard_write", lambda *_a, **_k: {"status": "ok"})
+    monkeypatch.setattr(diskguard, "guard_write_async", AsyncMock(return_value={"status": "ok"}))
     yield maker, settings, monkeypatch, tmp_path
     await engine.dispose()
 
@@ -150,10 +151,10 @@ async def test_disk_guard_refusal_propagates(ctx):
     _fake_exec(monkeypatch)
     from filearr import diskguard
 
-    def _refuse(path, _settings, **_kw):
+    async def _refuse(path, _settings, **_kw):
         raise diskguard.DiskGuardError(path, {"status": "critical", "free": 0})
 
-    monkeypatch.setattr(diskguard, "guard_write", _refuse)
+    monkeypatch.setattr(diskguard, "guard_write_async", _refuse)
     async with maker() as session:
         with pytest.raises(diskguard.DiskGuardError):
             await backup.run_backup(session, settings)
@@ -395,7 +396,8 @@ async def test_headroom_refuses_a_run_the_disk_cannot_hold(ctx):
     last = backup.list_bundles(settings)[0]["bytes"]
 
     monkeypatch.setattr(
-        diskguard, "guard_write", lambda *_a, **_k: {"status": "ok", "free": int(last * 1.2)}
+        diskguard, "guard_write_async",
+        AsyncMock(return_value={"status": "ok", "free": int(last * 1.2)}),
     )
     async with maker() as session:
         with pytest.raises(backup.BackupError, match="not enough free space"):
@@ -405,7 +407,7 @@ async def test_headroom_refuses_a_run_the_disk_cannot_hold(ctx):
     assert len(backup.list_bundles(settings)) == 1
 
     monkeypatch.setattr(
-        diskguard, "guard_write", lambda *_a, **_k: {"status": "ok", "free": last * 2}
+        diskguard, "guard_write_async", AsyncMock(return_value={"status": "ok", "free": last * 2})
     )
     async with maker() as session:
         await backup.run_backup(session, settings, now=datetime(2026, 8, 13, 2, 0, tzinfo=UTC))

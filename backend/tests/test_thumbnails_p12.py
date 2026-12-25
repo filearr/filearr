@@ -12,6 +12,7 @@ import io
 import os
 import subprocess
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -37,8 +38,8 @@ def _no_disk_guard(monkeypatch):
     here (guard behaviour is covered by test_diskguard_fix11.py)."""
     from filearr import diskguard
 
-    monkeypatch.setattr(diskguard, "is_critical", lambda *a, **k: False)
-    monkeypatch.setattr(diskguard, "guard_write", lambda *a, **k: None)
+    monkeypatch.setattr(diskguard, "is_critical_async", AsyncMock(return_value=False))
+    monkeypatch.setattr(diskguard, "guard_write_async", AsyncMock())
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 

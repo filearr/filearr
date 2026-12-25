@@ -22,7 +22,9 @@ clears this dict)."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import threading
 from datetime import UTC, datetime
 
 from filearr import diskguard
@@ -62,10 +64,10 @@ async def run_disk_monitor(
     last = _LAST_STATUS if state is None else state
     factory = session_factory or SessionLocal
 
-    statuses = diskguard.monitored_statuses(settings)
-    # Force a fresh producer-cache read next time a producer checks, so the guard
-    # and the monitor never disagree for longer than one tick.
-    diskguard.clear_cache()
+    statuses = await asyncio.to_thread(diskguard.monitored_statuses, settings)
+    # The guard uses what the monitor saw, so the two never disagree for longer
+    # than one tick.
+    diskguard.remember(statuses)
 
     alerts = 0
     recoveries = 0
@@ -211,7 +213,9 @@ async def monitor_disk(timestamp: int) -> dict:
 try:  # pragma: no cover - import-time side effect, exercised by the worker
     from filearr.worker import log_startup_disk_status as _log_startup
 
-    _log_startup()
+    # In its own thread: a disk that takes half a minute to answer must not hold
+    # up the start of the worker.
+    threading.Thread(target=_log_startup, name="startup-disk-log", daemon=True).start()
 except Exception:  # noqa: BLE001
     pass
 

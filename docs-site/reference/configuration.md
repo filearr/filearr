@@ -126,12 +126,14 @@ shows reconciliation health.
 | `FILEARR_HASH_BACKFILL_MAX_BYTES` | `21474836480` | Per-run byte budget of the opt-in **Backfill content hashes** maintenance task (20 GiB). |
 | `FILEARR_HASH_BACKFILL_RATE_MBPS` | `50` | Average throughput cap for that task (MB/s; `0` = unthrottled). |
 | `FILEARR_SCAN_BATCH_SIZE` | `500` | Files per batch commit. |
-| `FILEARR_RECYCLE_RETENTION_DAYS` | `30` | Days before the recycle-bin purge removes `trashed` entries. Files that are only missing from the disk stay in the catalog. |
+| `FILEARR_TIMEZONE` | the container's `TZ`, else UTC | The zone the [built-in times of nightly tasks](../operations.md#task-time-zone) are read in, for example `Europe/Berlin`. |
+| `FILEARR_RECYCLE_RETENTION_DAYS` | `30` | How long [missing files you removed from the catalog](../operations.md#remove-missing) can be brought back. Files that are only missing are never deleted. |
 | `FILEARR_STAGED_PIPELINE` | `true` | Defer all extraction to scan end (vs trickle during walk). |
 | `FILEARR_SIDECAR_METADATA_PRIORITY` | `fill` | `fill` = a Kodi NFO / JRiver sidecar only fills an empty title/year; `sidecar` = it overwrites them (sidecar is the authority). Raw values always kept under `nfo_*`/`jr_*`. |
 | `FILEARR_PROVENANCE_ENABLED` | `true` | Read download-origin xattrs (`user.xdg.origin.url`, `kMDItemWhereFroms`) into `origin_url`/`referrer_url` during extract. One `listxattr` per file. |
 | `FILEARR_AUDIT_RETENTION_DAYS` | `90` | Retention for extractor-sourced item audit rows (user edits exempt). |
 | `FILEARR_BACKUP_KEEP` | `7` | Bundles the [in-app backup](../operations.md#in-app-backup) keeps in `{config}/backups`. Matters more than it looks: those bundles sit on the volume the disk monitor watches. (`scripts/backup.sh` reads the same number from its own `BACKUP_KEEP`.) |
+| `FILEARR_BACKUP_VECTORS` | `false` | Put the vectors of the semantic search into the backup. Large; without them the worker makes them again after a restore. |
 
 ## Workers, queues & the reaper
 

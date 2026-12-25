@@ -380,9 +380,9 @@ async def find_similar(
     if not s.semantic_enabled:
         raise HTTPException(409, "semantic search is disabled on this deployment")
     item = await _get_item(args.citation, principal, session)
-    from filearr.embed import has_current_embedding
+    from filearr import vectors
 
-    if not has_current_embedding(item.metadata_, s.embedder_config):
+    if not await vectors.has_current(session, item, s.embedder_config):
         raise HTTPException(409, "this file has no current embedding yet")
     limit = _cap(args.limit, 10, 25)
     filters = list(_meili_scope(principal)) + ["is_sidecar = false"]

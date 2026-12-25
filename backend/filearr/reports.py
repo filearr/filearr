@@ -38,6 +38,7 @@ pre-filtered search. ``row_link`` is a per-report field the UI switches on.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import uuid
@@ -242,6 +243,13 @@ class CannedReport:
     #: ``search_hash`` — aggregate hash group -> ``#/search?hash=<hash>``;
     #: ``none`` — no interaction.
     row_link: str = "none"
+    #: ``(key, mark)`` of a serialized row, for reports whose rows somebody can decide to
+    #: keep as they are (``filearr.report_store``). ``key`` says which row it is, ``mark``
+    #: what was decided about: when it differs, the row is shown again.
+    keep: Callable[[dict], tuple[str, str]] | None = None
+    #: A result that took long is stored for the next page. ``by_library``: the rows of
+    #: one library are the stored ones with its ``library_id``; ``whole``: they are not.
+    stored: str | None = None
     #: IN-T2 (2026-08-13) — this report reads ``ReportParams.threshold_days``. The
     #: UI renders a numeric input ONLY for reports that declare it (the flag is
     #: surfaced in :meth:`meta`), so no other report grows a stray control.
@@ -293,6 +301,7 @@ class CannedReport:
             "is_capped": self.is_capped,
             "default_limit": self.default_limit,
             "row_link": self.row_link,
+            "can_keep": self.keep is not None,
             # IN-T2: the UI renders the threshold input off these three (and only
             # for reports where supports_threshold is true).
             "supports_threshold": self.supports_threshold,
@@ -913,6 +922,18 @@ def _row_largest_folders(r: Any) -> dict:
 # --------------------------------------------------------------------------- #
 # Registry                                                                     #
 # --------------------------------------------------------------------------- #
+def _keep(key: tuple[str, ...], mark: tuple[str, ...]) -> Callable[[dict], tuple[str, str]]:
+    def of(row: dict) -> tuple[str, str]:
+        # A digest: names can be longer than an index entry.
+        named = json.dumps([row[c] for c in key], ensure_ascii=False)
+        return (
+            hashlib.sha256(named.encode("utf-8", "surrogatepass")).hexdigest(),
+            json.dumps([row[c] for c in mark], ensure_ascii=False),
+        )
+
+    return of
+
+
 _REPORTS: tuple[CannedReport, ...] = (
     CannedReport(
         id="unmapped_extensions",
@@ -1126,6 +1147,7 @@ _REPORTS: tuple[CannedReport, ...] = (
         is_capped=True,
         default_limit=500,
         row_link="browse",
+        stored="whole",
     ),
 )
 
@@ -1795,6 +1817,7 @@ def _row_library_health(r: Any) -> dict:
     if (r.extract_errors or 0) > 0:
         problems.append(f"{r.extract_errors} extract errors")
     return {
+        "library_id": str(r.library_id),
         "library": r.library,
         "status": "OK" if not problems else "; ".join(problems),
         "kind": "agent" if agent_owned else "central",
@@ -2060,6 +2083,7 @@ _REPORTS = _REPORTS + (
         row=_row_library_health,
         supports_library=True,
         default_limit=1000,
+        stored="by_library",
     ),
     CannedReport(
         id="empty_files",
@@ -2196,6 +2220,8 @@ _REPORTS = _REPORTS + (
         row=folder_copies.row,
         supports_library=True,
         default_limit=1000,
+        row_link="browse",
+        keep=_keep(("library_id", "folder"), ("files", "size", "copy_library", "copy_folder")),
     ),
     CannedReport(
         id="film_copies",
@@ -2216,6 +2242,8 @@ _REPORTS = _REPORTS + (
         supports_library=True,
         row_link="item",
         default_limit=1000,
+        stored="whole",
+        keep=_keep(("film_key",), ("copies", "total")),
     ),
     CannedReport(
         id="leftover_folders",
@@ -2233,6 +2261,9 @@ _REPORTS = _REPORTS + (
         row=file_reports.leftover_row,
         supports_library=True,
         default_limit=1000,
+        row_link="browse",
+        stored="by_library",
+        keep=_keep(("library_id", "folder"), ("files", "size")),
     ),
     CannedReport(
         id="vanished_files",
@@ -2252,6 +2283,10 @@ _REPORTS = _REPORTS + (
         row=file_reports.vanished_row,
         supports_library=True,
         default_limit=1000,
+        row_link="browse",
+        stored="by_library",
+        keep=_keep(("library_id", "folder"),
+                   ("missing_files", "no_copy", "size", "size_without_copy")),
     ),
     CannedReport(
         id="foreign_audio",
@@ -2270,6 +2305,9 @@ _REPORTS = _REPORTS + (
         row=file_reports.foreign_audio_row,
         supports_library=True,
         default_limit=1000,
+        row_link="browse",
+        stored="by_library",
+        keep=_keep(("library_id", "folder"), ("files", "audio", "size")),
     ),
     CannedReport(
         id="missing_episodes",
@@ -2288,6 +2326,9 @@ _REPORTS = _REPORTS + (
         row=gaps.episode_row,
         supports_library=True,
         default_limit=1000,
+        row_link="browse",
+        stored="by_library",
+        keep=_keep(("library_id", "show", "season"), ("missing", "missing_seasons")),
     ),
     CannedReport(
         id="missing_tracks",
@@ -2304,6 +2345,9 @@ _REPORTS = _REPORTS + (
         row=gaps.track_row,
         supports_library=True,
         default_limit=1000,
+        row_link="browse",
+        stored="by_library",
+        keep=_keep(("library_id", "album", "disc"), ("missing",)),
     ),
 )
 
@@ -2330,6 +2374,8 @@ async def stream_report_rows(
     report: CannedReport,
     params: ReportParams,
     scope_clause=None,
+    *,
+    with_kept: bool = False,
 ) -> AsyncIterator[dict]:
     """Yield serialized rows off a server-side cursor (memory ~ one row).
 
@@ -2344,6 +2390,14 @@ async def stream_report_rows(
     neither appears nor contributes to an aggregate (e.g. a duplicate group) —
     :meth:`CannedReport.statement` handles both the plain outer-``where`` case and
     the pushed-down ``scoped_build`` case (IN-T1)."""
+    from filearr import report_store
+
+    # Rows somebody chose to keep are not in an export or a scheduled mail either. Who
+    # sees only part of the catalog gets all their rows: their page shows them too.
+    decided = (
+        {} if with_kept or scope_clause is not None
+        else await report_store.decisions(session, report, params)
+    )
     stmt = report.statement(params, scope_clause)
     if report.is_capped:
         stmt = stmt.limit(params.limit)
@@ -2351,6 +2405,8 @@ async def stream_report_rows(
     async for row in result:
         d = report.row(row)
         if report.post_filter is not None and not report.post_filter(d):
+            continue
+        if report_store.is_kept(report, d, decided):
             continue
         yield d
 

@@ -1661,6 +1661,9 @@ export type MaintenanceTask = {
   queue: string;
   cron: string | null;
   default_cron: string | null;
+  /** The zone `cron` is read in, and the one a time saved now would get. */
+  timezone: string;
+  server_timezone: string;
   overridden: boolean;
   enabled: boolean;
   editable: boolean;
@@ -1866,6 +1869,8 @@ export const setJobPriority = (queue: string, priority: number) =>
 export interface TreeFolder {
   name: string;
   item_count: number;
+  /** Of `item_count`: gone from the disk. */
+  missing_count: number;
 }
 
 export interface TreeItem {
@@ -1878,10 +1883,9 @@ export interface TreeItem {
   size: number;
   title: string | null;
   year: number | null;
-  // Ruling 7 (forward-compatible): the tree endpoint does not send these yet
-  // (backend ticket); Browse renders a status badge / date only when present.
-  status?: string | null;
-  mtime?: number | string | null;
+  /** "active", or "missing" when the last scan did not find it. */
+  status: string;
+  mtime: string;
 }
 
 export interface TreeResponse {
@@ -1893,6 +1897,8 @@ export interface TreeResponse {
   folders_offset: number;
   items: TreeItem[];
   total_items: number;
+  /** Of `total_items`: gone from the disk. */
+  missing_items: number;
 }
 
 /** Browse a library's folder tree (read scope). `path` is a rel_path ('' = root);
@@ -1924,6 +1930,45 @@ export interface FolderCopies {
  *  up to a minute for a very large folder. */
 export const folderCopies = (id: string, path: string, signal?: AbortSignal) =>
   send<FolderCopies>("GET", `/libraries/${id}/folder-copies?path=${encodeURIComponent(path)}`, { signal, timeoutMs: SLOW_TIMEOUT_MS });
+
+/** Files of a folder that the scan no longer finds, and what was removed before. */
+export interface MissingFiles {
+  /** Missing for a day or longer: these can be removed. */
+  files: number;
+  bytes: number;
+  /** Missing for less than a day; not part of the other numbers. */
+  recent: number;
+  /** When this was counted; a removal takes only files that counted then. */
+  seen_at: string;
+  /** Of `files`: an identical file exists somewhere else. Null: not known. */
+  copied: number | null;
+  /** Of `files`: with tags or details somebody added. */
+  edited: number;
+  missing_since: string | null;
+  /** A warning about unusual changes is open: nothing can be removed. */
+  warning_open: boolean;
+  keep_days: number;
+  removals: RemovalInfo[];
+}
+
+export interface RemovalInfo {
+  id: string;
+  folder: string;
+  files: number;
+  bytes: number;
+  removed_at: string;
+  deleted_after: string;
+}
+
+export const missingFiles = (id: string, path: string, signal?: AbortSignal) =>
+  send<MissingFiles>("GET", `/libraries/${id}/missing?path=${encodeURIComponent(path)}`, { signal, timeoutMs: SLOW_TIMEOUT_MS });
+
+/** `seenAt`: the `seen_at` of the numbers the person agreed to. */
+export const removeMissing = (id: string, path: string, seenAt: string) =>
+  send<RemovalInfo>("POST", `/libraries/${id}/missing/remove`, { body: { path, seen_at: seenAt }, timeoutMs: SLOW_TIMEOUT_MS });
+
+export const undoRemoval = (id: string, removalId: string) =>
+  send<{ files: number }>("POST", `/libraries/${id}/removals/${removalId}/undo`, { timeoutMs: SLOW_TIMEOUT_MS });
 
 // ---- P3-T7 saved searches (named, persisted /search queries) ----
 export interface SavedSearch {
@@ -2314,6 +2359,28 @@ export const timeline = (
   return request<TimelineResponse>(`/stats/timeline?${qs}`, { signal });
 };
 
+/** The files that came into one folder on one day. */
+export interface ArrivalGroup {
+  day: string;
+  library_id: string;
+  library: string;
+  folder: string;
+  files: number;
+  bytes: number;
+  last_at: string;
+  /** The newest of them. */
+  item_id: string;
+  filename: string;
+  category: string | null;
+}
+
+export const arrivals = (library = "", before: string | null = null, signal?: AbortSignal) => {
+  const qs = new URLSearchParams();
+  if (library) qs.set("library", library);
+  if (before) qs.set("before", before);
+  return request<{ groups: ArrivalGroup[]; next_before: string | null; timezone: string }>(`/stats/arrivals?${qs}`, { signal });
+};
+
 export interface LibraryStatsRow {
   library_id: string;
   name: string;
@@ -2378,7 +2445,22 @@ export interface ReportPage {
   offset: number;
   count: number;
   has_more: boolean;
+  /** When a stored result was worked out; null = just now. */
+  computed_at: string | null;
+  /** Rows left out because somebody chose to keep them. */
+  kept: number;
+  can_keep: boolean;
 }
+
+/** On a row of a report that `can_keep`. */
+export interface RowKeep {
+  key: string;
+  mark: string;
+  kept: boolean;
+}
+
+export const keepReportRow = (id: string, keep: RowKeep, kept: boolean) =>
+  send<void>("PUT", `/reports/${id}/kept`, { body: { key: keep.key, mark: keep.mark, kept } });
 
 /** The canned-report registry (metadata only). */
 export const listReports = () =>
@@ -2392,6 +2474,10 @@ export interface ReportRunOpts {
   offset?: number;
   libraryId?: string;
   thresholdDays?: number;
+  /** Work a stored result out again. */
+  fresh?: boolean;
+  /** Also the rows somebody chose to keep. */
+  showKept?: boolean;
 }
 
 /** Build the query string shared by the JSON-page and download paths. */

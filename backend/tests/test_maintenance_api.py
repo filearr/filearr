@@ -10,7 +10,8 @@ through a stubbed deferrer; the tick's due-evaluation runs for real against
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -291,3 +292,113 @@ async def test_last_run_duration_from_events(db):
     assert out["taskB"]["duration_seconds"] is None  # retry still running
     assert out["taskB"]["status"] == "doing"
     assert "taskC" not in out  # never ran
+
+
+# --------------------------------------------------------------------------- #
+# Time zone: "01:00" of a nightly task means 01:00 where the server lives      #
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def chicago(monkeypatch):
+    monkeypatch.setattr(get_settings(), "timezone", "America/Chicago")
+
+
+async def _ticks(db, *ticks):
+    fired = []
+
+    async def _defer(spec, occ):
+        fired.append(spec.key)
+
+    out = []
+    for t in ticks:
+        fired.clear()
+        await maintenance.run_maintenance_tick(t, defer=_defer)
+        out.append(list(fired))
+    return out
+
+
+async def test_built_in_times_follow_the_time_zone(db, chicago):
+    winter_utc = datetime(2026, 12, 25, 1, 0, tzinfo=UTC)
+    winter_local = datetime(2026, 12, 25, 7, 0, tzinfo=UTC)  # 01:00 in Chicago
+    a, b = await _ticks(db, winter_utc, winter_local)
+    assert "verify_files" not in a
+    assert "verify_files" in b
+
+
+async def test_a_deploy_that_changes_the_zone_does_not_start_every_nightly_task(db, chicago):
+    """They ran at 04:00 UTC; seen from Chicago the 04:00 after that is already over."""
+    async with db() as s:
+        for key in ("verify_files", "backup_now", "purge_recycle_bin", "nightly_reconcile"):
+            s.add(MaintenanceSchedule(
+                task_key=key, last_cron_fired_at=datetime(2026, 12, 25, 4, 0, tzinfo=UTC)
+            ))
+        await s.commit()
+    noon = datetime(2026, 12, 25, 18, 3, tzinfo=UTC)
+    night = datetime(2026, 12, 26, 7, 0, tzinfo=UTC)
+    a, b = await _ticks(db, noon, night)
+    assert a == []
+    assert "verify_files" in b
+    # After an outage the last one is still made up for, as before.
+    (c,) = await _ticks(db, datetime(2026, 12, 27, 9, 30, tzinfo=UTC))
+    assert "verify_files" in c
+
+
+async def test_times_changed_earlier_stay_utc(db, chicago):
+    async with db() as s:
+        s.add(MaintenanceSchedule(task_key="backup_now", cron="30 2 * * *"))
+        await s.commit()
+    utc, local = await _ticks(
+        db, datetime(2026, 12, 25, 2, 30, tzinfo=UTC), datetime(2026, 12, 25, 8, 30, tzinfo=UTC)
+    )
+    assert "backup_now" in utc and "backup_now" not in local
+    async with db() as s:
+        row = next(t for t in await maintenance.maintenance_status(s) if t["key"] == "backup_now")
+    assert row["timezone"] == "UTC"
+    assert "T02:30:00+00:00" in row["next_run_at"]
+
+
+async def test_a_time_saved_now_is_in_the_zone_of_the_server(client, chicago):
+    url = "/api/v1/system/maintenance/backup_now"
+    body = (await client.patch(url, json={"cron": "30 2 * * *"})).json()
+    assert body["timezone"] == "America/Chicago"
+    at = datetime.fromisoformat(body["next_run_at"]).astimezone(ZoneInfo("America/Chicago"))
+    assert (at.hour, at.minute) == (2, 30)
+    body = (await client.patch(url, json={"cron": None})).json()
+    assert body["timezone"] == "America/Chicago" and not body["overridden"]
+
+
+def test_zone_comes_from_the_setting_then_tz_then_utc(monkeypatch):
+    from filearr.schedule import server_zone
+
+    monkeypatch.setenv("TZ", "Europe/Berlin")
+    monkeypatch.setattr(get_settings(), "timezone", None)
+    assert server_zone().key == "Europe/Berlin"
+    monkeypatch.setattr(get_settings(), "timezone", "Asia/Tokyo")
+    assert server_zone().key == "Asia/Tokyo"
+    monkeypatch.setattr(get_settings(), "timezone", "Mars/Base")
+    assert server_zone().key == "UTC"
+    monkeypatch.setattr(get_settings(), "timezone", None)
+    monkeypatch.delenv("TZ")
+    assert server_zone().key == "UTC"
+
+
+async def test_frequent_tasks_go_on_in_the_hour_that_comes_twice(db, chicago):
+    """Clocks in Chicago go back from 02:00 to 01:00 at 07:00 UTC."""
+    start = datetime(2027, 11, 7, 6, 0, tzinfo=UTC)
+    ticks = await _ticks(db, *(start + timedelta(minutes=10 * n) for n in range(19)))
+    assert all("search_alerts" in t for t in ticks), ticks
+    # A nightly time in that hour still comes once.
+    assert sum("verify_files" in t for t in ticks) == 1
+
+
+async def test_saving_a_time_does_not_start_the_task(client, db, chicago):
+    async with db() as s:
+        s.add(MaintenanceSchedule(
+            task_key="backup_now", cron="30 2 * * *",
+            last_cron_fired_at=datetime.now(UTC) - timedelta(hours=30),
+        ))
+        await s.commit()
+    r = await client.patch("/api/v1/system/maintenance/backup_now", json={"cron": "30 2 * * *"})
+    assert r.status_code == 200
+    (fired,) = await _ticks(db, datetime.now(UTC) + timedelta(minutes=1))
+    now = datetime.now(UTC).astimezone(ZoneInfo("America/Chicago"))
+    assert "backup_now" not in fired or (now.hour, now.minute // 5) == (2, 6)

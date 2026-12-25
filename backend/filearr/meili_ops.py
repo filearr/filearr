@@ -645,7 +645,7 @@ async def compact_if_fragmented(
 
             # Fragmented enough to be worth it — now, and only now, ask whether
             # there is room for the transient second copy.
-            if s.meili_data_path and diskguard.is_critical(s.meili_data_path, s):
+            if s.meili_data_path and await diskguard.is_critical_async(s.meili_data_path, s):
                 logger.warning(
                     "compact_if_fragmented: refusing to compact %s (ratio %.3f) — "
                     "%s is at the critical disk floor and compaction needs ~2x the "
@@ -872,6 +872,9 @@ async def rebuild_via_swap(*, wait_s: float | None = None) -> int:
                     # P6-T3: parents' path_scope so sidecars inherit RBAC scope.
                     pscope = await parent_scope_map(session, items)
                     perms = await permission_summary_map(session, items)
+                    from filearr import vectors
+
+                    vecs = await vectors.for_projection(session, items)
                     docs = [
                         build_doc(
                             i,
@@ -879,6 +882,7 @@ async def rebuild_via_swap(*, wait_s: float | None = None) -> int:
                             expose_gps=expose_gps.get(i.library_id, False),
                             parent_path_scope=pscope.get(i.sidecar_of),
                             perm=perms.get(i.id),
+                            vector=vecs.get(i.id),
                         )
                         for i in items
                     ]

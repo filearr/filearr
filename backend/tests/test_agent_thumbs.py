@@ -13,6 +13,7 @@ import io
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -102,7 +103,7 @@ async def client(db_maker, monkeypatch, tmp_path):
     # The FIX-11 low-space guard uses os.statvfs (POSIX-only; absent on the Windows
     # dev host — a documented dev-windows.md limitation). It is exercised on its own
     # elsewhere; no-op it here so the store path is portable in CI on any OS.
-    monkeypatch.setattr("filearr.diskguard.guard_write", lambda *a, **k: {})
+    monkeypatch.setattr("filearr.diskguard.guard_write_async", AsyncMock())
     app = create_app()
 
     async def _s():

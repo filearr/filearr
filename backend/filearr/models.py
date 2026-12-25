@@ -18,10 +18,12 @@ from sqlalchemy import (
     Date,
     DateTime,
     Enum,
+    Float,
     ForeignKey,
     Identity,
     Index,
     Integer,
+    LargeBinary,
     Sequence,
     SmallInteger,
     Text,
@@ -64,7 +66,7 @@ class LtreeCompat(UserDefinedType):
 class ItemStatus(str, enum.Enum):
     active = "active"
     missing = "missing"   # not seen on last scan (tombstone)
-    trashed = "trashed"   # user-deleted, awaiting recycle-bin purge
+    trashed = "trashed"   # missing and removed from the catalog, awaiting the purge
 
 
 class HashPolicy(str, enum.Enum):
@@ -249,6 +251,21 @@ class Item(Base):
             "filename",
             postgresql_where=text("status <> 'trashed' AND sidecar_of IS NULL"),
         ),
+        # Files that are gone from the disk, for the counts in Browse.
+        Index(
+            "ix_items_missing_path",
+            "library_id",
+            "rel_path",
+            postgresql_ops={"rel_path": "text_pattern_ops"},
+            postgresql_where=text("status = 'missing' AND sidecar_of IS NULL"),
+        ),
+        # The newest files of a library, see filearr/arrivals.py.
+        Index(
+            "ix_items_arrivals",
+            "library_id",
+            "id",
+            postgresql_where=text("status = 'active' AND sidecar_of IS NULL"),
+        ),
         # W8 File Extension Similarity Taxonomy: the DB-backed, editable successor
         # to the removed ``media_type`` enum. ``file_category`` (coarse parent) and
         # ``file_group`` (finer child) are stored per item, classified at scan/
@@ -282,14 +299,8 @@ class Item(Base):
                 " AND NOT metadata ? '_chunks_fp'"
             ),
         ),
-        # Files still to be embedded for semantic search (tasks.embed).
-        Index(
-            "ix_items_needs_embedding",
-            "id",
-            postgresql_where=text(
-                "status = 'active' AND (metadata ->> '_embedding_fp') IS NULL"
-            ),
-        ),
+        # Compared with ix_item_embeddings_fp to find files without a vector.
+        Index("ix_items_active_id", "id", postgresql_where=text("status = 'active'")),
         Index("ix_items_tags", "tags", postgresql_using="gin"),
         Index("ix_items_sidecar_of", "sidecar_of"),
         # §27: hardlink-group lookups only ever scan rows that CAN be in a group
@@ -365,7 +376,11 @@ class Item(Base):
     last_seen: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()")
     )
+    #: When it was removed from the catalog (status ``trashed``): the time of its
+    #: :class:`Removal`.
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: When a scan first did not find it (status ``missing`` or ``trashed``).
+    missing_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     # T3 sidecar association: non-primary files (.nfo, poster.jpg, -thumb.jpg,
     # *_JRSidecar.xml, ...) point at the parent media item they belong to. Self-
@@ -1511,6 +1526,79 @@ class FolderCopy(Base):
     copy_folder: Mapped[str | None] = mapped_column(Text)
     copy_files: Mapped[int | None] = mapped_column(BigInteger)
     checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ItemEmbedding(Base):
+    """The semantic-search vector of an item (``filearr.vectors``)."""
+
+    __tablename__ = "item_embeddings"
+    __table_args__ = (Index("ix_item_embeddings_fp", "fp", "item_id"),)
+
+    item_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("items.id", ondelete="CASCADE"), primary_key=True
+    )
+    fp: Mapped[str] = mapped_column(Text)
+    #: NULL: moved here from the metadata, nobody knows which text it was made of.
+    text_hash: Mapped[str | None] = mapped_column(Text)
+    vector: Mapped[bytes] = mapped_column(LargeBinary)
+
+
+class Removal(Base):
+    """Missing files that somebody removed from the catalog (``filearr.missing_files``).
+    Their items are ``trashed`` with ``deleted_at == removed_at`` until the purge."""
+
+    __tablename__ = "removals"
+    __table_args__ = (UniqueConstraint("library_id", "removed_at", name="uq_removals_time"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("uuidv7()")
+    )
+    library_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("libraries.id", ondelete="CASCADE"))
+    folder: Mapped[str] = mapped_column(Text)  # "" = the whole library
+    files: Mapped[int] = mapped_column(BigInteger)
+    bytes: Mapped[int] = mapped_column(BigInteger)
+    removed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    removed_by: Mapped[str | None] = mapped_column(Text)
+
+
+class ReportRun(Base):
+    """A slow report whose rows are stored (``filearr.report_store``)."""
+
+    __tablename__ = "report_runs"
+
+    report_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    seconds: Mapped[float] = mapped_column(Float)
+
+
+class ReportRow(Base):
+    __tablename__ = "report_rows"
+
+    report_id: Mapped[str] = mapped_column(
+        ForeignKey("report_runs.report_id", ondelete="CASCADE"), primary_key=True
+    )
+    n: Mapped[int] = mapped_column(Integer, primary_key=True)
+    library_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("libraries.id", ondelete="CASCADE"), index=True
+    )
+    keep_key: Mapped[str | None] = mapped_column(Text)
+    keep_mark: Mapped[str | None] = mapped_column(Text)
+    row: Mapped[dict] = mapped_column(JSONB)
+
+
+class KeptRow(Base):
+    """A report row somebody wants to keep as it is. Counts only while ``keep_mark``
+    still describes the row: when its facts change, the row is shown again."""
+
+    __tablename__ = "kept_rows"
+
+    report_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    keep_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    keep_mark: Mapped[str] = mapped_column(Text)
+    kept_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("now()")
+    )
+    kept_by: Mapped[str | None] = mapped_column(Text)
 
 
 class LibrarySize(Base):
@@ -3012,6 +3100,9 @@ class MaintenanceSchedule(Base):
     last_cron_fired_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    #: The zone ``cron`` was entered in, or for a built-in time the zone of the last
+    #: tick. NULL = UTC, as everything was before this column.
+    timezone: Mapped[str | None] = mapped_column(Text, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("now()")
     )

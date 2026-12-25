@@ -277,29 +277,23 @@ async def test_semantic_refresh_uses_long_statement_timeout(client, monkeypatch)
     assert seen["t"] in {"1min", "60s", "60000ms"}
 
 
-async def test_semantic_index_matches_query_predicates(client, pg_uri):
-    """ix_items_embedding_fp only helps if the planner can PROVE the queries'
-    WHERE implies the index's — including under a generic (prepared) plan, which
-    psycopg switches to after 5 executions. Pin both queries to the index."""
+async def test_semantic_counts_read_no_item(client, pg_uri):
+    """Two narrow indexes answer them; the old vectors' one is empty after the move."""
     from filearr import embed_stats
 
     engine = create_async_engine(pg_uri.replace("postgresql://", "postgresql+psycopg://", 1))
     try:
         async with engine.connect() as conn:
-            await conn.execute(text("SET enable_seqscan = off"))
-            await conn.execute(text("SET enable_bitmapscan = off"))
+            for off in ("seqscan", "bitmapscan", "sort", "hashjoin", "nestloop"):
+                await conn.execute(text(f"SET enable_{off} = off"))
             await conn.execute(text("SET plan_cache_mode = force_generic_plan"))
-            for stmt, params in (
-                (embed_stats._WITH_FP_SQL, {}),
-                (embed_stats._CURRENT_SQL, {"fp": "x"}),
+            for stmt, indexes in (
+                (embed_stats._BY_MODEL_SQL, ("ix_items_active_id", "item_embeddings")),
+                (embed_stats._OLD_SQL, ("ix_items_embedding_fp",)),
             ):
-                plan = "\n".join(
-                    row[0]
-                    for row in await conn.execute(
-                        text("EXPLAIN " + str(stmt.text)), params
-                    )
-                )
-                assert "ix_items_embedding_fp" in plan, plan
+                rows = await conn.execute(text("EXPLAIN " + stmt.text), {"fp": "x"})
+                plan = "\n".join(r[0] for r in rows)
+                assert all(i in plan for i in indexes) and "Seq Scan" not in plan, plan
     finally:
         await engine.dispose()
 
@@ -311,20 +305,15 @@ async def test_embedding_backfill_reads_indexes_not_the_catalog(client, pg_uri):
     engine = create_async_engine(pg_uri.replace("postgresql://", "postgresql+psycopg://", 1))
     try:
         async with engine.connect() as conn:
-            await conn.execute(text("SET enable_seqscan = off"))
+            for off in ("seqscan", "sort", "hashjoin", "nestloop"):
+                await conn.execute(text(f"SET enable_{off} = off"))
             await conn.execute(text("SET plan_cache_mode = force_generic_plan"))
-            # With hardly any rows, sorting costs the same as the right index.
-            await conn.execute(text("SET enable_sort = off"))
-            for stmt, index in (
-                (embed_task._NEVER_EMBEDDED_SQL, "ix_items_needs_embedding"),
-                (embed_task._OTHER_MODEL_SQL, "ix_items_embedding_fp"),
-            ):
-                rows = await conn.execute(
-                    text("EXPLAIN " + stmt.text), {"fp": "x", "cap": 5}
-                )
-                plan = "\n".join(r[0] for r in rows)
-                assert index in plan, plan
-                assert "Seq Scan" not in plan, plan
+            rows = await conn.execute(
+                text("EXPLAIN " + embed_task._NEEDED_SQL.text), {"fp": "x", "cap": 5}
+            )
+            plan = "\n".join(r[0] for r in rows)
+            assert "ix_items_active_id" in plan and "ix_item_embeddings_fp" in plan, plan
+            assert "Seq Scan" not in plan, plan
     finally:
         await engine.dispose()
 
@@ -363,6 +352,16 @@ async def test_extract_error_counts_ask_one_library_at_a_time(client, pg_uri):
                     ),
                     {"l": lib, "p": f"f{n}", "s": status, "m": meta},
                 )
+            # With hardly any files every index costs the same.
+            await s.execute(
+                text(
+                    "INSERT INTO items (library_id, path, rel_path, filename, size, mtime)"
+                    " SELECT :l, 'g' || g, 'g' || g, 'g' || g, 1, now()"
+                    " FROM generate_series(1, 5000) g"
+                ),
+                {"l": clean},
+            )
+            await s.execute(text("ANALYZE items"))
             event.listen(
                 engine.sync_engine, "before_cursor_execute",
                 lambda c, cur, sql, params, ctx, many: asked.append((sql, params)),

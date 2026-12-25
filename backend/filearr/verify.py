@@ -112,6 +112,7 @@ async def reconcile_completion(
         # item is an idempotent confirm (no alert, no re-index).
         if item.status == ItemStatus.active:
             item.status = ItemStatus.missing
+            item.missing_since = now
             outcome.mismatch = "deleted"
             outcome.differed = ["exists"]
             outcome.tombstoned = True
@@ -125,8 +126,9 @@ async def reconcile_completion(
 
     # A previously-tombstoned item the agent now reports present again: reactivate
     # (the catalog was stale) and treat as a change worth surfacing.
-    if item.status == ItemStatus.missing:
+    if item.status != ItemStatus.active:
         item.status = ItemStatus.active
+        item.missing_since = item.deleted_at = None
         differed.append("restored")
         mutated = True
 

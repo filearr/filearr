@@ -125,7 +125,8 @@ async def test_backups(db, monkeypatch):
 
     made = NOW - timedelta(hours=10)
     monkeypatch.setattr(backup, "list_bundles", lambda s: [{"created_at": made.isoformat()}])
-    cron = {"key": "backup_now", "enabled": True, "cron": None}
+    cron = {"key": "backup_now", "enabled": True, "cron": None, "timezone": "UTC",
+            "changed_at": None, "settling": False}
 
     async def status(session):
         return [cron]
@@ -136,6 +137,12 @@ async def test_backups(db, monkeypatch):
     assert (await health.check_backups(db, NOW)).status == "ok"
     made = NOW - timedelta(days=2)
     assert "was not made" in (await health.check_backups(db, NOW)).findings[0].text
+    # The time was changed an hour ago: nothing was missed since.
+    cron["changed_at"] = NOW - timedelta(hours=1)
+    assert (await health.check_backups(db, NOW)).status == "ok"
+    # Right after an upgrade that moved the built-in time.
+    cron.update(changed_at=None, settling=True)
+    assert (await health.check_backups(db, NOW)).status == "ok"
     cron["cron"] = None
     made = NOW - timedelta(days=8)
     assert "is old" in (await health.check_backups(db, NOW)).findings[0].text

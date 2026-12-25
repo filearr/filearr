@@ -70,7 +70,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from filearr import content_type
+from filearr import content_type, vectors
 from filearr.content_type import CONTENT_GROUP_KEY
 
 _log = logging.getLogger("filearr.agentsync")
@@ -1128,6 +1128,7 @@ async def apply_batch(session: Any, agent: Any, batch: ReplicationBatch) -> dict
     item_id_by_rel: dict[str, Any] = {}
     touched_ids: list[str] = []
     upserted = tombstoned = noop_tombstones = 0
+    new_text_ids: list[Any] = []
 
     # --- upserts first (plan order) ------------------------------------------
     for ev in plan.upserts:
@@ -1197,6 +1198,7 @@ async def apply_batch(session: Any, agent: Any, batch: ReplicationBatch) -> dict
             row.content_hash = ev.content_hash
             row.path = ev.rel_path
             row.status = ItemStatus.active
+            row.deleted_at = row.missing_since = None
             row.last_seen = now
             row.source_agent_id = agent.id
             # P10-T11: refresh the share hint only when this event carries one, so
@@ -1208,12 +1210,19 @@ async def apply_batch(session: Any, agent: Any, batch: ReplicationBatch) -> dict
             if extracted is not None:
                 # Assign a NEW dict: metadata_ is a plain JSONB dict column with no
                 # mutation tracking, so an in-place update would not be flushed.
+                from filearr.chunking import source_text
+
+                before = source_text(row.metadata_ or {})
                 row.metadata_ = merge_extracted_metadata(row.metadata_, extracted, now=now)
+                if source_text(row.metadata_) != before:
+                    new_text_ids.append(row.id)
         _apply_content_group(row, ev, tax)
         await session.flush()  # assign id
         item_id_by_rel[ev.rel_path] = row.id
         touched_ids.append(str(row.id))
         upserted += 1
+
+    await vectors.forget(session, new_text_ids)
 
     # --- deletes after (plan order) ------------------------------------------
     for p in plan.deletes:
@@ -1224,7 +1233,10 @@ async def apply_batch(session: Any, agent: Any, batch: ReplicationBatch) -> dict
             # R2: tombstone against an already-purged/never-seen row — counted no-op.
             noop_tombstones += 1
             continue
-        row.status = ItemStatus.missing
+        if row.status == ItemStatus.active:
+            row.missing_since = now
+        if row.status != ItemStatus.trashed:  # removed from the catalog stays removed
+            row.status = ItemStatus.missing
         row.last_seen = now
         row.source_agent_id = agent.id
         item_id_by_rel[p] = row.id
@@ -1622,19 +1634,17 @@ async def reconcile_finish(
             counts["upserted"] += 1
             continue
 
-        if row.status == ItemStatus.trashed:
-            # User intent wins (R2): a trashed row is NEVER resurrected by a sweep.
-            counts["trashed_conflicts"] += 1
-            continue
-
         differs = (
             row.size != s.size
             or mtime_to_us(row.mtime.timestamp()) != s.mtime_us
             or row.quick_hash != s.quick_hash
             or row.content_hash != s.content_hash
         )
-        if row.status == ItemStatus.missing:
+        if row.status != ItemStatus.active:
+            # Also one that was removed from the catalog because it was missing: it is
+            # back, and with it the owner's edits.
             row.status = ItemStatus.active
+            row.deleted_at = row.missing_since = None
             row.size = s.size
             row.mtime = mtime
             row.quick_hash = s.quick_hash
@@ -1661,6 +1671,7 @@ async def reconcile_finish(
     for rel_path, row in central.items():
         if row.status == ItemStatus.active and rel_path not in agent_paths:
             row.status = ItemStatus.missing
+            row.missing_since = now
             row.last_seen = now
             row.source_agent_id = agent.id
             touched_ids.append(str(row.id))

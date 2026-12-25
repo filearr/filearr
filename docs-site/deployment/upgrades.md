@@ -450,6 +450,48 @@ Nothing to do if every user of your Filearr is an admin.
   the sizes from now on; earlier days come from past scans.
 - The upgrade adds two tables to the database.
 
+## Upgrading: nightly tasks at night, and missing files in Browse {#release-local-times}
+
+- **Nightly tasks now run at night where you live.** Their built-in times are read in the
+  container's `TZ` (or `FILEARR_TIMEZONE`), not in UTC. If `TZ` is set, they move by that
+  difference once. A time you changed yourself stays as it is, and so do library scan times.
+  Check on the Jobs page that a long task does not start together with a big scan.
+- **Browse** marks files that are gone from the disk and counts them apart.
+- Rows of reports about folders open the folder in Browse.
+- A disk that is slow to say how much space is free no longer holds up the console, new
+  thumbnails or the start of the worker. The log names the folder that was slow.
+- The Docker image and the tests now install the same versions, from `backend/uv.lock`.
+- The upgrade adds one small index and one column to the database.
+
+## Upgrading: removing missing files, keeping report rows, recently added {#release-keep-and-clean}
+
+- **Missing files…** in Browse removes the entries of files that are gone for good. It can be
+  [undone for 30 days](../operations.md#remove-missing). Nothing is removed unless you do it.
+- **Keep** on a report row leaves it out until something about it changes.
+- Reports that took long open at once, from a [stored result](../reports.md#keep-rows).
+- **Timeline** has a second view, **Recently added**: what came in on which day, by folder.
+- The upgrade adds a column, an index and four small tables to the database. The index takes
+  about a minute per million files, while everything keeps working.
+
+## Upgrading: search vectors in their own table {#release-vector-table}
+
+Only if [semantic search](../reference/configuration.md) is or was on:
+
+- The vectors move out of the files' metadata into a table of their own. Reports that read the
+  metadata of many files are several times faster, and backups are much smaller.
+- The worker moves them after the upgrade, starting within ten minutes: about ten minutes per
+  million files on a fast disk, longer on a slow one. Everything works meanwhile; files that came
+  in during that time become findable by meaning afterwards. The log says when it is done
+  (`search vectors: … moved to their own table`).
+- The database first **grows** by about 2 GB per million files and writes about 15 GB per million
+  files to its log. The space that becomes free inside it is used again later; it does not shrink by
+  itself.
+- **Backups no longer contain the vectors.** After a restore the worker makes them again:
+  30,000 files per hour with the default settings. The normal search works at once.
+  `FILEARR_BACKUP_VECTORS=true` puts them into the backup.
+- A document whose text changes gets a new vector. Before, it kept the old one.
+- Going back to an older version means making all vectors again.
+
 ## Migration behavior (Alembic)
 
 The bootstrap, `scripts/init_db.py`, is **idempotent** and handles every state:

@@ -401,7 +401,7 @@ export class JobsController {
     const ok = await confirm({
       title: "Reset to the default schedule?",
       message: t.default_cron
-        ? `The cron box is empty. Saving drops the custom schedule and ${t.title} goes back to its default (${t.default_cron} UTC).`
+        ? `The cron box is empty. Saving drops the custom schedule and ${t.title} goes back to its default (${t.default_cron} (${t.server_timezone})).`
         : `The cron box is empty. Saving drops the schedule; ${t.title} has no default, so it will only run when triggered.`,
       confirmLabel: "Reset to default",
     });

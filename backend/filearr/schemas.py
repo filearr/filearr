@@ -683,10 +683,11 @@ class FailedJobPage(BaseModel):
 class TreeFolder(BaseModel):
     """One immediate child folder in a browse listing (UI-T12). ``item_count`` is
     the number of browsable (non-sidecar, non-trashed) items anywhere beneath the
-    folder subtree."""
+    folder subtree; ``missing_count`` of them are gone from the disk."""
 
     name: str
     item_count: int
+    missing_count: int
 
 
 class TreeItem(BaseModel):
@@ -701,6 +702,9 @@ class TreeItem(BaseModel):
     size: int
     title: str | None = None
     year: int | None = None
+    #: ``active``, or ``missing`` when the last scan did not find it.
+    status: str
+    mtime: datetime
 
 
 class FileOnlyHere(BaseModel):
@@ -738,6 +742,8 @@ class TreeResponse(BaseModel):
     folders_offset: int
     items: list[TreeItem]
     total_items: int
+    #: Of ``total_items``: gone from the disk.
+    missing_items: int
 
 
 # --------------------------------------------------------------------------- #

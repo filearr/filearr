@@ -48,7 +48,7 @@
 {/snippet}
 {#snippet maintScheduleCell(t: MaintenanceTask)}
   {#if t.cron}
-    <code class="rounded bg-surface-3 px-1.5 py-0.5 text-xs tabular-nums">{t.cron}</code>
+    <code class="rounded bg-surface-3 px-1.5 py-0.5 text-xs tabular-nums" title="Time zone: {t.timezone}">{t.cron}</code>
     {#if t.overridden}
       <span class="ml-1" title="Custom schedule — the registry default is {t.default_cron}"><Badge tone="info">custom</Badge></span>
     {:else if !t.editable}
@@ -115,8 +115,10 @@
   <h3 class="mt-6 text-base font-semibold">Scheduled maintenance</h3>
   <p class="mt-1 text-xs text-muted">
     Housekeeping the worker runs on a schedule. Hover a task for what it does.
-    Cleanup and integrity schedules are editable (cron, five fields, UTC) and
-    apply within a minute — no restart. Monitors and system ticks are fixed by
+    Cleanup and integrity schedules are editable (cron, five fields) and
+    apply within a minute — no restart. Times are in the server's time zone
+    ({c.maint[0].server_timezone}); one you changed before keeps UTC until you save it
+    again. Monitors and system ticks are fixed by
     design.
   </p>
   {#each MAINT_CATS as [cat, catLabel] (cat)}
@@ -146,8 +148,8 @@
             class="mt-2 rounded-control border border-border bg-surface-2 px-3 py-2">
             <div class="flex flex-wrap items-end gap-2">
               <Field
-                label="cron (UTC) — {t.title}"
-                hint="five fields: min hour day month weekday — e.g. “0 4 * * *” = daily 04:00 UTC; empty = reset to default"
+                label="cron ({t.server_timezone}) — {t.title}"
+                hint="five fields: min hour day month weekday — e.g. “0 4 * * *” = daily 04:00; empty = reset to default{t.overridden && t.timezone !== t.server_timezone ? `. Saving turns this ${t.timezone} time into a ${t.server_timezone} time` : ""}"
                 error={c.cronErr || undefined}>
                 <Input
                   size="sm"

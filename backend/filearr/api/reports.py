@@ -23,21 +23,24 @@ lands, this tightens to the ``download`` action + path-scoped ACL (P11-T10).
 from __future__ import annotations
 
 import uuid
+from contextlib import contextmanager
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from psycopg.errors import QueryCanceled
-from sqlalchemy import case, func, literal, select, text
+from pydantic import BaseModel, Field
+from sqlalchemy import case, delete, func, literal, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from filearr import db as _db
-from filearr import rbac_sql
+from filearr import rbac_sql, report_store
 from filearr.config import get_settings
 from filearr.db import get_session
 from filearr.downloads import content_disposition
-from filearr.models import Item, ItemStatus, Library
+from filearr.models import Item, ItemStatus, KeptRow, Library
 from filearr.recent import Recent
 from filearr.reports import (
     ALL_FORMATS,
@@ -355,6 +358,8 @@ async def run_report(
     offset: int = 0,
     library_id: uuid.UUID | None = None,
     threshold_days: int | None = Query(None, description=_THRESHOLD_DOC),
+    fresh: bool = Query(False, description="Work a stored result out again (JSON only)."),
+    show_kept: bool = Query(False, description="Also the rows somebody chose to keep (JSON)."),
     session: AsyncSession = Depends(get_session),
     ctx: PermissionContext = Depends(require_permission("search_metadata")),
 ):
@@ -384,9 +389,20 @@ async def run_report(
     params = ReportParams(
         library_id=library_id, limit=eff_limit, threshold_days=threshold_days
     )
-    rows, has_more = await _json_page(
-        session, report, params, eff_limit, offset, scope_clause=scope_clause
-    )
+    if scope_clause is None and (report.stored or report.keep):
+        await _limit_page_time(session)
+        with _too_slow():
+            page = await report_store.page(
+                session, report, params, limit=eff_limit, offset=offset, fresh=fresh,
+                show_kept=show_kept,
+            )
+    else:
+        page = report_store.Page(
+            *await _json_page(
+                session, report, params, eff_limit, offset, scope_clause=scope_clause
+            )
+        )
+    rows, has_more = page.rows, page.has_more
     return {
         "report": report.meta(),
         "columns": list(report.columns),
@@ -395,7 +411,76 @@ async def run_report(
         "offset": offset,
         "count": len(rows),
         "has_more": has_more,
+        # Null: worked out just now.
+        "computed_at": page.computed_at,
+        "kept": page.kept,
+        # Only who sees every row can decide about one.
+        "can_keep": scope_clause is None and report_store.can_keep(report, params),
     }
+
+
+class KeepIn(BaseModel):
+    key: str = Field(max_length=64)
+    mark: str = Field(max_length=4000)
+    kept: bool = True
+
+
+@router.put(
+    "/{report_id}/kept", status_code=204, dependencies=[Depends(require_scope("write"))]
+)
+async def keep_row(
+    report_id: str,
+    body: KeepIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    ctx: PermissionContext = Depends(require_permission("search_metadata")),
+) -> None:
+    """Keep a row as it is: it is left out of the report, for everybody, until its facts
+    change. ``key`` and ``mark`` are the ones in the row's ``keep``."""
+    report = _resolve(report_id)
+    if report.keep is None:
+        raise HTTPException(422, "rows of this report cannot be kept")
+    if ctx.sql_clause() is not None:
+        raise HTTPException(403, "only accounts that can see every library can do this")
+    if not body.kept:
+        await session.execute(
+            delete(KeptRow).where(KeptRow.report_id == report.id, KeptRow.keep_key == body.key)
+        )
+    else:
+        values = {
+            "keep_mark": body.mark, "kept_at": datetime.now(UTC),
+            "kept_by": getattr(request.state, "actor", None),
+        }
+        await session.execute(
+            pg_insert(KeptRow)
+            .values(report_id=report.id, keep_key=body.key, **values)
+            .on_conflict_do_update(index_elements=["report_id", "keep_key"], set_=values)
+        )
+    await session.commit()
+
+
+@contextmanager
+def _too_slow():
+    try:
+        yield
+    except OperationalError as exc:
+        if not isinstance(exc.orig, QueryCanceled):
+            raise
+        raise HTTPException(
+            504,
+            f"this report took longer than {get_settings().report_page_timeout_s:g} s; narrow "
+            "it to one library or export it instead",
+        ) from exc
+
+
+async def _limit_page_time(session: AsyncSession) -> None:
+    """One page must not tie up the database. (Exports have no such limit.)"""
+    timeout_s = get_settings().report_page_timeout_s
+    if timeout_s > 0:
+        await session.execute(
+            text("SELECT set_config('statement_timeout', :ms, true)"),
+            {"ms": str(int(timeout_s * 1000))},
+        )
 
 
 async def _json_page(
@@ -429,30 +514,14 @@ async def _json_page(
                 break
         return rows, has_more
 
-    # One page must not tie up the database: an aggregate report reads the whole
-    # catalogue again for every page. (Exports have no such limit.)
-    timeout_s = get_settings().report_page_timeout_s
-    if timeout_s > 0:
-        await session.execute(
-            text("SELECT set_config('statement_timeout', :ms, true)"),
-            {"ms": str(int(timeout_s * 1000))},
-        )
+    await _limit_page_time(session)
     # IN-T1: statement() (not build()) — a report whose top level selects from a
     # subquery scopes by pushing the predicate down; an outer .where() there would
     # cartesian-join ``items`` back in and silently defeat the filter.
     stmt = report.statement(params, scope_clause)
     stmt = stmt.offset(offset).limit(limit + 1)
-    try:
+    with _too_slow():
         result = await session.execute(stmt)
-    except OperationalError as exc:
-        if not isinstance(exc.orig, QueryCanceled):
-            raise
-        await session.rollback()
-        raise HTTPException(
-            504,
-            f"this report took longer than {timeout_s:g} s; narrow it to one library "
-            "or export it instead",
-        ) from exc
     fetched = [report.row(r) for r in result.all()]
     has_more = len(fetched) > limit
     return fetched[:limit], has_more

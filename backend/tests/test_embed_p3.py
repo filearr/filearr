@@ -24,8 +24,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
+from sqlalchemy import select
 
 from filearr import search as search_mod
+from filearr import vectors
 from filearr.config import get_settings
 from filearr.embed import (
     EMBEDDING_KEY,
@@ -35,10 +37,9 @@ from filearr.embed import (
     embed_text_for_item,
     embed_texts,
     embedder_fingerprint,
-    has_current_embedding,
     strip_embedding,
 )
-from filearr.models import Item, ItemStatus
+from filearr.models import Item, ItemEmbedding, ItemStatus
 
 DIM = 384
 VEC = [0.01 * i for i in range(DIM)]
@@ -96,19 +97,6 @@ def test_embed_source_from_item_uses_effective_metadata():
 def test_embed_source_prefers_ocr_when_no_body():
     it = _item(metadata_={"ocr_text": "scanned words"})
     assert embed_source_from_item(it)["body_text"] == "scanned words"
-
-
-# ------------------------------------------------- has_current_embedding gate
-def test_has_current_embedding_matches_fingerprint():
-    cfg = EmbedderConfig(model_id="m", dim=DIM)
-    fp = embedder_fingerprint(cfg)
-    assert has_current_embedding({EMBEDDING_KEY: VEC, FINGERPRINT_KEY: fp}, cfg)
-    # drift: wrong fingerprint
-    assert not has_current_embedding({EMBEDDING_KEY: VEC, FINGERPRINT_KEY: "nope"}, cfg)
-    # missing vector
-    assert not has_current_embedding({FINGERPRINT_KEY: fp}, cfg)
-    # empty
-    assert not has_current_embedding({}, cfg)
 
 
 def test_strip_embedding_removes_internal_keys():
@@ -262,28 +250,22 @@ def _enable_semantic(monkeypatch, enabled=True, dim=DIM):
     return EmbedderConfig(model_id="m", dim=dim, version="1")
 
 
-def test_build_doc_attaches_vector_on_match(monkeypatch):
-    cfg = _enable_semantic(monkeypatch)
-    fp = embedder_fingerprint(cfg)
-    it = _item(metadata_={EMBEDDING_KEY: VEC, FINGERPRINT_KEY: fp})
-    doc = search_mod.build_doc(it)
-    assert doc["_vectors"] == {"default": VEC}
-
-
-def test_build_doc_nulls_vector_on_drift(monkeypatch):
-    """A drifted vector is not attached -- but the key MUST be present as an
-    explicit null: Meili rejects a new document with no ``_vectors.default``
-    when a userProvided embedder is registered (live 2026-08-17)."""
+def test_build_doc_attaches_the_vector_it_is_given(monkeypatch):
     _enable_semantic(monkeypatch)
-    it = _item(metadata_={EMBEDDING_KEY: VEC, FINGERPRINT_KEY: "old-model-fp"})
-    doc = search_mod.build_doc(it)
-    assert doc["_vectors"] == {"default": None}
+    assert search_mod.build_doc(_item(), vector=VEC)["_vectors"] == {"default": VEC}
 
 
-def test_build_doc_nulls_vector_when_missing(monkeypatch):
+def test_build_doc_says_so_when_there_is_no_vector(monkeypatch):
+    """The key MUST be present as an explicit null: Meili rejects a new document with no
+    ``_vectors.default`` when a userProvided embedder is registered (live 2026-08-17)."""
     _enable_semantic(monkeypatch)
-    doc = search_mod.build_doc(_item(metadata_={}))
-    assert doc["_vectors"] == {"default": None}
+    assert search_mod.build_doc(_item(), vector=None)["_vectors"] == {"default": None}
+
+
+def test_build_doc_does_not_guess(monkeypatch):
+    _enable_semantic(monkeypatch)
+    with pytest.raises(TypeError, match="vector"):
+        search_mod.build_doc(_item())
 
 
 def test_build_doc_omits_vector_when_disabled(monkeypatch):
@@ -449,6 +431,7 @@ async def db(pg, monkeypatch):
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
     Session = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr("filearr.db.SessionLocal", Session)
     yield Session
     await engine.dispose()
 
@@ -503,11 +486,10 @@ async def test_embed_item_stores_vector_and_syncs(db, monkeypatch):
 
     assert await embed_task.embed_item(iid) is True
     async with db() as sess:
-        from sqlalchemy import select
-
         it = (await sess.execute(select(Item).where(Item.id == iid))).scalar_one()
-        assert it.metadata_[EMBEDDING_KEY] == list(VEC)
-        assert it.metadata_[FINGERPRINT_KEY] == embedder_fingerprint(s.embedder_config)
+        assert it.metadata_ == {}
+        got = await vectors.current(sess, [it], s.embedder_config)
+        assert got[it.id] == pytest.approx(VEC)
     assert synced == [[iid]]
 
 
@@ -527,10 +509,7 @@ async def test_embed_item_noop_when_disabled(db, monkeypatch):
     iid = await _mk_item(db, lib, "a.pdf")
     assert await embed_task.embed_item(iid) is False
     async with db() as sess:
-        from sqlalchemy import select
-
-        it = (await sess.execute(select(Item).where(Item.id == iid))).scalar_one()
-        assert EMBEDDING_KEY not in it.metadata_
+        assert (await sess.scalars(select(ItemEmbedding))).all() == []
 
 
 # ------------------------------------------------------------ embed_missing
@@ -605,25 +584,156 @@ async def test_embed_missing_finds_every_kind_of_outdated_vector(db, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_embed_item_skips_an_already_current_item(db, monkeypatch):
-    """The scheduled backfill can re-select an item whose queued embed has not
-    run yet; the duplicate must not pay a second inference."""
+async def test_embed_item_works_only_when_the_text_changed(db, monkeypatch):
+    """The scheduled backfill can re-select an item whose queued embed has not run yet:
+    no second inference. A file with new contents gets a new vector."""
     import filearr.tasks.embed as embed_task
+    import filearr.tasks.index_sync as index_sync
 
     s = get_settings()
     monkeypatch.setattr(s, "semantic_enabled", True)
     monkeypatch.setattr(s, "embed_model", "m")
     monkeypatch.setattr(s, "embed_dim", DIM)
     monkeypatch.setattr(embed_task, "SessionLocal", db)
+    texts: list = []
 
-    def _boom(*a, **k):
-        raise AssertionError("embed_texts must not run for a current item")
+    def _embed(batch, cfg):
+        texts.extend(batch)
+        return [list(VEC)]
 
-    monkeypatch.setattr(embed_task, "embed_texts", _boom)
-    fp = embedder_fingerprint(s.embedder_config)
+    async def _none(**kw):
+        return None
+
+    monkeypatch.setattr(embed_task, "embed_texts", _embed)
+    monkeypatch.setattr(index_sync, "queue_for_search", _none)
     lib = await _mk_lib(db)
-    iid = await _mk_item(db, lib, "cur.pdf", meta={EMBEDDING_KEY: VEC, FINGERPRINT_KEY: fp})
+    iid = await _mk_item(db, lib, "cur.pdf", meta={"body_text": "first"})
+    assert await embed_task.embed_item(iid) is True
     assert await embed_task.embed_item(iid) is False
+    async with db() as sess:
+        (await sess.get(Item, uuid.UUID(iid))).metadata_ = {"body_text": "second"}
+        await sess.commit()
+    assert await embed_task.embed_item(iid) is True
+    assert [t.split()[-1] for t in texts] == ["first", "second"]
+
+
+# ----------------------------------------- vectors of older versions are moved
+@pytest.mark.asyncio
+async def test_old_vectors_are_moved_out_of_the_metadata(db, monkeypatch):
+    import numpy as np
+
+    s = get_settings()
+    monkeypatch.setattr(s, "semantic_enabled", True)
+    monkeypatch.setattr(s, "embed_model", "m")
+    monkeypatch.setattr(s, "embed_dim", 384)
+    monkeypatch.setattr(vectors, "MOVE_BATCH", 3)
+    cfg = s.embedder_config
+    fp = embedder_fingerprint(cfg)
+    rng = np.random.default_rng(1)
+    # What the model returned and older versions stored: float32 written as JSON.
+    real = [[float(x) for x in rng.normal(size=384).astype(np.float32)] for _ in range(8)]
+    lib = await _mk_lib(db)
+    ids = [
+        uuid.UUID(await _mk_item(
+            db, lib, f"{n}.pdf", status="missing" if n == 7 else "active",
+            meta={"title": f"t{n}", EMBEDDING_KEY: v, FINGERPRINT_KEY: fp},
+        ))
+        for n, v in enumerate(real)
+    ]
+    plain = uuid.UUID(await _mk_item(db, lib, "plain.pdf", meta={"a": 1}))
+    broken = uuid.UUID(await _mk_item(db, lib, "broken.pdf", meta={FINGERPRINT_KEY: fp}))
+    async with db() as sess:
+        items = [await sess.get(Item, i) for i in ids]
+        before = await vectors.current(sess, items, cfg)  # read from where they are
+        assert await vectors.old_ones_left(sess)
+        docs = await search_mod.project_items(sess, items, None)
+    assert await vectors.move_old(pause_s=0) == 9
+    async with db() as sess:
+        assert not await vectors.old_ones_left(sess)
+        items = [await sess.get(Item, i) for i in ids]
+        assert [i.metadata_ for i in items] == [{"title": f"t{n}"} for n in range(8)]
+        after = await vectors.current(sess, items, cfg)
+        assert after == before == dict(zip(ids, real, strict=True))  # exactly
+        # The search documents do not change, so nothing is sent to the search again.
+        assert await search_mod.project_items(sess, items, None) == docs
+        assert (await sess.get(Item, plain)).metadata_ == {"a": 1}
+        assert (await sess.get(Item, broken)).metadata_ == {}
+        assert await sess.get(ItemEmbedding, broken) is None
+    assert await vectors.move_old(pause_s=0) == 0
+
+
+@pytest.mark.asyncio
+async def test_odd_old_vectors_do_not_stop_the_move(db, monkeypatch):
+    lib = await _mk_lib(db)
+    odd = [None, {}, "x", [], [None, 0.5], ["a"], [1e300], [[0.1]], {"a": [1]}, 5]
+    for n, v in enumerate(odd):
+        await _mk_item(db, lib, f"{n}.pdf", meta={"t": n, EMBEDDING_KEY: v, FINGERPRINT_KEY: "f"})
+    good = await _mk_item(db, lib, "good.pdf", meta={EMBEDDING_KEY: VEC, FINGERPRINT_KEY: "f"})
+    assert await vectors.move_old(pause_s=0) == len(odd) + 1
+    async with db() as sess:
+        assert [str(i) for i in await sess.scalars(select(ItemEmbedding.item_id))] == [good]
+        assert {tuple(m) for m in await sess.scalars(select(Item.metadata_))} == {("t",), ()}
+
+
+@pytest.mark.asyncio
+async def test_a_row_in_use_is_moved_in_the_next_run(db, monkeypatch):
+    lib = await _mk_lib(db)
+    ids = [
+        uuid.UUID(await _mk_item(
+            db, lib, f"{n}.pdf", meta={EMBEDDING_KEY: VEC, FINGERPRINT_KEY: "f"}
+        ))
+        for n in range(3)
+    ]
+    async with db() as other:
+        await other.scalar(select(Item).where(Item.id == ids[1]).with_for_update())
+        assert await vectors.move_old(pause_s=0) == 2
+        await other.rollback()
+    async with db() as sess:
+        assert await vectors.old_ones_left(sess)
+    assert await vectors.move_old(pause_s=0) == 1
+
+
+@pytest.mark.asyncio
+async def test_nan_is_not_stored(db, monkeypatch):
+    lib = await _mk_lib(db)
+    iid = uuid.UUID(await _mk_item(db, lib, "a.pdf"))
+    async with db() as sess:
+        with pytest.raises(ValueError, match="not made of numbers"):
+            await vectors.store(sess, iid, [float("nan")], cfg=get_settings().embedder_config,
+                                of_text="")
+
+
+@pytest.mark.asyncio
+async def test_a_newer_vector_is_not_overwritten_by_an_old_one(db, monkeypatch):
+    s = get_settings()
+    monkeypatch.setattr(s, "embed_model", "m")
+    monkeypatch.setattr(s, "embed_dim", DIM)
+    cfg = s.embedder_config
+    lib = await _mk_lib(db)
+    iid = uuid.UUID(await _mk_item(
+        db, lib, "a.pdf", meta={EMBEDDING_KEY: VEC, FINGERPRINT_KEY: embedder_fingerprint(cfg)}
+    ))
+    new = [0.5] * len(VEC)
+    async with db() as sess:
+        await vectors.store(sess, iid, new, cfg=cfg, of_text="x")
+        await sess.commit()
+    await vectors.move_old(pause_s=0)
+    async with db() as sess:
+        item = await sess.get(Item, iid)
+        assert (await vectors.current(sess, [item], cfg))[iid] == new and item.metadata_ == {}
+
+
+@pytest.mark.asyncio
+async def test_old_vectors_are_moved_even_with_semantic_search_off(db, monkeypatch):
+    import filearr.tasks.embed as embed_task
+
+    monkeypatch.setattr(get_settings(), "semantic_enabled", False)
+    monkeypatch.setattr(embed_task, "SessionLocal", db)
+    lib = await _mk_lib(db)
+    await _mk_item(db, lib, "a.pdf", meta={EMBEDDING_KEY: VEC, FINGERPRINT_KEY: "x"})
+    assert await embed_task.embed_missing() == 0
+    async with db() as sess:
+        assert not await vectors.old_ones_left(sess)
 
 
 @pytest.mark.asyncio

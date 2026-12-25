@@ -17,7 +17,7 @@ from procrastinate.jobs import Job
 from procrastinate.retry import BaseRetryStrategy, RetryDecision
 from sqlalchemy import select, text
 
-from filearr import content_type, imaging, taxonomy
+from filearr import content_type, imaging, taxonomy, vectors
 from filearr.backpressure import extract_limiter
 from filearr.config import clean_extract_overrides, get_settings
 from filearr.db import SessionLocal
@@ -969,7 +969,7 @@ async def _extract_item_impl(
         if settings.disk_pg_path:
             from filearr import diskguard
 
-            if diskguard.is_critical(settings.disk_pg_path, settings):
+            if await diskguard.is_critical_async(settings.disk_pg_path, settings):
                 raise RescheduleExtract(
                     "postgres volume critically low; pausing extract"
                 )
@@ -1326,6 +1326,12 @@ async def _extract_item_impl(
             queue=settings.queue_embed,
             priority=settings.embed_priority,
         ).defer_async(item_id=item_id)
+    elif not settings.semantic_enabled:
+        # Its text may have changed: a vector from when the search was on would be wrong
+        # when it is switched on again.
+        async with SessionLocal() as session:
+            await vectors.forget(session, [item_id])
+            await session.commit()
 
     # LLM/RAG M2: chunk the extracted text for passage retrieval, same
     # after-commit discipline. The task itself re-checks the library opt-in

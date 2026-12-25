@@ -112,6 +112,7 @@ def vanished(params, scope_clause=None):
     lost = func.coalesce(func.sum(f.c.size).filter(not_(f.c.copied)), 0)
     return (
         select(
+            f.c.library_id,
             func.min(f.c.library).label("library"),
             f.c.folder,
             func.count().label("files"),
@@ -128,8 +129,9 @@ def vanished(params, scope_clause=None):
 
 def vanished_row(r: Any) -> dict:
     return {
+        "library_id": str(r.library_id),
         "library": r.library,
-        "folder": r.folder,
+        "folder": r.folder or "/",
         "missing_files": r.files,
         "copy_elsewhere": r.copied,
         "no_copy": r.files - r.copied,
@@ -235,7 +237,9 @@ def films(params, scope_clause=None):
 def film_row(r: Any) -> dict:
     return {
         "film": f"{r.title} ({r.year})",
+        "film_key": f"{r.key} {r.year}",
         "copies": r.copies,
+        "total": int(r.total or 0),
         "library": r.library,
         "rel_path": r.rel_path,
         "resolution": f"{r.width:.0f}x{r.height:.0f}" if r.width and r.height else "",
@@ -306,6 +310,7 @@ def foreign_audio(params, scope_clause=None):
     size = func.sum(f.c.size)
     return (
         select(
+            f.c.library_id,
             func.min(f.c.library).label("library"),
             f.c.folder,
             func.count().label("files"),
@@ -326,6 +331,7 @@ def foreign_audio(params, scope_clause=None):
 
 def foreign_audio_row(r: Any) -> dict:
     return {
+        "library_id": str(r.library_id),
         "library": r.library,
         "folder": r.folder or "/",
         "files": r.files,
@@ -403,7 +409,7 @@ def leftovers(params, scope_clause=None):
     )
     above = tree.alias("above")
     stmt = (
-        select(tree.c.library, tree.c.folder, tree.c.files, tree.c.bytes)
+        select(tree.c.library_id, tree.c.library, tree.c.folder, tree.c.files, tree.c.bytes)
         .outerjoin(
             above,
             and_(
@@ -429,6 +435,6 @@ def leftovers(params, scope_clause=None):
 
 def leftover_row(r: Any) -> dict:
     return {
-        "library": r.library, "folder": r.folder,
+        "library_id": str(r.library_id), "library": r.library, "folder": r.folder,
         "files": int(r.files), "size": int(r.bytes or 0),
     }

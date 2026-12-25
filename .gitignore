@@ -9,7 +9,6 @@ dist/
 site/
 .env
 /config/
-uv.lock
 deploy.conf
 dumps/
 

@@ -369,3 +369,62 @@ async def test_folder_copies_endpoint(tree_lib):
         assert body["files"] == body["copied"] + body["only_here"] + body["not_compared"] > 0
         assert (await c.get(url, params={"path": "../x"})).status_code == 422
         assert (await c.get(f"{BASE}/{uuid.uuid4()}/folder-copies")).status_code == 404
+
+
+async def test_missing_files_are_marked_and_counted(wired):
+    lib = await _mk_lib(wired["maker"])
+    for path, status in (
+        ("TV/a.mkv", "active"), ("TV/gone.mkv", "missing"), ("TV/S1/gone2.mkv", "missing"),
+        ("Old/gone3.mkv", "missing"), ("Old/deep/gone4.mkv", "missing"), ("Oldest/b.mkv", "active"),
+    ):
+        await _mk_item(wired["maker"], lib, path, status=status)
+    root = (await _tree(wired["app"], lib)).json()
+    assert [(f["name"], f["item_count"], f["missing_count"]) for f in root["folders"]] == [
+        ("Old", 2, 2), ("Oldest", 1, 0), ("TV", 3, 2),
+    ]
+    assert root["missing_items"] == 0
+    tv = (await _tree(wired["app"], lib, "TV")).json()
+    assert [(i["filename"], i["status"]) for i in tv["items"]] == [
+        ("a.mkv", "active"), ("gone.mkv", "missing"),
+    ]
+    assert tv["items"][0]["mtime"]
+    assert (tv["total_items"], tv["missing_items"]) == (2, 1)
+
+
+async def test_counting_missing_files_reads_the_small_index(wired):
+    from filearr import folders
+
+    lib = await _mk_lib(wired["maker"])
+    async with wired["engine"].begin() as conn:
+        await conn.execute(
+            text(
+                "INSERT INTO items (library_id, path, rel_path, filename, size, mtime, status)"
+                " SELECT :l, g::text, (g % 50) || '/' || g, g::text, 1, now(),"
+                " (CASE WHEN g % 100 = 0 THEN 'missing' ELSE 'active' END)::item_status"
+                " FROM generate_series(1, 5000) g"
+            ),
+            {"l": lib},
+        )
+        await conn.execute(text("ANALYZE items"))
+        plan = "\n".join(
+            r[0]
+            for r in await conn.execute(
+                text(
+                    f"EXPLAIN SELECT count(*) FROM items WHERE library_id = :l"
+                    f" AND {folders.MISSING} AND rel_path ~>=~ '7/' AND rel_path ~<~ '70'"
+                ),
+                {"l": lib},
+            )
+        )
+        assert "ix_items_missing_path" in plan, plan
+
+
+@pytest.mark.parametrize("name", ["Trip ", " Trip", "a\\b", "A: Film", "50% off", "it's"])
+async def test_a_folder_is_opened_by_its_exact_name(wired, name):
+    lib = await _mk_lib(wired["maker"])
+    await _mk_item(wired["maker"], lib, f"{name}/right.mkv")
+    await _mk_item(wired["maker"], lib, "Trip/wrong.mkv")
+    await _mk_item(wired["maker"], lib, "a/b/wrong.mkv")
+    r = await _tree(wired["app"], lib, name)
+    assert r.status_code == 200, r.text
+    assert [i["filename"] for i in r.json()["items"]] == ["right.mkv"]

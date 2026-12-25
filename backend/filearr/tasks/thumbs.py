@@ -232,9 +232,9 @@ async def generate_and_store(
     # DiskGuardError here propagates out of thumb_item (the job fails with the
     # unambiguous 'disk_full_guard' token, no retry loop) and is caught by the
     # serve path (rendered as a 404, never a 500). Cheap: cached statvfs (~5s).
-    diskguard.guard_write(th.thumbs_root(settings), settings)
+    await diskguard.guard_write_async(th.thumbs_root(settings), settings)
     try:
-        _atomic_write(path, tb.data)
+        await asyncio.to_thread(_atomic_write, path, tb.data)
     except OSError:
         log.warning("thumb write failed for item %s tier %s", item.id, tier)
         return None
@@ -313,8 +313,8 @@ async def store_agent_thumb(
     if not file_exists:
         # Fail-closed on the critical low-space floor (same FIX-11 guard as
         # generate_and_store): raises DiskGuardError, caught by the endpoint.
-        diskguard.guard_write(th.thumbs_root(settings), settings)
-        _atomic_write(path, data)
+        await diskguard.guard_write_async(th.thumbs_root(settings), settings)
+        await asyncio.to_thread(_atomic_write, path, data)
 
     created = row is None or not file_exists
     if row is None:
@@ -519,7 +519,7 @@ async def _lru_evict_to_target(settings, root: str, target_free_bytes: int):
     evicted = 0
     freed = 0
     try:
-        if diskguard.disk_status(root)["free"] >= target_free_bytes:
+        if (await asyncio.to_thread(diskguard.disk_status, root))["free"] >= target_free_bytes:
             return 0, 0
     except OSError:
         return 0, 0
@@ -545,7 +545,8 @@ async def _lru_evict_to_target(settings, root: str, target_free_bytes: int):
             # Recheck headroom periodically so we stop as soon as the target is met.
             if (i + 1) % 200 == 0:
                 try:
-                    if diskguard.disk_status(root)["free"] >= target_free_bytes:
+                    now = await asyncio.to_thread(diskguard.disk_status, root)
+                    if now["free"] >= target_free_bytes:
                         break
                 except OSError:
                     break

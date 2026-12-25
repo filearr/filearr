@@ -98,11 +98,13 @@ you do NOT need a Meili or thumbnail backup.
    docker compose exec -T postgres pg_isready -U filearr   # wait for ready
    ```
 
-2. **Restore the dump** into the (empty) database. `--clean --if-exists` makes it
-   safe to re-run over an existing schema:
+2. **Restore the dump** into a new, empty database. This deletes what is in it now;
+   loading over a database of a newer version would leave a mixture of both:
    ```bash
+   docker compose exec -T postgres dropdb -U filearr --if-exists --force filearr
+   docker compose exec -T postgres createdb -U filearr filearr
    docker compose exec -T postgres \
-     pg_restore -U filearr -d filearr --clean --if-exists --no-owner \
+     pg_restore -U filearr -d filearr --no-owner --exit-on-error \
      < filearr-YYYYmmddTHHMMSSZ.dump
    ```
 

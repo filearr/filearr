@@ -306,6 +306,7 @@ async def detect_moves(
         s.path_scope = rbac.path_to_ltree(d.rel_path, library_id=s.library_id)
         retyped = _take_file_facts(s, d)
         s.status = d.status  # active
+        s.deleted_at = s.missing_since = None
         s.last_seen = now
         if moved_out is not None:
             # survivor now carries the NEW rel_path; duplicate is about to be gone.
@@ -435,6 +436,10 @@ async def detect_cross_library_moves(
         if k is not None:
             tomb_buckets.setdefault(k, []).append(t)
 
+    alike: dict[tuple[str, int], list[Item]] = {}
+    for n in hashed:
+        alike.setdefault((n.quick_hash, n.size), []).append(n)
+
     plans: list[MovePlan] = []
     claimed: set = set()
     for n in hashed:
@@ -447,7 +452,9 @@ async def detect_cross_library_moves(
             stats["cross_move_ambiguous"] += 1
             continue
         c = confirmed[0]
-        rivals = [m for m in hashed if m is not n and _match(c, m) is True]
+        # Only among equals: all against all took hours for a large folder.
+        same = alike[(n.quick_hash, n.size)]
+        rivals = [m for m in same if m is not n and _match(c, m) is True]
         if rivals:
             stats["cross_move_ambiguous"] += 1
             continue
@@ -478,7 +485,7 @@ async def detect_cross_library_moves(
         _take_file_facts(s, d)
         s.status = ItemStatus.active
         s.last_seen = now
-        s.deleted_at = None
+        s.deleted_at = s.missing_since = None
     await session.flush()
 
     stats["cross_moved"] = len(plans)

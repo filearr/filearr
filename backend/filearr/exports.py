@@ -199,7 +199,7 @@ async def run_export(session: AsyncSession, export_id: uuid.UUID, settings) -> d
 
     try:
         os.makedirs(directory, exist_ok=True)
-        diskguard.guard_write(directory, settings)  # FIX-11 fail-closed
+        await diskguard.guard_write_async(directory, settings, stale_ok=False)  # FIX-11 fail-closed
         if export.triggered_by == "schedule":
             # Never ``params["scope"]``: a schedule's params come from the client.
             scope = await owner_scope_clause(session, export.owner_principal, settings)

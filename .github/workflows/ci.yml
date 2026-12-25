@@ -95,10 +95,12 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          # As in the Dockerfile; another uv may want another lock file.
+          version: "0.14.0"
           enable-cache: true
 
       - name: Sync dependencies (incl. dev group)
-        run: uv sync --dev
+        run: uv sync --locked --dev
 
       - name: Ruff (lint gate)
         run: uv run ruff check .
@@ -196,11 +198,13 @@ jobs:
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          # As in the Dockerfile; another uv may want another lock file.
+          version: "0.14.0"
           enable-cache: true
 
       - name: Backend dependencies
         working-directory: backend
-        run: uv sync
+        run: uv sync --locked
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -304,10 +308,12 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          # As in the Dockerfile; another uv may want another lock file.
+          version: "0.14.0"
           enable-cache: true
 
       - name: Sync dependencies
-        run: uv sync --dev
+        run: uv sync --locked --dev
 
       - name: Upgrade DB to head
         run: uv run alembic upgrade head

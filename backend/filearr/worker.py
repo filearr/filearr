@@ -167,6 +167,8 @@ AGE_NET_EXEMPT_TASKS: tuple[str, ...] = (
     "filearr.worker.rehash_library",
     "filearr.worker.sync_directory",
     "filearr.worker.verify_files",  # reads for FILEARR_VERIFY_HOURS
+    "filearr.tasks.embed.embed_missing",  # after an upgrade: moves all old vectors once
+    "filearr.worker.report_results",  # several reports, each over the whole catalog
     "filearr.worker.folder_copies",  # one pass over all files in the database
     "filearr.worker.similar_photos",  # reads for FILEARR_SIMILAR_PHOTOS_MINUTES
 )
@@ -950,7 +952,7 @@ async def purge_recycle_bin(timestamp: int) -> int:
     from sqlalchemy import and_, delete, or_, select
 
     from filearr.db import SessionLocal
-    from filearr.models import Agent, Item, ItemStatus
+    from filearr.models import Agent, Item, ItemStatus, Removal
     from filearr.search import delete_docs
 
     cutoff = datetime.now(UTC) - timedelta(days=get_settings().recycle_retention_days)
@@ -973,12 +975,27 @@ async def purge_recycle_bin(timestamp: int) -> int:
             )
         )
         ids = [str(i) for (i,) in rows]
+        purged = 0
         for at in range(0, len(ids), PURGE_CHUNK):
             part = ids[at : at + PURGE_CHUNK]
-            await session.execute(delete(Item).where(Item.id.in_(part)))
+            # Asked again here: a file can have come back, or somebody undone the
+            # removal, since the list was made.
+            gone = await session.scalars(
+                delete(Item)
+                .where(
+                    Item.id.in_(part), Item.status == ItemStatus.trashed, Item.deleted_at < cutoff
+                )
+                .returning(Item.id)
+            )
+            deleted = [str(i) for i in gone]
             await session.commit()
-            await delete_docs(part)
-    return len(ids)
+            purged += len(deleted)
+            if deleted:
+                await delete_docs(deleted)
+        # Nothing of these can be undone any more.
+        await session.execute(delete(Removal).where(Removal.removed_at < cutoff))
+        await session.commit()
+    return purged
 
 
 # --- P4-T9: ItemVersion audit-retention purge ------------------------------
@@ -1546,6 +1563,21 @@ async def folder_copies(timestamp: int) -> dict:
     if await maintmode.is_active_standalone():
         return {"status": "skipped", "reason": "maintenance_mode"}
     return await fc.run()
+
+
+@proc_app.task(
+    queue="maintenance",
+    name="filearr.worker.report_results",
+    queueing_lock="report-results",
+    lock="report-results",
+)
+async def report_results(timestamp: int) -> dict:
+    """Work the stored reports out again (``filearr.report_store``)."""
+    from filearr import maintmode, report_store
+
+    if await maintmode.is_active_standalone():
+        return {"status": "skipped", "reason": "maintenance_mode"}
+    return await report_store.refresh_stored()
 
 
 @proc_app.task(

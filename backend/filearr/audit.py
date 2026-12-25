@@ -159,6 +159,8 @@ SCAN_TARGETED = "scan_targeted"
 # Sonarr/Radarr/Lidarr connections: admin changes only, not the messages received.
 CHANGE_WARNING_CHECKED = "change_warning_checked"
 DAMAGED_FILES_CHECKED = "damaged_files_checked"
+MISSING_REMOVED = "missing_removed"
+MISSING_REMOVAL_UNDONE = "missing_removal_undone"
 IMPORT_CONNECTION_CREATED = "import_connection_created"
 IMPORT_CONNECTION_UPDATED = "import_connection_updated"
 IMPORT_CONNECTION_KEY_REPLACED = "import_connection_key_replaced"

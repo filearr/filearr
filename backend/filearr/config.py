@@ -718,6 +718,10 @@ class Settings(BaseSettings):
     # iteration for a very frequent expression after a long outage. 48h covers
     # hourly/daily comfortably. See schedule.due_occurrence.
     scan_schedule_max_catchup_minutes: int = 2880
+    # The zone the built-in times of maintenance tasks are read in ("0 1 * * *" = 01:00
+    # there), e.g. Europe/Berlin. Empty: the container's TZ, else UTC. Library scan
+    # times are stored in UTC and do not depend on it.
+    timezone: str | None = None
     # Reaper requeue budget for a stalled NON-scan doing job (FIX-8): the reaper
     # requeues an orphaned job (worker died) back to todo, but a job whose worker
     # keeps dying (e.g. an OOM loop) would otherwise be requeued unboundedly --
@@ -1147,6 +1151,10 @@ class Settings(BaseSettings):
     # dump filling a disk is worse than no dump, so operators opt in by setting
     # a cron on the Jobs page.
     backup_keep: int = 7
+    # The search vectors in the backup. Without them it is much smaller, and after a
+    # restore the worker makes them again: days for a million files, while the keyword
+    # search works at once.
+    backup_vectors: bool = False
 
     # --- P11-T5/T9/T11: background report exports + scheduled delivery -------
     # Async report/export jobs stream to a diskguarded staging file under

@@ -102,6 +102,7 @@ def episodes(params, scope_clause=None):
         select(
             f.c.library_id, f.c.library,
             func.coalesce(func.nullif(folder, ""), prefix).label("show"),
+            func.nullif(folder, "").label("folder"),
             _int(func.coalesce(f.c.a[1], f.c.b[1])).label("season"),
             first.label("first"),
             case((last - first <= _MAX_SPAN, last), else_=first).label("last"),
@@ -117,6 +118,7 @@ def episodes(params, scope_clause=None):
             func.min(e.c.library).label("library"),
             func.lower(e.c.show).label("show_key"),
             func.min(e.c.show).label("show"),
+            func.min(e.c.folder).label("folder"),
             e.c.season,
             func.array_agg(n.c.n.distinct()).label("present"),
             func.count(n.c.n.distinct()).label("have"),
@@ -153,7 +155,9 @@ def episode_row(r: Any) -> dict:
     missing = _absent(r.start, r.highest, r.present)
     seasons = range(r.before + 1, r.season) if r.season < _YEAR_SEASON else []
     return {
+        "library_id": str(r.library_id),
         "library": r.library,
+        "folder": r.folder or "/",
         "show": r.show,
         "season": r.season,
         "have": r.have,
@@ -187,6 +191,7 @@ def tracks(params, scope_clause=None):
     highest = func.max(t.c.n)
     return (
         select(
+            t.c.library_id,
             func.min(t.c.library).label("library"),
             t.c.dir.label("album"),
             t.c.disc,
@@ -205,7 +210,9 @@ def tracks(params, scope_clause=None):
 def track_row(r: Any) -> dict:
     missing = _absent(1, r.highest, r.present)
     return {
+        "library_id": str(r.library_id),
         "library": r.library,
+        "folder": r.album,
         "album": r.album,
         "disc": r.disc,
         "have": r.have,

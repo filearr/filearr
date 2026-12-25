@@ -36,7 +36,7 @@ jobs:
           python-version: "3.13"
 
       - name: Install MkDocs Material
-        run: pip install mkdocs-material
+        run: pip install mkdocs-material==9.8.3
 
       # Pinned, integrity-checked mermaid served from the site itself (no
       # unpkg); see scripts/docs_mermaid.py. Same steps as the Dockerfile.

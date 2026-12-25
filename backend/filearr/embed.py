@@ -447,20 +447,9 @@ def embed_source_from_item(item: Any) -> dict[str, Any]:
     }
 
 
-def has_current_embedding(meta: Mapping[str, Any], cfg: EmbedderConfig) -> bool:
-    """True when ``meta`` carries a vector whose stored fingerprint matches ``cfg``
-    (i.e. the current embedder produced it). A mismatch means the model changed
-    (drift) — the vector must be regenerated and is meanwhile omitted from the
-    projection. A missing vector/fingerprint is simply "not embedded yet"."""
-    emb = meta.get(EMBEDDING_KEY)
-    fp = meta.get(FINGERPRINT_KEY)
-    return isinstance(emb, list) and bool(emb) and fp == embedder_fingerprint(cfg)
-
-
 def strip_embedding(meta: dict[str, Any]) -> dict[str, Any]:
-    """Return ``meta`` without the internal embedding keys — used by the item API
-    so a raw-metadata response never ships the ~1.5 KB vector (or its fp) to a
-    client. Non-mutating (like ``exif.strip_gps``)."""
+    """Return ``meta`` without the embedding keys of older versions, which
+    ``filearr.vectors`` has not moved to their own table yet. Non-mutating."""
     if EMBEDDING_KEY not in meta and FINGERPRINT_KEY not in meta:
         return meta
     return {k: v for k, v in meta.items() if k not in (EMBEDDING_KEY, FINGERPRINT_KEY)}

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { cachedLibraries } from "./configCache";
-  import { fmtBytes } from "./format";
+  import { fmtBytes, fmtDateTime, relTime } from "./format";
   import { onDestroy, onMount } from "svelte";
   import { latest } from "./latest";
   import { reportQuery } from "./reportQuery";
@@ -14,6 +14,8 @@
   import {
     listReports,
     runReport,
+    keepReportRow,
+    canWrite,
     downloadReport,
     enqueueReportExport,
     EXPORT_FORMATS,
@@ -21,6 +23,7 @@
     type ReportMeta,
     type ReportPage,
     type ReportRunOpts,
+    type RowKeep,
     type Library,
     errorStatus,
     errorMessage,
@@ -144,7 +147,7 @@
       if (h) location.hash = encodeSearchHash({ hash: h });
     } else if (selected.row_link === "browse") {
       if (row.library_id && row.folder)
-        gotoBrowse(String(row.library_id), String(row.folder));
+        gotoBrowse(String(row.library_id), row.folder === "/" ? "" : String(row.folder));
     }
   }
 
@@ -152,6 +155,8 @@
     selected = r;
     offset = 0;
     showAllColumns = false;
+    showKept = false;
+    keepError = "";
     // Every report starts in the table: the treemap is an opt-in lens, and
     // landing in it would hide the columns the report actually documents.
     viewMode = "table";
@@ -175,14 +180,32 @@
   );
   onDestroy(() => reportLoader.cancel());
 
-  async function load() {
+  // Rows somebody chose to keep are left out unless asked for.
+  let showKept = $state(false);
+  let keepError = $state("");
+  const mayKeep = $derived(!!page?.can_keep && (authDisabled || canWrite(me)));
+
+  async function setKept(row: Record<string, unknown>, kept: boolean) {
+    if (!selected) return;
+    keepError = "";
+    try {
+      await keepReportRow(selected.id, row.keep as RowKeep, kept);
+      // The last row of a page went: step back to one that has rows.
+      if (kept && !showKept && page?.count === 1 && offset > 0) offset = Math.max(0, offset - pageSize);
+      await load();
+    } catch (e) {
+      keepError = errorMessage(e, { verb: "change this" });
+    }
+  }
+
+  async function load(fresh = false) {
     if (!selected) return;
     error = "";
     loading = true;
     try {
       const r = await reportLoader.run(
         selected.id,
-        reportQuery(selected, { mode: "page", offset, ...filter }),
+        { ...reportQuery(selected, { mode: "page", offset, ...filter }), fresh, showKept },
       );
       if (r === undefined) return;
       page = r;
@@ -301,7 +324,7 @@
       label: c,
       align: (BYTE_COLUMNS.has(c) ? "right" : "left") as "left" | "right",
     })),
-    ...(rowActionLabel() ? [{ key: "__action", label: "Actions", align: "right" as const, cell: actionCell }] : []),
+    ...(rowActionLabel() || mayKeep ? [{ key: "__action", label: "Actions", align: "right" as const, cell: actionCell }] : []),
   ]);
   // B40: rows keyed by `item_id` when the page has one per row (item reports);
   // aggregate rows carry no id, so they fall back to their index in the page.
@@ -315,9 +338,21 @@
 </script>
 
 {#snippet actionCell(row: Record<string, unknown>)}
-  <Button size="sm" onclick={() => activateRow(row)} disabled={rowActionDisabled(row)}>
-    {rowActionLabel()}
-  </Button>
+  <div class="flex justify-end gap-1">
+    {#if mayKeep}
+      {@const kept = (row.keep as RowKeep).kept}
+      <Button
+        size="sm"
+        variant="ghost"
+        title={kept ? "Show this row again" : "This is fine as it is: leave it out of this report until something about it changes"}
+        onclick={() => setKept(row, !kept)}>{kept ? "Stop keeping" : "Keep"}</Button>
+    {/if}
+    {#if rowActionLabel()}
+      <Button size="sm" onclick={() => activateRow(row)} disabled={rowActionDisabled(row)}>
+        {rowActionLabel()}
+      </Button>
+    {/if}
+  </div>
 {/snippet}
 
 <div class="grid grid-cols-1 gap-6 lg:grid-cols-[20rem_1fr]">
@@ -489,6 +524,23 @@
              filter and exports above stay exactly as they were. -->
         <FolderTreemap libraryId={selected.supports_library ? library : ""} />
       {:else}
+        {#if keepError}
+          <Alert tone="danger" class="mb-3" onDismiss={() => (keepError = "")}>{keepError}</Alert>
+        {/if}
+        {#if page && (page.computed_at || page.kept > 0)}
+          <div class="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted">
+            {#if page.computed_at}
+              <span title={fmtDateTime(page.computed_at)}>Worked out {relTime(page.computed_at)}.</span>
+              <Button size="sm" disabled={loading} onclick={() => { offset = 0; void load(true); }}>Work it out again</Button>
+            {/if}
+            {#if page.kept > 0}
+              <Checkbox
+                size="sm"
+                label={`Show ${page.kept.toLocaleString()} kept ${page.kept === 1 ? "row" : "rows"}`}
+                bind:checked={() => showKept, (v) => { showKept = v; offset = 0; void load(); }} />
+            {/if}
+          </div>
+        {/if}
         <DataTable
           caption="{selected.title} results"
           captionHidden
@@ -498,7 +550,7 @@
           accessor={(row, k) => cell(row, k)}
           {loading}
           error={error || null}
-          onRetry={load}
+          onRetry={() => load()}
           emptyMessage="No rows. Change the library filter or threshold, or pick another report." />
 
         {#if page}

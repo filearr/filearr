@@ -22,6 +22,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -252,7 +253,7 @@ async def check_scans(session: AsyncSession, now: datetime) -> Check:
 
 async def check_changes(session: AsyncSession, now: datetime) -> Check:
     from filearr.change_watch import describe
-    from filearr.models import ChangeWarning, Library
+    from filearr.models import ChangeWarning, Item, ItemStatus, Library
 
     rows = (
         await session.execute(
@@ -273,8 +274,24 @@ async def check_changes(session: AsyncSession, now: datetime) -> Check:
         for w, name in rows
     ]
     summary = "Waiting for someone to look." if found else "No scan found very many at once."
+    # Not a warning: whether to remove them is a decision, and it can wait.
+    gone = await session.scalar(
+        select(func.count()).where(
+            Item.status == ItemStatus.missing,
+            Item.sidecar_of.is_(None),
+            Item.missing_since < now - LONG_MISSING,
+        )
+    )
+    if gone:
+        summary += (
+            f" {_n(gone, 'file has', 'files have')} been missing for over "
+            f"{LONG_MISSING.days} days; Browse can remove them from the catalog."
+        )
     return Check("changes", "Unusual changes", summary, found)
 
+
+#: Missing for longer than this: probably gone for good.
+LONG_MISSING = timedelta(days=30)
 
 #: Paths shown per library on the Health page.
 DAMAGE_EXAMPLES = 5
@@ -532,17 +549,21 @@ async def check_backups(session: AsyncSession, now: datetime) -> Check:
                 )
             ],
         )
-    cron = next(
+    task = next(
         (
-            t["cron"]
+            t
             for t in await maintenance_status(session)
             if t["key"] == "backup_now" and t["enabled"]
         ),
         None,
     )
+    cron = task and task["cron"]
     found: list[Finding] = []
-    missed = cron and due_occurrence(
-        cron, now - SCHEDULE_GRACE, newest, max_catchup_minutes=31 * 24 * 60
+    missed = cron and not task["settling"] and due_occurrence(
+        cron, now - SCHEDULE_GRACE,
+        # A time that was changed since then was not missed before the change.
+        max(newest, task["changed_at"] or newest), max_catchup_minutes=31 * 24 * 60,
+        tz=ZoneInfo(task["timezone"]),
     )
     if missed:
         found.append(

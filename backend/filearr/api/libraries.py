@@ -1,16 +1,18 @@
 import logging
 import os
+import re
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from pydantic import AwareDatetime, BaseModel, Field
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import func, literal, select, text, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from filearr import audit, share_map
+from filearr import audit, missing_files, report_store, share_map
 from filearr.api.scan_paths import _normalize_rel_path
 from filearr.config import get_settings
 from filearr.db import get_session
@@ -22,6 +24,7 @@ from filearr.models import (
     ItemStatus,
     Library,
     PathGrant,
+    Removal,
     ScanPath,
     ScanRun,
 )
@@ -108,14 +111,15 @@ def _normalize_browse_path(rel: str | None) -> str:
     is interpolated into a LIKE prefix."""
     if rel is None:
         return ""
-    raw = rel.strip()
-    if "\x00" in raw:
+    # Exactly the name on the disk: "Trip " and "a\\b" are other folders than "Trip"
+    # and "a/b", and the missing files of the folder asked for may be removed.
+    if "\x00" in rel:
         raise HTTPException(422, "path must not contain NUL")
-    if raw.startswith("/") or raw.startswith("\\"):
+    if rel.startswith(("/", "\\")):
         raise HTTPException(422, "path must be relative, not absolute")
-    if len(raw) >= 2 and raw[1] == ":":
+    if re.match(r"[A-Za-z]:([\\/]|$)", rel):
         raise HTTPException(422, "path must be relative, not a drive path")
-    norm = raw.replace("\\", "/").strip("/")
+    norm = rel.strip("/")
     if norm == "":
         return ""
     for seg in norm.split("/"):
@@ -413,6 +417,7 @@ async def create_library(body: LibraryIn, session: AsyncSession = Depends(get_se
     session.add(library)
     await _commit_unique_name(session, body.name)
     await session.refresh(library)
+    await report_store.forget(session)  # it is not in the stored rows
     return _library_out(library)
 
 
@@ -472,11 +477,14 @@ async def update_library(
     # R8: remember the pre-patch GPS exposure so a CHANGE can trigger the
     # re-projection below. Read before the setattr loop — afterwards it is gone.
     gps_was = bool(library.expose_gps)
+    name_was = library.name
 
     for key, value in fields.items():
         setattr(library, key, value)
     await _commit_unique_name(session, library.name)
     await session.refresh(library)
+    if library.name != name_was:
+        await report_store.forget(session)  # the stored rows carry the old name
 
     # R8 — the ``expose_gps`` flip must reach the search index, in BOTH directions.
     #
@@ -555,7 +563,7 @@ async def browse_tree(
     folders, folders_total = await folder_sql.subfolders(
         session, library_id, norm, scope, limit=_TREE_FOLDER_CAP, offset=folders_offset
     )
-    total_items, item_rows = await folder_sql.files_in(
+    total_items, missing_items, item_rows = await folder_sql.files_in(
         session, library_id, norm, scope, limit=limit, offset=offset
     )
     items = [
@@ -568,6 +576,8 @@ async def browse_tree(
             "size": r.size,
             "title": r.title,
             "year": r.year,
+            "status": r.status,
+            "mtime": r.mtime,
         }
         for r in item_rows
     ]
@@ -581,6 +591,7 @@ async def browse_tree(
         "folders_offset": folders_offset,
         "items": items,
         "total_items": total_items,
+        "missing_items": missing_items,
     }
 
 
@@ -755,6 +766,93 @@ async def _get_library(session: AsyncSession, library_id: uuid.UUID) -> Library:
     if library is None:
         raise HTTPException(404, "Library not found")
     return library
+
+
+class MissingFolderIn(BaseModel):
+    path: str = Field(default="", max_length=4096, description="'' = the whole library")
+    seen_at: AwareDatetime = Field(description="``seen_at`` of the preview that was agreed to.")
+
+
+def _removal_out(r) -> dict:
+    return {
+        "id": str(r.id), "folder": r.folder, "files": r.files, "bytes": r.bytes,
+        "removed_at": r.removed_at,
+        "deleted_after": r.removed_at + timedelta(days=get_settings().recycle_retention_days),
+    }
+
+
+@router.get("/{library_id}/missing", dependencies=[Depends(require_scope("admin"))])
+async def missing_preview(
+    library_id: uuid.UUID,
+    path: str = Query(default=""),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """The files of a folder that are gone from the disk, for the question before
+    they are removed from the catalog; and the removals that can still be undone."""
+    await _get_library(session, library_id)
+    found = await missing_files.preview(session, library_id, _normalize_browse_path(path))
+    done = await missing_files.removals(session, library_id)
+    return {**found, "removals": [_removal_out(r) for r in done]}
+
+
+@router.post(
+    "/{library_id}/missing/remove",
+    dependencies=[Depends(require_scope("admin"))],
+)
+async def missing_remove(
+    library_id: uuid.UUID,
+    body: MissingFolderIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Remove the entries of a folder's missing files from the catalog. No file is
+    touched; it can be undone until the purge. Only files the preview counted: missing for
+    a day or longer when it was made. 409 while a warning about unusual changes is open."""
+    await _get_library(session, library_id)
+    folder = _normalize_browse_path(body.path)
+    try:
+        row = await missing_files.remove(
+            session, library_id, folder, getattr(request.state, "actor", None), body.seen_at
+        )
+    except missing_files.WarningOpen as exc:
+        raise HTTPException(
+            409,
+            "a warning about unusual changes is open for this library: look at it on the "
+            "Health page first",
+        ) from exc
+    except missing_files.NothingLeft as exc:
+        raise HTTPException(409, "no file is missing here (any more)") from exc
+    out = _removal_out(row)
+    await report_store.forget(session, "vanished_files", "library_health")
+    await audit.emit(
+        audit.MISSING_REMOVED, request=request,
+        details={"library_id": str(library_id), "folder": folder, "files": out["files"]},
+    )
+    return out
+
+
+@router.post(
+    "/{library_id}/removals/{removal_id}/undo",
+    dependencies=[Depends(require_scope("admin"))],
+)
+async def removal_undo(
+    library_id: uuid.UUID,
+    removal_id: uuid.UUID,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Bring the entries of a removal back, as missing files."""
+    row = await session.get(Removal, removal_id, with_for_update=True)
+    if row is None or row.library_id != library_id:
+        raise HTTPException(404, "removal not found")
+    folder = row.folder
+    files = await missing_files.restore(session, row)
+    await report_store.forget(session, "vanished_files", "library_health")
+    await audit.emit(
+        audit.MISSING_REMOVAL_UNDONE, request=request,
+        details={"library_id": str(library_id), "folder": folder, "files": files},
+    )
+    return {"files": files}
 
 
 @router.get(
