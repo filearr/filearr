@@ -214,7 +214,9 @@ script does, and the path for a box with no internet.
   Same share, same files — just the path that bypasses FUSE. (On 6.12+ a
   cache-only "exclusive" appdata share makes `/mnt/user` equivalent; the
   `/mnt/cache` default is simply correct everywhere.) The `filearr` container's
-  `/config` (thumbnails/caches) is lock-insensitive and stays on `/mnt/user`.
+  `/config` (thumbnails/caches) is lock-insensitive, so `/mnt/user` is safe, but
+  make sure its files are on an NVMe or SSD pool; see "Keep thumbnails on the
+  NVMe pool" in the manual's Unraid page.
 - Port 5432/7700 mappings are intentionally unmapped by default; on the shared
   `filearr` network the stack talks internally and nothing reaches the LAN. That
   guarantee does **not** hold under the fully bridged option — a container with

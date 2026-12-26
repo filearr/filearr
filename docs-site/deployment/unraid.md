@@ -679,7 +679,7 @@ index sync, purge). One container, because its Post Arguments say `all`.
 | Field | Required | Default | Notes |
 |---|---|---|---|
 | WebUI Port | required | `8484` | Container port 8000. |
-| Config | required | `/mnt/user/appdata/filearr` | Thumbnails, caches, exports, backups. See [slow answers from `/mnt/user`](#slow-user-share). |
+| Config | required | `/mnt/user/appdata/filearr` | Thumbnails, caches, exports, backups. Should be [on the NVMe pool](#slow-user-share). |
 | Media | required | `/mnt/user/data/media` (ro) | Read-only. Library paths you create later are *in-container* paths under this mapping. |
 | Database URL | required | `postgresql+psycopg://filearr:…@filearr-postgres:5432/filearr` | Password must match step 1. |
 | Procrastinate DSN | required | `postgresql://filearr:…@filearr-postgres:5432/filearr` | Same database, no driver prefix. |
@@ -1185,21 +1185,43 @@ Safe to skip — the thumbnail pipeline probes for the render node once and fall
 back to software decoding with zero failed attempts when it is absent.
 
 
-## Slow answers from `/mnt/user` {#slow-user-share}
+## Keep thumbnails on the NVMe pool {#slow-user-share}
 
-If the log says `/config/thumbnails took 25 s to say how much space is free`, ask the server
-itself, after it has been idle for a while:
+Make sure `/config`, which holds the thumbnails, is on a fast pool (NVMe or SSD) and not on
+array disks. Thumbnails are many small files that search results and Browse read all the time.
+On the array they load slowly and wake sleeping disks.
+
+**See where they are now.** In the Unraid terminal:
 
 ```bash
-time stat -f /mnt/user/appdata/filearr
-time stat -f /mnt/cache/appdata/filearr
+ls -d /mnt/*/appdata/filearr/thumbnails
 ```
 
-When only the first one is slow, `/config` is better off on the pool. Check that the pool has
-room: the nightly backups are in there too. Then stop the `filearr` container, make sure all
-files of the folder are on the pool (set the share to use the pool only and run the mover), and
-change **Config** in the template to `/mnt/cache/appdata/filearr`. The console works either way;
-it uses the last known number while it waits.
+- `/mnt/user/...` is always listed. It is the combined view, not a place.
+- `/mnt/<pool>/...`: files are on that pool. **Main** shows which drives the pool has.
+- `/mnt/disk1/...`, `/mnt/disk2/...`: files are on the array and should move.
+
+**Check for slow answers.** The log may say `/config/thumbnails took 25 s to say how much space
+is free`. Ask the server itself after it has been idle for an hour, the pool first, because
+the second command may wake the disks:
+
+```bash
+time stat -f /mnt/cache/appdata/filearr
+time stat -f /mnt/user/appdata/filearr
+```
+
+When only the second one is slow, use the pool path, even if all files are on the pool already.
+
+**Move them.** Use your pool's name if it is not `cache`.
+
+1. Check that the pool has room: exports and the nightly backups are in `/config` too.
+2. Stop the `filearr` container.
+3. Set the `appdata` share to keep its files on the pool, and run the mover.
+4. Run the `ls` command again. No `/mnt/disk...` line may be left.
+5. Change **Config** in the template to `/mnt/cache/appdata/filearr` and start the container.
+
+Do not skip step 4: files left on the array are not visible through the pool path. The console
+works either way; it uses the last known number while it waits for a slow disk.
 
 ## Backup and restore {#backup-and-restore}
 
@@ -1309,7 +1331,7 @@ the Filearr stack deliberately splits them:
 
 | Container | Appdata path | Why |
 |---|---|---|
-| `filearr` | `/mnt/user/appdata/filearr` | `/config` holds no database, so the FUSE path is safe. If it is slow, see [below](#slow-user-share) |
+| `filearr` | `/mnt/user/appdata/filearr` | `/config` holds no database, so the FUSE path is safe. Its files belong [on the NVMe pool](#slow-user-share) |
 | `filearr-postgres`, `filearr-meilisearch`, `filearr-stepca` | `/mnt/cache/appdata/...` | direct pool path — `/mnt/user`'s shfs layer has unreliable file locking/mmap, the classic Unraid cause of database corruption |
 
 A plugin configuration that only sweeps `/mnt/user/appdata` therefore backs up
