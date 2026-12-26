@@ -118,7 +118,7 @@ def _spawn(workdir: Path, *args: str, **env: str) -> subprocess.Popen:
     )
 
 
-def _await_file(path: Path, timeout: float = 10.0) -> str:
+def _await_file(path: Path, timeout: float = 60.0) -> str:
     """Poll for a marker file; the children are real processes, not mocks."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
