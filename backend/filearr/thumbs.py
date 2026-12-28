@@ -570,90 +570,85 @@ def generate_video_thumb(
 # (bundled libpdfium is BSD-style) -- both AGPL-compatible, no copyleft
 # obligation, and the wheel BUNDLES the shared library so NO apt package is added
 # to the image (unlike libvips/poppler). Chosen over pdftoppm (GPL poppler-utils
-# CLI): in-process, no per-file subprocess spawn, cleaner license story
-# (research §"PDF/documents"). It parses UNTRUSTED, possibly hostile PDFs, so the
-# discipline mirrors the document extractor exactly:
+# CLI): cleaner license story (research §"PDF/documents"). It parses UNTRUSTED,
+# possibly hostile PDFs, so the discipline mirrors the document extractor exactly:
 #   * a source-BYTES gate BEFORE opening (reuse ``document_max_bytes``);
 #   * a render pixel budget so an absurd page box can't balloon the bitmap;
 #   * encrypted/password-protected, zero-page, and malformed PDFs all raise
 #     ``PdfiumError`` on load/render -- every path collapses to ``None`` (never a
 #     raise), exactly like the corrupt-video handling.
 #
-# Timeout note: pypdfium2 is IN-PROCESS (no subprocess to signal-kill). PDFium's
-# page-1 decode is bounded work -- there is no user-controlled loop to run away.
-# The sanity gate is therefore a SIZE + page-count check (source bytes <=
-# ``document_max_bytes``; document must load with >=1 page) rather than a
-# wall-clock signal, which would be unreliable against a C library holding the
-# GIL anyway. This matches the research ruling for the in-process PDF path.
+# Each PDF is drawn in a child process. PDFium must never be called from two threads
+# at once, not even for different files: thumbnails run in worker threads, and two PDFs
+# at the same moment corrupted memory and took the whole container down (live
+# 2026-12-28). A child also keeps a damaged PDF's crash to itself and can be stopped.
+
+
+def _drawn_by_child(
+    kind: str, src_path: str, limits: list[int], tier: int, settings
+) -> ThumbBytes | None:
+    """The thumbnail of a file that ``python -m filearr.thumbs <kind>`` draws as PNG.
+
+    ``None`` when the child found nothing to draw, crashed or ran out of time."""
+    try:
+        proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
+            [sys.executable, "-m", "filearr.thumbs", kind, src_path, *map(str, limits)],
+            capture_output=True,
+            timeout=settings.thumb_ffmpeg_timeout_s,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        log.warning("no thumbnail for %s: drawing it timed out", src_path)
+        return None
+    except Exception as exc:  # noqa: BLE001 - a thumbnail never fails its caller
+        log.warning("no thumbnail for %s: %s", src_path, exc)
+        return None
+    if proc.returncode < 0:
+        log.warning("no thumbnail for %s: drawing it crashed (signal %d)",
+                    src_path, -proc.returncode)
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    return generate_thumb_from_bytes(proc.stdout, tier, settings)
 
 
 def generate_pdf_thumb(src_path: str, tier: int, settings) -> ThumbBytes | None:
-    """Render page 1 of a PDF at ``src_path`` into a WebP thumbnail for ``tier``.
+    """A thumbnail of page 1 of the PDF at ``src_path``, drawn in a child process.
 
-    Renders the first page at a scale targeting the tier's longest edge (so the
-    intermediate bitmap is inherently small), converts RGB -> Pillow, then feeds
-    the SAME WebP quality-ladder every other source uses (one encoder, one
-    byte-cap policy). Returns ``None`` on ANY failure (oversized source, encrypted/
-    password-protected, zero-page, malformed, render error). Never raises.
+    Returns ``None`` on ANY failure (oversized source, encrypted, zero-page,
+    malformed, crash, timeout). Never raises.
     """
     # Source-bytes gate BEFORE the parser opens the file (mirrors the document
-    # extractor's ``document_max_bytes`` ceiling -- a huge/hostile PDF is rejected
-    # without materialising it). A missing/unstat-able file also short-circuits.
+    # extractor's ``document_max_bytes`` ceiling). A missing file also stops here.
     try:
         if os.path.getsize(src_path) > settings.document_max_bytes:
             return None
     except OSError:
         return None
+    limits = [spec_for(settings, tier).max_edge, settings.thumbnail_pdf_max_pixels]
+    return _drawn_by_child("pdf", src_path, limits, tier, settings)
 
+
+def _render_pdf(src_path: str, max_edge: int, max_pixels: int) -> bytes | None:
+    """Page 1 as PNG bytes. Child process only (see the note above)."""
     try:
         import pypdfium2 as pdfium
-    except Exception:  # pragma: no cover - pypdfium2 is a hard dep in the image
-        return None
 
-    pdf = None
-    try:
         # An encrypted/password PDF or a malformed file raises PdfiumError here.
-        pdf = pdfium.PdfDocument(src_path)
-        if len(pdf) < 1:  # defensive: pdfium already refuses a 0-page load
-            return None
-        page = pdf[0]
+        page = pdfium.PdfDocument(src_path)[0]
         w_pt, h_pt = page.get_size()
         longest = max(w_pt, h_pt)
         if longest <= 0:
             return None
-
-        spec = spec_for(settings, tier)
-        # Scale so the longest edge lands on the tier target (points -> pixels).
-        scale = spec.max_edge / longest
-        # Belt-and-braces render-buffer cap: never let the intermediate bitmap
-        # exceed the pixel budget (bounds memory on an absurd page box).
-        budget = settings.thumbnail_pdf_max_pixels
-        if (w_pt * scale) * (h_pt * scale) > budget:
-            scale = (budget / (w_pt * h_pt)) ** 0.5
-
-        bitmap = page.render(scale=scale)
-        pil = bitmap.to_pil()
-        try:
-            return _encode_webp_capped(
-                pil,
-                spec,
-                quality_floor=settings.thumbnail_quality_floor,
-                quality_step=settings.thumbnail_quality_step,
-            )
-        finally:
-            try:
-                pil.close()
-            except Exception:
-                pass
-    except Exception:
-        # PdfiumError (bad/encrypted/zero-page), decode error, anything -> no thumb.
+        # Scale so the longest edge lands on the tier target (points -> pixels),
+        # but never let the bitmap exceed the pixel budget (an absurd page box).
+        scale = max_edge / longest
+        if (w_pt * scale) * (h_pt * scale) > max_pixels:
+            scale = (max_pixels / (w_pt * h_pt)) ** 0.5
+        out = io.BytesIO()
+        page.render(scale=scale).to_pil().save(out, format="PNG", compress_level=1)
+        return out.getvalue()
+    except Exception:  # noqa: BLE001 - PdfiumError, zero pages, anything -> no thumb
         return None
-    finally:
-        if pdf is not None:
-            try:
-                pdf.close()
-            except Exception:
-                pass
 
 
 # --- 3D model preview (roadmap §20) ----------------------------------------- #
@@ -687,20 +682,9 @@ def generate_model3d_thumb(src_path: str, tier: int, settings) -> ThumbBytes | N
             from filearr.tasks.documents import guard_decompression
 
             guard_decompression(src_path, decompressed_max=settings.model3d_max_bytes)
-        proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
-            [
-                sys.executable, "-m", "filearr.thumbs", src_path,
-                str(spec_for(settings, tier).max_edge),
-            ],
-            capture_output=True,
-            timeout=settings.thumb_ffmpeg_timeout_s,
-            check=False,
-        )
-    except Exception:  # noqa: BLE001 - unreadable, over a guard, or timed out
+    except Exception:  # noqa: BLE001 - unreadable or over a guard
         return None
-    if proc.returncode != 0 or not proc.stdout:
-        return None
-    return generate_thumb_from_bytes(proc.stdout, tier, settings)
+    return _drawn_by_child("model3d", src_path, [spec_for(settings, tier).max_edge], tier, settings)
 
 
 def _render_model3d(src_path: str, max_edge: int) -> bytes | None:
@@ -810,8 +794,9 @@ def _render_model3d(src_path: str, max_edge: int) -> bytes | None:
         return None
 
 
-if __name__ == "__main__":  # python -m filearr.thumbs <model> <max_edge>: PNG on stdout
-    _png = _render_model3d(sys.argv[1], int(sys.argv[2]))
+if __name__ == "__main__":  # python -m filearr.thumbs pdf|model3d <file> <limits>: PNG on stdout
+    _render = {"pdf": _render_pdf, "model3d": _render_model3d}[sys.argv[1]]
+    _png = _render(sys.argv[2], *map(int, sys.argv[3:]))
     if _png is None:
         raise SystemExit(1)
     sys.stdout.buffer.write(_png)

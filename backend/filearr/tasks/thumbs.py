@@ -161,7 +161,7 @@ def _generate(
         # PDF first-page via pypdfium2 (P12-T5). ONLY ``.pdf`` renders -- every
         # other document extension (docx/epub/txt/cbz/...) has no safe cheap
         # render primitive and falls through to the client placeholder icon.
-        # In-process + sub-second, so (unlike video) the serve path generates it
+        # Sub-second (in a child process), so (unlike video) the serve path generates it
         # INLINE on a miss -- no queue round-trip needed.
         if PurePath(rel_path).suffix.lower() == ".pdf":
             tb = th.generate_pdf_thumb(path, tier, settings)

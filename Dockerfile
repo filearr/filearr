@@ -123,7 +123,9 @@ COPY --from=agentdist /out ./agent-dist
 # manage-windows-agent.ps1 (dev checkouts fall back to the repo scripts/ dir).
 COPY scripts/manage-windows-agent.ps1 ./agentscripts/manage-windows-agent.ps1
 
-ENV PYTHONUNBUFFERED=1 PYTHONPATH=/app
+# PYTHONFAULTHANDLER: a crash in compiled code prints what was running to the container
+# log (2026-12-28: a crash left nothing there).
+ENV PYTHONUNBUFFERED=1 PYTHONFAULTHANDLER=1 PYTHONPATH=/app
 # Build identity for /version (filearr.buildinfo): CI passes the commit, ref
 # and build time; a local `docker build` without them falls through to the
 # runtime fallback (still non-null). Declared late so a new commit only

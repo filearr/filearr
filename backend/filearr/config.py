@@ -1077,7 +1077,8 @@ class Settings(BaseSettings):
     # absolute path (mirrors ``ffprobe_path``).
     ffmpeg_path: str = "ffmpeg"
     # Hard wall-clock cap on a single frame-grab (decode + scale + encode). A
-    # hostile/damaged container that makes ffmpeg spin is killed here.
+    # hostile/damaged container that makes ffmpeg spin is killed here. Also the limit
+    # for drawing one PDF page or 3D model.
     thumb_ffmpeg_timeout_s: float = 60.0
     # Seek target = max(this, 10% of duration), clamped below duration-0.5s for
     # short clips. The floor skips black-frame / logo intros (research §gen).
