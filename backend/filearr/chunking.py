@@ -154,20 +154,25 @@ async def ensure_chunks_index() -> None:
                 await index.update_embedders(build_embedders(s.embed_dim))
 
 
-async def upsert_chunk_docs(docs: list[dict[str, Any]]) -> None:
-    from filearr.search import client
+async def upsert_chunk_docs(docs: list[dict[str, Any]], *, wait: bool = False) -> None:
+    """``wait`` for the search engine's answer and raise when it refused the write. For
+    bulk work only: a job per file would hold its worker slot meanwhile."""
+    from filearr.search import _ack_write, client
 
     if not docs:
         return
     async with client() as c:
-        await c.index(chunks_index_uid()).update_documents(docs, primary_key="id")
+        info = await c.index(chunks_index_uid()).update_documents(docs, primary_key="id")
+        if wait:
+            await _ack_write(c, info, "passages")
 
 
 async def delete_item_chunk_docs(item_id: str) -> None:
     """Drop every chunk doc of an item from the projection (filter delete)."""
+    from filearr.api.search import meili_quote
     from filearr.search import client
 
     async with client() as c:
         await c.index(chunks_index_uid()).delete_documents_by_filter(
-            f'item_id = "{item_id}"'
+            f"item_id = '{meili_quote(item_id)}'"
         )

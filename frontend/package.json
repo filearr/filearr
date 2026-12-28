@@ -33,5 +33,10 @@
     "bits-ui": "^2.18.1",
     "virtua": "^0.49.3"
   },
+  "overrides": {
+    "workbox-build": {
+      "glob": "14.0.9"
+    }
+  },
   "license": "AGPL-3.0-or-later"
 }

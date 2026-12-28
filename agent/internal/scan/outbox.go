@@ -67,6 +67,7 @@ func emit(ctx context.Context, tx *sql.Tx, libraryRef, op string, it *index.Item
 		MtimeNs:      it.MtimeNs,
 		QuickHash:    it.QuickHash,
 		ContentHash:  it.ContentHash,
+		FS:           it.FS,
 		ShareHint:    hint,
 		Extracted:    ext,
 	})

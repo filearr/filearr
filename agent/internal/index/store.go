@@ -16,6 +16,8 @@ import (
 
 	"github.com/google/uuid"
 	_ "modernc.org/sqlite" // pure-Go driver, FTS5 + trigram built in (CGO-free)
+
+	"github.com/filearr/filearr/agent/internal/fsid"
 )
 
 // readerConns lets a long report and a quick status count run side by side.
@@ -62,6 +64,8 @@ type Item struct {
 	LastSeen     time.Time
 	SyncedAt     *time.Time
 	LocalSeqNo   int64
+	// FS is what the walk found; not stored, so nil on a row that was only loaded.
+	FS *fsid.Identity
 }
 
 // Store owns the SQLite connection. Rebuilt is true when IntegrityGuard had to

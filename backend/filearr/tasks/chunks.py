@@ -182,7 +182,6 @@ async def chunk_missing() -> dict:
 @proc_app.task(
     queue="embed",
     name="filearr.tasks.chunks.rebuild_chunks_index",
-    retry=1,
     queueing_lock="rebuild-chunks-index",
 )
 async def rebuild_chunks_index() -> dict:
@@ -209,11 +208,11 @@ async def rebuild_chunks_index() -> dict:
         async for chunk, item in result:
             batch.append(build_chunk_doc(chunk, item))
             if len(batch) >= 500:
-                await upsert_chunk_docs(batch)
+                await upsert_chunk_docs(batch, wait=True)
                 total += len(batch)
                 batch = []
     if batch:
-        await upsert_chunk_docs(batch)
+        await upsert_chunk_docs(batch, wait=True)
         total += len(batch)
     logger.info("rebuild_chunks_index: projected %d chunk doc(s)", total)
     return {"projected": total}

@@ -322,8 +322,10 @@ of all files and lists the folders you could do without. Before you delete one:
   to the same disk, a file can look like a copy of itself. Filearr recognizes libraries inside
   each other and hard links, but not every such case. Look at `copy_folder` first. It says
   *many places* when every file has more than 20 copies.
-- **Hard links on an agent's machine.** Agents do not report them, so two names of one file look
-  like two copies there. Deleting one name keeps the contents, but frees no space.
+- **Hard links on an agent's machine.** On Linux and macOS an agent reports them with every file
+  that is new or changed since its update to this version; **re-extract** on the Agents page covers
+  the older files whose contents it reads. On Windows it does not report them. Two names of one
+  file it did not report look like two copies: deleting one keeps the contents, but frees no space.
 
 If another library lists files in the folder that this library leaves out, they count too.
 

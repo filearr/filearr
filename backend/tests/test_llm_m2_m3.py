@@ -226,6 +226,41 @@ async def test_chunk_item_stores_rows_and_stamps(db_maker, monkeypatch):
     assert await chunks_mod.chunk_item(seed["doc_id"]) == 0
 
 
+async def test_a_rebuild_of_the_passages_reports_a_refused_write(monkeypatch):
+    """One file at a time does not wait for the search engine; the rebuild does."""
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from filearr import chunking, search
+
+    filters = []
+
+    class Index:
+        async def update_documents(self, docs, primary_key):
+            return SimpleNamespace(task_uid=1)
+
+        async def delete_documents_by_filter(self, f):
+            filters.append(f)
+
+    class Client:
+        def index(self, uid):
+            return Index()
+
+        async def wait_for_task(self, uid, **kw):
+            return SimpleNamespace(status="failed", error={"code": "x", "message": "no"})
+
+    @asynccontextmanager
+    async def client():
+        yield Client()
+
+    monkeypatch.setattr(search, "client", client)
+    await chunking.upsert_chunk_docs([{"id": "a"}])
+    with pytest.raises(search.MeiliWriteFailed):
+        await chunking.upsert_chunk_docs([{"id": "a"}], wait=True)
+    await chunking.delete_item_chunk_docs("a' OR id = 'b")
+    assert filters == ["item_id = 'a\\' OR id = \\'b'"]
+
+
 async def test_chunk_item_respects_library_opt_in(db_maker, monkeypatch):
     from filearr.tasks import chunks as chunks_mod
 

@@ -72,6 +72,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from filearr import content_type, vectors
 from filearr.content_type import CONTENT_GROUP_KEY
+from filearr.file_facts import not_from_contents
 
 _log = logging.getLogger("filearr.agentsync")
 
@@ -214,7 +215,8 @@ def _derive_archive_members(merged: dict[str, Any]) -> None:
 
 
 def merge_extracted_metadata(
-    existing: dict[str, Any] | None, payload: ExtractedPayload, *, now: Any
+    existing: dict[str, Any] | None, payload: ExtractedPayload, *, now: Any,
+    new_contents: bool = False,
 ) -> dict[str, Any]:
     """Fold an agent :class:`ExtractedPayload` into an item's ``metadata_``.
 
@@ -226,7 +228,8 @@ def merge_extracted_metadata(
     Semantics:
 
     * Start from the EXISTING dict, so every key central already stamped survives
-      unless this extraction explicitly supplies it.
+      unless this extraction explicitly supplies it. With ``new_contents`` (the file
+      changed) a good reading replaces everything that described the old ones.
     * Apply ``payload.meta``, minus any ``_``-prefixed key outside
       :data:`AGENT_WRITABLE_UNDERSCORE_KEYS`: that namespace is CENTRAL
       bookkeeping (``_sniffed_mime`` from ``tasks/sniff``, ``_validation_errors``,
@@ -257,6 +260,8 @@ def merge_extracted_metadata(
 
     old = dict(existing or {})
     merged = dict(old)
+    if not payload.meta.get("_extract_error") and new_contents:
+        merged = not_from_contents(old)
     for key, value in payload.meta.items():
         if key.startswith("_"):
             if key not in AGENT_WRITABLE_UNDERSCORE_KEYS:
@@ -340,6 +345,11 @@ class AgentEvent(BaseModel):
     # extension is ambiguous (.ts: video or TypeScript). Central cannot open the
     # file. Absent on older agents and on every other name.
     content_group: str | None = None
+    # Which file on the agent's disk this is; hard links share ``(dev, inode)``. Signed,
+    # like central's own columns. Absent on older agents and on Windows.
+    nlink: int | None = Field(default=None, ge=0, lt=2**31)
+    inode: int | None = Field(default=None, ge=-(2**63), lt=2**63)
+    dev: int | None = Field(default=None, ge=-(2**63), lt=2**63)
 
 
 class ReplicationBatch(BaseModel):
@@ -1190,6 +1200,9 @@ async def apply_batch(session: Any, agent: Any, batch: ReplicationBatch) -> dict
             session.add(row)
             existing[key] = row
         else:
+            new_contents = (ev.size is not None and ev.size != row.size) or (
+                ev.mtime is not None and mtime != row.mtime
+            )
             if ev.size is not None:
                 row.size = ev.size
             if ev.mtime is not None:
@@ -1213,10 +1226,14 @@ async def apply_batch(session: Any, agent: Any, batch: ReplicationBatch) -> dict
                 from filearr.chunking import source_text
 
                 before = source_text(row.metadata_ or {})
-                row.metadata_ = merge_extracted_metadata(row.metadata_, extracted, now=now)
+                row.metadata_ = merge_extracted_metadata(
+                    row.metadata_, extracted, now=now, new_contents=new_contents
+                )
                 if source_text(row.metadata_) != before:
                     new_text_ids.append(row.id)
         _apply_content_group(row, ev, tax)
+        if ev.inode is not None:
+            row.nlink, row.inode, row.dev = ev.nlink, ev.inode, ev.dev
         await session.flush()  # assign id
         item_id_by_rel[ev.rel_path] = row.id
         touched_ids.append(str(row.id))

@@ -351,8 +351,8 @@ class Item(Base):
 
     # Filesystem identity (roadmap §27, 2026-08-20): captured from the walk's
     # existing lstat at zero extra syscall cost (readlink only for symlinks).
-    # NULL on rows scanned before this shipped and on agent-replicated rows
-    # (agent parity is a §27 follow-up). ``nlink > 1`` + shared ``(dev, inode)``
+    # NULL on rows scanned before this shipped, and on agent rows until the agent
+    # reports the file again (Windows agents never do). ``nlink > 1`` + shared ``(dev, inode)``
     # identifies hardlink groups (files sharing storage — NOT true duplicates);
     # ``symlink_target`` non-NULL marks a symlink, which is catalogued but never
     # hashed/extracted (hashing would follow the link and stamp the TARGET's
@@ -903,6 +903,9 @@ class DamagedFile(Base):
 
 class ScanRun(Base):
     __tablename__ = "scan_runs"
+    __table_args__ = (
+        Index("ix_scan_runs_library_started", "library_id", text("started_at DESC")),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, server_default=text("uuidv7()")
@@ -1459,7 +1462,6 @@ class ThumbnailManifest(Base):
     __table_args__ = (
         UniqueConstraint("item_id", "tier", name="uq_thumbnail_manifest_item_tier"),
         Index("ix_thumbnail_manifest_cache_key", "cache_key"),
-        Index("ix_thumbnail_manifest_item", "item_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

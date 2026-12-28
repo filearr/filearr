@@ -182,6 +182,18 @@ async def test_what_is_not_a_second_copy_of_a_film(s):
     assert await _films(s) == []
 
 
+async def test_equal_inodes_on_two_machines_are_two_files(s):
+    from filearr.models import Agent
+
+    agent = Agent(name="nas", hostname="nas", platform="linux", cert_fingerprint="FP:inode")
+    s.add(agent)
+    await s.flush()
+    await _library(s, "here", {"M/a.mkv": _film(title="M", n=1, dev=1, inode=7)})
+    await _library(s, "there", {
+        "M/b.mkv": _film(title="M", n=2, dev=1, inode=7, source_agent_id=agent.id)})
+    assert len(await _films(s)) == 2
+
+
 async def test_an_edited_title_counts_and_identical_copies_do_not(s):
     await _library(s, "edit", {
         "c1.mkv": _film(title="Crash", n=1, user_metadata={"title": "Crash (Cronenberg)"}),

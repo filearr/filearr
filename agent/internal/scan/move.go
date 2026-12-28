@@ -179,6 +179,7 @@ func detectMoves(ctx context.Context, tx *sql.Tx, libraryRef string, candidates,
 		s.Filename = d.Filename
 		s.Extension = d.Extension
 		s.Size = d.Size
+		s.FS = d.FS
 		s.MtimeNs = d.MtimeNs
 		s.FileCategory = d.FileCategory
 		s.FileGroup = d.FileGroup

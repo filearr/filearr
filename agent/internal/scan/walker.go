@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/filearr/filearr/agent/internal/fsid"
 )
 
 // WalkEntry is one file yielded by Walk (directories are never yielded, only
@@ -20,6 +22,8 @@ type WalkEntry struct {
 	// Symlink marks a link. It is catalogued as a name; reading it would hash and
 	// describe the file it points at instead.
 	Symlink bool
+	// FS says which file on disk this is; nil where the system does not tell.
+	FS *fsid.Identity
 }
 
 // ScanRootError signals that the scan root is missing, not a directory, or
@@ -138,6 +142,7 @@ func Walk(root, startRel string, spec *Spec, unreadable *[]string, visit func(Wa
 				Size:    info.Size(),
 				MtimeNs: info.ModTime().UnixNano(),
 				Symlink: info.Mode()&fs.ModeSymlink != 0,
+				FS:      fsid.Of(info),
 			}); err != nil {
 				return err
 			}

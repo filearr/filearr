@@ -424,7 +424,7 @@ class ItemOut(BaseModel):
     quick_hash: str | None = None
     content_hash: str | None = None
     # §27 filesystem identity (nullable: NULL on rows scanned before it shipped
-    # and on agent-replicated rows). nlink>1 + shared (dev,inode) = a hardlink
+    # and on agent rows not reported again since). nlink>1 + shared (dev,inode) = a hardlink
     # group; symlink_target non-NULL = a symlink (never hashed/extracted).
     nlink: int | None = None
     inode: int | None = None

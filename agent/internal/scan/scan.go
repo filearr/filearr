@@ -315,6 +315,7 @@ func diffEntry(
 			Filename:     path.Base(e.Rel),
 			Extension:    fileExtension(path.Base(e.Rel)),
 			Size:         e.Size,
+			FS:           e.FS,
 			MtimeNs:      e.MtimeNs,
 			FileCategory: category,
 			FileGroup:    group,
@@ -350,6 +351,7 @@ func diffEntry(
 			category, group = refine(classifier, e.Path, e.Rel, category, group)
 		}
 		item.Size = e.Size
+		item.FS = e.FS
 		item.MtimeNs = e.MtimeNs
 		item.FileCategory = category
 		item.FileGroup = group
@@ -398,6 +400,7 @@ func diffEntry(
 		return nil // truly unchanged healthy row: no write, no emit
 	}
 	item.LastSeen = now
+	item.FS = e.FS
 	hint := shareHint(sh, e.Path)
 	return func(ctx context.Context, tx *sql.Tx) error {
 		if err := index.UpdateItem(ctx, tx, item); err != nil {

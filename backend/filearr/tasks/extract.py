@@ -23,6 +23,7 @@ from filearr.config import clean_extract_overrides, get_settings
 from filearr.db import SessionLocal
 from filearr.errors import sanitize_error
 from filearr.exif import ExifError
+from filearr.file_facts import not_from_contents
 from filearr.hashpolicy import resolve_hash_policy
 from filearr.models import Item, ItemVersion, Library, ScanRun
 from filearr.profiles import validate_metadata
@@ -996,6 +997,8 @@ async def _extract_item_impl(
         # extract records which config version produced this item's metadata_.
         if library is not None:
             item.policy_version = policy_version(library, settings)
+        # The scan clears the hashes of a file that changed (and a new one has none).
+        unread = item.quick_hash is None
         try:
             # All reads in a thread: one hung network read must not stall the
             # event loop, the heartbeat and every other job slot.
@@ -1209,12 +1212,32 @@ async def _extract_item_impl(
         # ``metadata`` (the extractor put it there) — we only drop it from the
         # typed column, never from the record.
         # P4-T8: record an attributed audit row ONLY when the extractor actually
-        # changed metadata_. ``meta`` only adds/overwrites keys, so the change set
-        # is exactly the keys whose new value differs from the previous one; a
+        # changed metadata_: the keys whose value differs from the previous one,
+        # and as None those that went with the old contents; a
         # byte-identical steady-state rescan yields an empty set and NO version
         # row (bounded audit growth — the P4-T9 purge handles the rest).
+        # A reclassified item may have no extractor any more (TypeScript is not
+        # probed); the failure its old type recorded no longer applies.
+        ran_extractor = extractor is not None or archive_ok or content_moved
         prev_metadata = dict(item.metadata_)
+        base = prev_metadata
+        # New contents: what the old ones had does not count any more. After a failed
+        # reading the hashes no longer tell, so the next good one clears up as well.
+        if not extract_failed and (
+            (unread and item.quick_hash is not None)
+            or (ran_extractor and "_extract_error" in prev_metadata)
+        ):
+            base = not_from_contents(prev_metadata)
+            if prev_metadata.get("ocr_source_hash") in (item.content_hash, item.quick_hash):
+                # Same bytes, so the text pass skipped them.
+                base |= {k: v for k, v in prev_metadata.items() if k.startswith("ocr_")}
+            # Filled from the tags of the old contents, not by a companion file.
+            if item.title and item.title == coerce_str(prev_metadata.get("title")):
+                item.title = None
+            if item.year and item.year == coerce_year(prev_metadata.get("year")):
+                item.year = None
         changed = {k: v for k, v in meta.items() if prev_metadata.get(k) != v}
+        changed |= {k: None for k in prev_metadata if k not in base and k not in meta}
         if changed:
             # W8-B: attribute the audit row to the item's taxonomy category
             # (``extract:<file_category>``), the successor to the old
@@ -1249,10 +1272,7 @@ async def _extract_item_impl(
         #     still-erroring run keeps its prior validation sentinel untouched.
         # A run whose extractor still failed keeps ``_extract_error`` (refreshed with
         # the new message via the merge above, never duplicated — JSONB is a dict).
-        merged = {**item.metadata_, **meta}
-        # A reclassified item may have no extractor any more (TypeScript is not
-        # probed); the failure its old type recorded no longer applies.
-        ran_extractor = extractor is not None or archive_ok or content_moved
+        merged = {**base, **meta}
         if ran_extractor and not extract_failed:
             merged.pop("_extract_error", None)
             merged.pop("_extract_error_kind", None)

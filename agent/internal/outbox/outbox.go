@@ -30,6 +30,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+
+	"github.com/filearr/filearr/agent/internal/fsid"
 )
 
 // Event op values. These MUST match backend/filearr/agentsync.py's EventType
@@ -73,6 +75,8 @@ type Event struct {
 	// for names whose extension is ambiguous (.ts: video or TypeScript). Central
 	// cannot open the file and would go by the extension.
 	ContentGroup string
+	// FS lets central see that two names are hard links to one file. Nil = unknown.
+	FS *fsid.Identity
 }
 
 // Extracted is the additive `extracted` object an agent attaches to a replicated
@@ -131,6 +135,8 @@ type eventBody struct {
 	Extracted *Extracted `json:"extracted,omitempty"`
 	// Additive in the same way; an older central ignores it.
 	ContentGroup string `json:"content_group,omitempty"`
+	// Additive as well: nlink, inode and dev, or none of them.
+	*fsid.Identity
 }
 
 // wireEvent is a full AgentEvent (seq_no + body). The embedded eventBody's JSON
@@ -177,6 +183,7 @@ func (ev Event) body() eventBody {
 			b.ShareHint = ev.ShareHint
 		}
 		b.ContentGroup = ev.ContentGroup
+		b.Identity = ev.FS
 		// Likewise an extraction result only describes a file that EXISTS; a
 		// tombstone carries nothing to extract.
 		if ev.Extracted != nil {

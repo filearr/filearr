@@ -119,8 +119,10 @@ async def _seed_agent(maker, *, seq: int = 0) -> uuid.UUID:
         return agent.id
 
 
-def _ev(seq: int, rel_path: str, *, etype: str = "created", extracted=None) -> AgentEvent:
-    return AgentEvent(
+def _ev(
+    seq: int, rel_path: str, *, etype: str = "created", extracted=None, **over
+) -> AgentEvent:
+    return AgentEvent(**{**dict(
         seq_no=seq,
         event_type=etype,
         library_ref="/srv/docs",
@@ -129,7 +131,7 @@ def _ev(seq: int, rel_path: str, *, etype: str = "created", extracted=None) -> A
         mtime=1_700_000_000.0,
         quick_hash="q",
         extracted=extracted,
-    )
+    ), **over})
 
 
 async def _apply(maker, agent_id, *events) -> dict:
@@ -201,6 +203,40 @@ async def test_modified_event_merges_into_existing_metadata(db_maker):
     assert meta["pages"] == 2  # preserved from the earlier extraction
     assert meta["author"] == "bo"
     assert meta["body_text"] == "hi"
+
+
+async def test_a_changed_file_loses_the_facts_of_its_old_contents(db_maker):
+    agent_id = await _seed_agent(db_maker)
+    first = {"schema": 1, "meta": {"pages": 2, "author": "al"}, "body_text": "old"}
+    await _apply(db_maker, agent_id, _ev(1, "a.pdf", extracted=first))
+    async with db_maker() as s:
+        row = (await s.execute(select(Item).where(Item.rel_path == "a.pdf"))).scalar_one()
+        row.metadata_ = {**row.metadata_, "nfo_plot": "x", "_sniffed_mime": "application/pdf"}
+        await s.commit()
+
+    async def change(seq, meta):
+        await _apply(db_maker, agent_id, _ev(
+            seq, "a.pdf", etype="modified", mtime=1_700_000_000.0 + seq,
+            extracted={"schema": 1, "meta": meta}))
+        found = (await _item(db_maker, "a.pdf")).metadata_
+        return {k: v for k, v in found.items() if not k.startswith("_extract")}
+
+    kept = {"nfo_plot": "x", "_sniffed_mime": "application/pdf"}
+    # A failed reading says nothing about the contents.
+    assert (await change(2, {"_extract_error": "boom"}))["author"] == "al"
+    assert await change(3, {"pages": 3}) == {"pages": 3, **kept}
+
+
+async def test_file_identity_is_stored_and_kept(db_maker):
+    agent_id = await _seed_agent(db_maker)
+    fs = {"nlink": 2, "inode": -(2**63), "dev": 2049}
+    await _apply(db_maker, agent_id, _ev(1, "a.mkv", **fs), _ev(2, "old.mkv"))
+    # An event without it (an older agent, a hash refresh) says nothing about it.
+    await _apply(db_maker, agent_id, _ev(3, "a.mkv", etype="modified"),
+                 _ev(4, "old.mkv", etype="modified", nlink=1, inode=9, dev=1))
+    a, old = await _item(db_maker, "a.mkv"), await _item(db_maker, "old.mkv")
+    assert (a.nlink, a.inode, a.dev) == (2, -(2**63), 2049)
+    assert (old.nlink, old.inode, old.dev) == (1, 9, 1)
 
 
 async def test_central_bookkeeping_keys_survive_and_cannot_be_forged(db_maker):

@@ -181,7 +181,8 @@ def films(params, scope_clause=None):
             # Hard links are one file under two names.
             func.row_number().over(
                 partition_by=(
-                    Item.dev, Item.inode,
+                    # The numbers mean nothing on another machine.
+                    Item.source_agent_id, Item.dev, Item.inode,
                     # Without an inode every row is its own file.
                     func.coalesce(cast(Item.inode, Text), cast(Item.id, Text)),
                 ),

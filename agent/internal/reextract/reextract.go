@@ -38,6 +38,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/filearr/filearr/agent/internal/fsid"
 	"github.com/filearr/filearr/agent/internal/index"
 	"github.com/filearr/filearr/agent/internal/outbox"
 )
@@ -299,6 +300,7 @@ func Run(ctx context.Context, st *index.Store, opts Options) (Result, error) {
 				MtimeNs:     c.MtimeNs,
 				QuickHash:   c.QuickHash,
 				ContentHash: c.ContentHash,
+				FS:          fsid.Of(info),
 				// No ShareHint: this package has no share resolver, and central
 				// treats an absent hint on a modified event as "no update", leaving
 				// a previously-good hint intact (agentsync.py apply path). The scan

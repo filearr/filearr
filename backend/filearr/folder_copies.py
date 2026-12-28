@@ -18,8 +18,8 @@ People delete files because of this, so whatever is in doubt counts as "no copy"
   nothing: its disk may be gone.
 - One file listed by two libraries, or under two names (hard links, a folder mounted twice),
   is not a copy of itself. Equal contents with one inode number are taken for one file,
-  whatever the device number: that differs when a share is mounted twice. Agents do not
-  report hard links, so theirs go unnoticed.
+  whatever the device number: that differs when a share is mounted twice. An agent
+  reports it (not on Windows) with each new or changed file; until then its links go unnoticed.
 - A folder also holds what only another library lists in it, one that lies inside this one
   or around it.
 """
