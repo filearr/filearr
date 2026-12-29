@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from alembic.config import Config
@@ -41,7 +42,8 @@ async def engine(pg_uri):
     await eng.dispose()
 
 
-async def _run_scan(session, library) -> list[str]:
+async def _run_scan(session, library, searched: list[str] | None = None) -> list[str]:
+    from filearr.tasks import index_sync
     from filearr.tasks import scan as scan_mod
 
     captured: list[str] = []
@@ -49,13 +51,18 @@ async def _run_scan(session, library) -> list[str]:
     async def _capture(item_ids, scan_run_id=None):
         captured.extend(item_ids)
 
+    async def _sync(*, item_ids):  # no job queue here
+        if searched is not None:
+            searched.extend(item_ids)
+
     orig_defer = scan_mod._defer_extract_batch
     scan_mod._defer_extract_batch = _capture
     try:
         run = ScanRun(library_id=library.id, stats={})
         session.add(run)
         await session.commit()
-        await scan_mod._scan_body(session, library, run)
+        with patch.object(index_sync.sync_items, "defer_async", _sync):
+            await scan_mod._scan_body(session, library, run)
     finally:
         scan_mod._defer_extract_batch = orig_defer
     return captured
@@ -78,7 +85,8 @@ async def test_scan_captures_hardlinks_and_symlinks(engine, tmp_path):
         session.add(lib)
         await session.commit()
         lib_id = lib.id
-        extract_ids = await _run_scan(session, lib)
+        searched: list[str] = []
+        extract_ids = await _run_scan(session, lib, searched)
 
     async with Session() as session:
         items = {
@@ -102,6 +110,8 @@ async def test_scan_captures_hardlinks_and_symlinks(engine, tmp_path):
     # NEVER queued for extraction.
     assert sym.symlink_target == str(original)
     assert str(sym.id) not in extract_ids
+    # No extract job follows, so the scan itself has it added to search.
+    assert searched == [str(sym.id)]
     # The two real files WERE queued (they are regular, non-sidecar).
     assert str(orig.id) in extract_ids
     assert str(hard.id) in extract_ids

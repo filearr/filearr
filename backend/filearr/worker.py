@@ -1396,6 +1396,7 @@ async def backfill_content_hashes_now(*, max_bytes: int | None = None) -> dict:
     from filearr.db import SessionLocal
     from filearr.hashpolicy import resolve_hash_policy
     from filearr.models import Item, ItemStatus, Library
+    from filearr.tasks import index_sync
     from filearr.tasks.extract import QUICK_CHUNK, full_hash, mid_hash
 
     settings = get_settings()
@@ -1455,6 +1456,7 @@ async def backfill_content_hashes_now(*, max_bytes: int | None = None) -> dict:
                         .where(Item.id.in_(chunk))
                     )
                 ).scalars().all()
+                written: list[str] = []
                 for item in items:
                     if spent >= budget:
                         remaining += 1
@@ -1471,6 +1473,7 @@ async def backfill_content_hashes_now(*, max_bytes: int | None = None) -> dict:
                     if mid is not None:
                         item.mid_hash = mid
                     hashed += 1
+                    written.append(str(item.id))
                     spent += int(item.size)
                     if rate > 0:
                         # sleep-throttle to the configured average throughput
@@ -1478,6 +1481,7 @@ async def backfill_content_hashes_now(*, max_bytes: int | None = None) -> dict:
                         if ahead > 0:
                             await asyncio.sleep(min(ahead, 5.0))
                 await session.commit()
+                await index_sync.queue_for_search(written)  # content_hash is in the search doc
     return {"hashed": hashed, "bytes": spent, "remaining": remaining, "budget_bytes": budget}
 
 

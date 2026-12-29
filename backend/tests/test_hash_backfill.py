@@ -58,7 +58,14 @@ async def test_backfill_hashes_quick_only_libraries_within_budget(maker, monkeyp
     from filearr import db as db_mod
     from filearr import worker as worker_mod
     from filearr.config import get_settings
+    from filearr.tasks import index_sync
 
+    searched: list[str] = []
+
+    async def _queue(item_ids):
+        searched.extend(item_ids)
+
+    monkeypatch.setattr(index_sync, "queue_for_search", _queue)
     monkeypatch.setattr(db_mod, "SessionLocal", maker)
     get_settings.cache_clear()
     st = get_settings()
@@ -119,6 +126,8 @@ async def test_backfill_hashes_quick_only_libraries_within_budget(maker, monkeyp
     assert out["hashed"] == 1 and out["remaining"] == 0
     out = await worker_mod.backfill_content_hashes_now(max_bytes=10 * big)
     assert out["hashed"] == 0 and out["remaining"] == 0
+    # The checksum is part of the search document: each file is sent once.
+    assert sorted(searched) == sorted(map(str, (a, b, c)))
 
 
 def test_backfill_registered_as_opt_in_maintenance_task():

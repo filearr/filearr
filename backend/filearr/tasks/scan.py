@@ -725,9 +725,9 @@ async def _scan_body(
         changed_rows: list[dict] = []
         unchanged_rows: list[dict] = []
         revived_ids: list = []
-        # Rows whose status flipped without an extract to follow (came back or
-        # went missing): their search document has to be added or removed.
-        status_changed: list[str] = []
+        # Written rows that no extract job will refresh in search: companion files,
+        # symlinks, and files that came back or went missing.
+        for_search: list[str] = []
         # P8-T5: load the enabled, non-system file-watch rules ONCE per scan run
         # (same pattern as enabled_types / the hash policy). An empty list is the
         # zero-overhead fast path that short-circuits every capture site below.
@@ -930,6 +930,8 @@ async def _scan_body(
                     pending_extract.append(str(item.id))
                     new_item_sizes[str(item.id)] = size
                     _capture("created", rel, str(item.id))
+                else:
+                    for_search.append(str(item.id))
             elif (
                 known.size != size
                 or known.mtime != mtime
@@ -944,8 +946,8 @@ async def _scan_body(
                 # jobs + "modified" events). Identity fields are refreshed in
                 # BOTH branches instead; only size/mtime/symlink-ness re-extract.
                 known.seen = True
-                if known.status != ItemStatus.active:
-                    status_changed.append(str(known.id))
+                if known.status != ItemStatus.active or is_sidecar or is_symlink:
+                    for_search.append(str(known.id))
                 changed += 1
                 # _WRITE_CHANGED also clears the hashes: they describe the previous
                 # bytes. Cleared, they also keep the row on the self-heal path below
@@ -987,7 +989,7 @@ async def _scan_body(
                     })
                 if back:
                     revived_ids.append(known.id)
-                    status_changed.append(str(known.id))
+                    for_search.append(str(known.id))
                 # committed but never extracted — self-heal (skip sidecars/symlinks
                 # and rows whose extract job is already pending).
                 if (
@@ -1203,7 +1205,7 @@ async def _scan_body(
                 ):
                     gone.append(known.id)
                     gone_paths.append(rel)
-                    status_changed.append(str(known.id))
+                    for_search.append(str(known.id))
                     missing += 1
                     _capture("deleted", rel, str(known.id))
             await _mark_missing(session, gone)
@@ -1328,10 +1330,13 @@ async def _scan_body(
             for start in range(0, len(changed_ids), 1000):
                 await sync_items.defer_async(item_ids=changed_ids[start : start + 1000])
         # Re-index intra-library rename survivors (their location fields changed
-        # but id did not, so nothing else refreshes their doc) and rows that came
-        # back or went missing (sync_items deletes the latter's document). After
-        # the commits above, so the new state is what the projection reads.
-        resync_ids = list(dict.fromkeys(move_survivor_ids + status_changed))
+        # but id did not, so nothing else refreshes their doc) and the rows collected
+        # above (sync_items deletes the document of a missing one). After the commits
+        # above, so the new state is what the projection reads.
+        already = set(changed_ids)
+        resync_ids = [
+            i for i in dict.fromkeys(move_survivor_ids + for_search) if i not in already
+        ]
         if resync_ids:
             from filearr.tasks.index_sync import sync_items as _sync_rows
 
