@@ -317,7 +317,8 @@ if ($Token) {
   # a byte-order mark, which older agents refuse to read. .NET resolves a bare
   # name against the process directory, not PowerShell's, hence the full path.
   $sidecarPath = Join-Path (Get-Location).ProviderPath "filearr-agent.json"
-  [IO.File]::WriteAllText($sidecarPath, ($sidecar | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
+  $noMark = New-Object Text.UTF8Encoding($false)
+  [IO.File]::WriteAllText($sidecarPath, ($sidecar | ConvertTo-Json), $noMark)
 }
 
 if ($DownloadOnly) { Write-Host "downloaded .\filearr-agent.exe"; exit 0 }
