@@ -97,7 +97,7 @@ auto-detects: no installed agent → PROVISION (mints the token via the API
 [401/403 mapped to a pass-`-ApiKey` hint], verified download, service
 install); installed → UPDATE (manifest compare, verified swap under a
 stopped service, `.old` rollback copy) + RECONFIGURE. `-ScanRoot`
-(repeatable, merged into scan.json) and `-MtlsUrl` (sidecar central_url
+(comma-separated, merged into scan.json) and `-MtlsUrl` (sidecar central_url
 switch, §tls.md runbook) work on both paths. The operator-driven complement
 to §8 for key-pinned or self-update-disabled machines. User docs:
 docs-site/agents.md §"One-script Windows lifecycle".

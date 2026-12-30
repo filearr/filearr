@@ -195,3 +195,23 @@ async def test_manage_windows_agent_script_served_templated(client):
         r"C:\poppler*\Library\bin",
     ):
         assert probe not in r.text, f"{probe} is not admin-only; SYSTEM must not probe it"
+
+
+@pytest.mark.parametrize("script", ["install.ps1", "manage-windows-agent.ps1"])
+async def test_windows_scripts_write_json_without_a_byte_order_mark(client, script):
+    """`Set-Content -Encoding utf8` in Windows PowerShell 5 starts the file with a
+    byte-order mark, which agents up to 1.5.3-cddeee8 refuse to read."""
+    c, _, _ = client
+    text = (await c.get(f"/api/v1/agent-dist/{script}")).text
+    code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+    assert "Set-Content" not in code and "Out-File" not in code
+    assert "UTF8Encoding($false)" in code
+
+
+async def test_manage_script_names_the_way_without_an_admin_key(client):
+    c, _, _ = client
+    text = (await c.get("/api/v1/agent-dist/manage-windows-agent.ps1")).text
+    assert "Agents > Enrollment" in text
+    assert "$base/api/v1/agent-dist/install.ps1" in text
+    # A list goes in one -ScanRoot: PowerShell refuses the same parameter twice.
+    assert text.count("-ScanRoot D:\\media -ScanRoot") == 0

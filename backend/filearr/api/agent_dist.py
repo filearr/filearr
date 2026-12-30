@@ -313,7 +313,11 @@ Write-Host "verified sha256 $got"
 if ($Token) {
   $sidecar = [ordered]@{ central_url = $base; enrollment_token = $Token }
   if ($Name) { $sidecar.agent_name = $Name }
-  $sidecar | ConvertTo-Json | Set-Content -Encoding utf8 filearr-agent.json
+  # Not Set-Content -Encoding utf8: Windows PowerShell 5 starts such a file with
+  # a byte-order mark, which older agents refuse to read. .NET resolves a bare
+  # name against the process directory, not PowerShell's, hence the full path.
+  $sidecarPath = Join-Path (Get-Location).ProviderPath "filearr-agent.json"
+  [IO.File]::WriteAllText($sidecarPath, ($sidecar | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
 }
 
 if ($DownloadOnly) { Write-Host "downloaded .\filearr-agent.exe"; exit 0 }

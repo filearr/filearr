@@ -470,9 +470,11 @@ needs:
 
 ```powershell
 # fresh machine: provision with scan locations (auth-off central — no key)
-.\manage-windows-agent.ps1 -ScanRoot D:\media -ScanRoot E:\photos
+.\manage-windows-agent.ps1 -ScanRoot D:\media,E:\photos
 
-# authenticated central: minting is an admin operation
+# authenticated central: minting is an admin operation. Without an admin key,
+# mint a token under Agents > Enrollment and use install.ps1 -Token instead;
+# after that this script needs no key.
 .\manage-windows-agent.ps1 -ApiKey <admin key> -ScanRoot D:\media
 
 # later, same machine: update to whatever central serves now
@@ -483,7 +485,7 @@ needs:
 .\manage-windows-agent.ps1 -MtlsUrl https://agents.example.com
 ```
 
-Switches work on both paths: `-ScanRoot` (repeatable) merges into the
+Switches work on both paths: `-ScanRoot` (several folders separated by commas) merges into the
 service's `scan.json` (presets/globs you added survive) and `-MtlsUrl`
 rewrites the sidecar's `central_url` to the mTLS site — enrollment always
 runs against the main URL (the mTLS site refuses clients without a

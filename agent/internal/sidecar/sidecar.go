@@ -22,6 +22,8 @@ import (
 	"runtime"
 	"sort"
 	"time"
+
+	"github.com/filearr/filearr/agent/internal/jsonfile"
 )
 
 // FileName is the fixed sidecar file name across every discovery location.
@@ -168,7 +170,7 @@ func LoadFile(path string) (*Config, error) {
 		return nil, fmt.Errorf("read sidecar %s: %w", path, err)
 	}
 	raw := map[string]json.RawMessage{}
-	if err := json.Unmarshal(buf, &raw); err != nil {
+	if err := jsonfile.Unmarshal(buf, &raw); err != nil {
 		return nil, fmt.Errorf("parse sidecar %s: %w", path, err)
 	}
 	c := &Config{Path: path, raw: raw}

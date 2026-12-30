@@ -17,6 +17,7 @@ import (
 	agentcfg "github.com/filearr/filearr/agent/internal/config"
 	"github.com/filearr/filearr/agent/internal/filelock"
 	"github.com/filearr/filearr/agent/internal/index"
+	"github.com/filearr/filearr/agent/internal/jsonfile"
 	"github.com/filearr/filearr/agent/internal/outbox"
 	"github.com/filearr/filearr/agent/internal/scan"
 	"github.com/filearr/filearr/agent/internal/shares"
@@ -350,7 +351,7 @@ func loadOrInitScanConfig(dataDir string, roots []string) (scanConfig, error) {
 	path := filepath.Join(dataDir, scanConfigName)
 	var sc scanConfig
 	if buf, err := os.ReadFile(path); err == nil {
-		if err := json.Unmarshal(buf, &sc); err != nil {
+		if err := jsonfile.Unmarshal(buf, &sc); err != nil {
 			return sc, fmt.Errorf("parse %s: %w", path, err)
 		}
 	} else if !os.IsNotExist(err) {
@@ -374,7 +375,7 @@ func setCentralScanRoots(dataDir string, roots []string) (bool, error) {
 	path := filepath.Join(dataDir, scanConfigName)
 	var sc scanConfig
 	if buf, err := os.ReadFile(path); err == nil {
-		if err := json.Unmarshal(buf, &sc); err != nil {
+		if err := jsonfile.Unmarshal(buf, &sc); err != nil {
 			return false, fmt.Errorf("parse %s: %w", path, err)
 		}
 	} else if !os.IsNotExist(err) {
@@ -463,7 +464,7 @@ func readScanConfig(dataDir string) (scanConfig, error) {
 		}
 		return sc, err
 	}
-	if err := json.Unmarshal(buf, &sc); err != nil {
+	if err := jsonfile.Unmarshal(buf, &sc); err != nil {
 		return scanConfig{}, fmt.Errorf("parse scan config: %w", err)
 	}
 	return sc, nil

@@ -15,6 +15,7 @@ import (
 	"github.com/filearr/filearr/agent/internal/history"
 	"github.com/filearr/filearr/agent/internal/index"
 	"github.com/filearr/filearr/agent/internal/inventory"
+	"github.com/filearr/filearr/agent/internal/jsonfile"
 	"github.com/filearr/filearr/agent/internal/localapi"
 	"github.com/filearr/filearr/agent/internal/outbox"
 	"github.com/filearr/filearr/agent/internal/query"
@@ -221,7 +222,7 @@ func webSettingsSnapshot(
 			return nil
 		}
 		var m map[string]any
-		if json.Unmarshal(b, &m) != nil {
+		if jsonfile.Unmarshal(b, &m) != nil {
 			return nil
 		}
 		return m

@@ -66,7 +66,12 @@
     title="One script for the whole Windows agent lifecycle, pre-configured with this central's URL: on a machine without the agent it provisions (mints its own enrollment token via the API, installs the service, sets scan roots); on a machine with the agent it updates the binary and applies config changes (-ScanRoot, -MtlsUrl). Requires an elevated PowerShell. Updates and reconfiguration need no key. Provisioning on an authenticated central needs -ApiKey, and minting a token is admin-only: create a dedicated key that expires in a day for the install, revoke it afterwards, and never pass your own long-lived key on a command line (it lands in the shell history).">
     <b>Windows one-script lifecycle:</b>
     <code class="font-mono break-all select-all">irm {location.origin}/api/v1/agent-dist/manage-windows-agent.ps1 -OutFile manage-windows-agent.ps1</code>
-    — then <code class="font-mono">.\manage-windows-agent.ps1 -ScanRoot D:\media</code> (elevated); the same script updates and reconfigures on later runs.
+    — then <code class="font-mono">.\manage-windows-agent.ps1 -ScanRoot D:\media</code> (elevated; add <code class="font-mono">-ApiKey</code> with an admin key when sign-in is on); the same script updates and reconfigures on later runs without a key.
+  </p>
+  <p class="mt-2 text-xs text-muted">
+    <b>Without an admin key:</b> mint a token below, then in an elevated PowerShell run
+    <code class="font-mono break-all select-all">irm {location.origin}/api/v1/agent-dist/install.ps1 -OutFile install-agent.ps1</code>
+    and <code class="font-mono">.\install-agent.ps1 -Token &lt;token&gt;</code>.
   </p>
   {#if plainHttp}
     <Alert tone="warn" live={false} class="mt-2 text-xs">

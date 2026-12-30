@@ -24,7 +24,8 @@
 
   Works against BOTH central auth modes: with FILEARR_AUTH_ENABLED=false no
   key is needed; on an authenticated central pass -ApiKey <admin key> for
-  provisioning (token minting is an admin operation — downloads themselves
+  provisioning, or install with a token made on the Agents page (Agents >
+  Enrollment) and install.ps1, which needs no key (token minting is an admin operation — downloads themselves
   ride agent-dist, the deliberately-unauthenticated first-install surface,
   so updates never require a key).
 
@@ -34,8 +35,8 @@
   update or a config change to apply.
 
 .PARAMETER ScanRoot
-  Location the agent scans; repeat per root (-ScanRoot D:\media -ScanRoot
-  E:\photos). Merged into the service's scan.json (presets/globs you added
+  Location the agent scans; separate several with commas (-ScanRoot
+  D:\media,E:\photos). Merged into the service's scan.json (presets/globs you added
   survive) and applied with a service restart. Works on both paths — set at
   provision time or change later.
 
@@ -96,15 +97,21 @@ $bin = Join-Path $env:ProgramFiles "Filearr Agent\filearr-agent.exe"
 $dataDir = Join-Path $env:ProgramData "Filearr Agent"
 $installed = Test-Path $bin
 
+# Not Set-Content -Encoding utf8: Windows PowerShell 5 starts such a file with a
+# byte-order mark, which older agents refuse to read.
+function Write-JsonFile([string]$path, [string]$json) {
+  [IO.File]::WriteAllText($path, $json, (New-Object Text.UTF8Encoding($false)))
+}
+
 # JSON-merge helper: preserves every existing key, changes only what we set.
 function Merge-JsonFile([string]$path, [hashtable]$updates) {
   $obj = [ordered]@{}
   if (Test-Path $path) {
-    (Get-Content $path -Raw | ConvertFrom-Json).PSObject.Properties |
+    (Get-Content $path -Raw -Encoding UTF8 | ConvertFrom-Json).PSObject.Properties |
       ForEach-Object { $obj[$_.Name] = $_.Value }
   }
   foreach ($k in $updates.Keys) { $obj[$k] = $updates[$k] }
-  $obj | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 $path
+  Write-JsonFile $path ($obj | ConvertTo-Json -Depth 8)
 }
 
 # The windows/amd64 artifact from central's agent-dist manifest, downloaded to
@@ -138,7 +145,13 @@ if (-not $installed) {
   } catch {
     $status = $_.Exception.Response.StatusCode.value__
     if ($status -in 401, 403) {
-      throw "token mint rejected ($status): this central has authentication enabled - pass -ApiKey with an ADMIN-scope key"
+      $why = if ($ApiKey) { "the key given with -ApiKey is not valid or has no admin scope" } else { "this central has authentication enabled" }
+      throw ("token mint rejected ($status): $why. Easiest: open $base, go to Agents > Enrollment, " +
+        "press 'Mint token', then run here:`n" +
+        "  irm $base/api/v1/agent-dist/install.ps1 -OutFile install-agent.ps1`n" +
+        "  .\install-agent.ps1 -Token <token>`n" +
+        "After that this script updates and reconfigures the agent without a key. " +
+        "Or run this script again with -ApiKey and an admin-scope key.")
     }
     throw
   }
@@ -153,8 +166,8 @@ if (-not $installed) {
   # step), so nothing secret lingers — and the -MtlsUrl switch below is safe
   # immediately after install returns.
   $sidecarTmp = Join-Path $env:TEMP "filearr-agent.json"
-  [ordered]@{ central_url = $base; enrollment_token = $mint.token; agent_name = $Name } |
-    ConvertTo-Json | Set-Content -Encoding utf8 $sidecarTmp
+  Write-JsonFile $sidecarTmp ([ordered]@{ central_url = $base; enrollment_token = $mint.token; agent_name = $Name } |
+    ConvertTo-Json)
 
   & $staged install --config $sidecarTmp
   if ($LASTEXITCODE -ne 0) { throw "service install failed (exit $LASTEXITCODE)" }
