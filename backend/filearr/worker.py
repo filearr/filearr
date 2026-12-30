@@ -157,6 +157,7 @@ AGE_NET_EXEMPT_TASKS: tuple[str, ...] = (
     "filearr.tasks.index_sync.rebuild_index",
     "filearr.tasks.index_sync.reproject_library",
     "filearr.tasks.chunks.rebuild_chunks_index",
+    "filearr.tasks.chunks.check_chunks_index",
     "filearr.tasks.embed.embed_missing",
     "filearr.tasks.chunks.chunk_missing",
     "filearr.worker.backup_now",

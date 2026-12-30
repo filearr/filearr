@@ -428,7 +428,7 @@
         <div class="flex items-start gap-2">
           <Checkbox
             label="RAG chunking"
-            description="Chunk extracted document text for LLM passage retrieval (retrieve_passages). Off by default; after enabling, run “Chunk documents for RAG” on the Jobs page."
+            description="Chunk extracted document text for LLM passage retrieval (retrieve_passages). Off by default; after enabling, existing documents are split in the background."
             bind:checked={draft.chunking_enabled} />
           <Help text={HELP.chunking_enabled} label="RAG chunking" />
         </div>

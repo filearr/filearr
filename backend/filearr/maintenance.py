@@ -539,13 +539,27 @@ _SPECS: tuple[MaintTaskSpec, ...] = (
         task_name="filearr.tasks.chunks.chunk_missing",
         title="Chunk documents for RAG",
         description=(
-            "Queues passage-chunking jobs (LLM retrieve_passages, M2) for "
-            "text-bearing items in chunking-enabled libraries that have no "
-            "current chunk set. Bounded per run — re-run until it defers 0. "
-            "No-op while no library has chunking enabled."
+            "Splits documents into passages for LLM retrieval "
+            "(retrieve_passages) where that has not happened yet: files that "
+            "were there before RAG chunking was switched on for their library, "
+            "or whose own job failed. One bounded batch "
+            "(FILEARR_CHUNK_BACKFILL_BATCH) per run, skipped while passage "
+            "jobs are still queued. No-op while no library has chunking enabled."
         ),
-        category="ondemand", default_cron=None, queue="embed",
-        timestamp_arg=False,
+        category="integrity", default_cron="*/10 * * * *", queue="embed",
+        editable=True, timestamp_arg=False, lock="chunk-missing",
+    ),
+    MaintTaskSpec(
+        key="check_chunks_index",
+        task_name="filearr.tasks.chunks.check_chunks_index",
+        title="Passages search-index check",
+        description=(
+            "Compares the passages search index with the database, adds passages "
+            "it lacks and removes those whose file is gone. Writes only the "
+            "difference; the vectors are stored, so nothing is embedded again."
+        ),
+        category="integrity", default_cron="35 5 * * *", queue="embed",
+        editable=True, timestamp_arg=False, lock="check-chunks-index",
     ),
     MaintTaskSpec(
         key="rebuild_chunks_index",
@@ -554,7 +568,8 @@ _SPECS: tuple[MaintTaskSpec, ...] = (
         description=(
             "Re-projects the Meili chunks index from the doc_chunks table "
             "(disposable-projection invariant). Persisted chunk embeddings "
-            "mean a rebuild never re-embeds."
+            "mean a rebuild never re-embeds. The nightly passages check repairs "
+            "differences by itself; use this after a change of index settings."
         ),
         category="ondemand", default_cron=None, queue="embed",
         lock="rebuild-chunks-index",
@@ -604,11 +619,17 @@ def _deferrer(spec: MaintTaskSpec):
         kwargs["lock"] = "search-index-rebuild"  # index_sync.REBUILD_LOCK
     if spec.key == "embed_missing":
         kwargs["lock"] = "embed-missing"  # as on the task: one run at a time
+    if spec.key == "chunk_missing":
+        kwargs["lock"] = "chunk-missing"
+    if spec.key in ("rebuild_chunks_index", "check_chunks_index"):
+        kwargs["lock"] = "chunks-index"  # tasks.chunks.CHUNKS_INDEX_LOCK
     if spec.key in ("verify_files", "similar_photos", "folder_copies", "report_results"):
         kwargs["lock"] = spec.lock
     if spec.key == "rebuild_index":
         kwargs["priority"] = get_settings().index_priority
-    elif spec.key in ("embed_missing", "chunk_missing", "rebuild_chunks_index"):
+    elif spec.key in (
+        "embed_missing", "chunk_missing", "rebuild_chunks_index", "check_chunks_index"
+    ):
         kwargs["priority"] = get_settings().embed_priority
         kwargs["queue"] = get_settings().queue_embed
     return proc_app.configure_task(spec.task_name, **kwargs)

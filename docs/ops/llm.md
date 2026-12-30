@@ -92,11 +92,13 @@ when `FILEARR_SEMANTIC_ENABLED=true`, plain keyword otherwise. Wiring:
 1. Per-library opt-in: library edit → **RAG chunking** (off by default —
    the chunk+embed pass is real CPU/storage; enable it for text-bearing
    libraries only).
-2. Backfill: Jobs page → **Chunk documents for RAG** (bounded per run;
-   repeat until it defers 0). New/changed documents chunk automatically
-   after extraction from then on.
-3. Rebuild (ops): **Rebuild the passages search index** re-projects the
-   chunks index from Postgres. Chunk vectors are persisted per row, so a
+2. Documents already in the library follow by themselves: **Chunk documents
+   for RAG** runs every 10 minutes, one batch at a time, and also picks up
+   files whose passage job failed. New/changed documents chunk right after
+   extraction.
+3. **Passages search-index check** compares the chunks index with Postgres
+   every night and repairs the difference. **Rebuild the passages search
+   index** re-projects all of it by hand. Chunk vectors are persisted per row, so a
    rebuild never re-embeds. Tunables: `FILEARR_CHUNK_SIZE_CHARS` (1000),
    `FILEARR_CHUNK_OVERLAP_CHARS` (150), `FILEARR_CHUNK_MAX_PER_ITEM`
    (200), `FILEARR_CHUNK_BACKFILL_BATCH` (2000).

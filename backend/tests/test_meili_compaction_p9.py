@@ -23,6 +23,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from meilisearch_python_sdk.models.index import IndexStats
 
 from filearr import maintenance, meili_ops
 from filearr import search as search_mod
@@ -41,10 +42,16 @@ class FakeIndex:
     async def get_stats(self):
         if self._client.stats_error is not None:
             raise self._client.stats_error
-        return SimpleNamespace(
-            database_size=self._client.database_size,
-            used_database_size=self._client.used_database_size,
-            number_of_documents=0,
+        # The SDK's own model, filled from the reply of a real server (v1.53.1): a
+        # stand-in with made-up names once hid that the sizes were never read.
+        return IndexStats.model_validate(
+            {
+                "numberOfDocuments": 0,
+                "isIndexing": False,
+                "fieldDistribution": {},
+                "indexSize": self._client.database_size,
+                "usedIndexSize": self._client.used_database_size,
+            }
         )
 
     async def compact(self):

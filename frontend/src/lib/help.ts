@@ -199,8 +199,8 @@ export const HELP: Record<string, string> = {
     "into ~1,000-character passages for LLM retrieval (the retrieve_passages tool — " +
     "answers questions FROM inside your documents). OFF by default: the pass embeds " +
     "each passage with the local model, which is real CPU/storage cost, and only " +
-    "text-bearing libraries benefit. After enabling, run 'Chunk documents for RAG' " +
-    "on the Jobs page to backfill; new scans keep chunks current automatically.",
+    "text-bearing libraries benefit. After enabling, documents already in the library " +
+    "are split in the background, a batch every 10 minutes; new and changed files follow each scan.",
 
   ocr_enabled:
     "Run OCR (Tesseract) on this library's images and scanned (image-only) PDFs to " +

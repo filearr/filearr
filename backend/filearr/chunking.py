@@ -121,6 +121,10 @@ def build_chunk_doc(chunk: DocChunk, item: Item) -> dict[str, Any]:
         doc["path_scope"] = list(scope_ancestors(str(item.path_scope)))
     if chunk.embedding:
         doc["_vectors"] = {DEFAULT_EMBEDDER_NAME: chunk.embedding}
+    elif get_settings().semantic_enabled:
+        # Split before semantic search was switched on. Without this explicit null the
+        # search engine refuses the whole batch.
+        doc["_vectors"] = {DEFAULT_EMBEDDER_NAME: None}
     return doc
 
 

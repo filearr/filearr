@@ -5,9 +5,10 @@
   extract commit (invariant 5) for items whose library opted in; gated by the
   ``_chunks_fp`` fingerprint stamp so an unchanged document no-ops.
 * :func:`chunk_missing` — the bounded backfill: defers ``chunk_item`` for
-  opted-in items whose stamp is missing/stale, capped per run (mirrors
-  ``embed_missing``). Exposed as the "Chunk documents for RAG" maintenance
-  action.
+  opted-in items without a stamp, capped per run. Scheduled like
+  ``embed_missing``.
+* :func:`check_chunks_index` — nightly: adds passages the chunks index lacks and
+  removes those without a row or whose file is gone.
 * :func:`rebuild_chunks_index` — drop + re-project the whole chunks index
   from Postgres truth (invariant 1); persisted per-chunk embeddings mean a
   rebuild never re-embeds.
@@ -21,7 +22,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, select, text, update
 
 from filearr.chunking import (
     CHUNKS_FP_KEY,
@@ -51,6 +52,12 @@ if CHUNKS_FP_KEY != "_chunks_fp":
 
 logger = logging.getLogger(__name__)
 
+#: Held by the rebuild and the check: each would see the other's half-done work.
+CHUNKS_INDEX_LOCK = "chunks-index"
+
+#: Files per read and passages per write of the check.
+_REPAIR_ITEMS = 100
+_REPAIR_DOCS = 500
 
 @proc_app.task(queue="embed", name="filearr.tasks.chunks.chunk_item", retry=2)
 async def chunk_item(item_id: str) -> int:
@@ -82,14 +89,17 @@ async def chunk_item(item_id: str) -> int:
                     )
                 ).scalar_one_or_none()
             )
-            if had or CHUNKS_FP_KEY in item.metadata_:
+            meta = {k: v for k, v in item.metadata_.items() if k != CHUNKS_FP_KEY}
+            if "body_text" in meta or "ocr_text" in meta:
+                # Blank text. Marked as done, or NEEDS_CHUNKS finds it at every run.
+                meta[CHUNKS_FP_KEY] = chunks_fingerprint("", settings)
+            if had or meta != item.metadata_:
                 await session.execute(
                     delete(DocChunk).where(DocChunk.item_id == item.id)
                 )
-                meta = dict(item.metadata_)
-                meta.pop(CHUNKS_FP_KEY, None)
                 item.metadata_ = meta
                 await session.commit()
+            if had:
                 await delete_item_chunk_docs(str(item.id))
             return 0
 
@@ -126,19 +136,56 @@ async def chunk_item(item_id: str) -> int:
         await session.commit()
 
         # Refresh the projection slice AFTER the commit (invariant 5).
-        await ensure_chunks_index()
-        await delete_item_chunk_docs(str(item.id))
-        await upsert_chunk_docs([build_chunk_doc(c, item) for c in rows])
+        try:
+            await ensure_chunks_index()
+            await delete_item_chunk_docs(str(item.id))
+            await upsert_chunk_docs([build_chunk_doc(c, item) for c in rows])
+        except Exception:
+            # Marked as done, neither a retry nor the backfill would look at it again.
+            await session.execute(
+                update(Item)
+                .where(Item.id == item.id)
+                .values(metadata_=Item.metadata_.op("-")(CHUNKS_FP_KEY))
+                .execution_options(synchronize_session=False)
+            )
+            await session.commit()
+            raise
         return len(rows)
 
 
-@proc_app.task(queue="embed", name="filearr.tasks.chunks.chunk_missing", retry=2)
+async def _outstanding_chunk_jobs(session) -> int:
+    """Queued or running ``chunk_item`` jobs (0 without procrastinate's schema)."""
+    if (
+        await session.execute(text("SELECT to_regclass('procrastinate_jobs')"))
+    ).scalar() is None:
+        return 0
+    return (
+        await session.execute(
+            text(
+                "SELECT count(*) FROM procrastinate_jobs "
+                "WHERE task_name = 'filearr.tasks.chunks.chunk_item' "
+                "AND status IN ('todo', 'doing')"
+            )
+        )
+    ).scalar_one()
+
+
+# No retry: it runs again in 10 minutes, and a retry of a task with a queueing lock
+# collides with that run.
+@proc_app.task(
+    queue="embed",
+    name="filearr.tasks.chunks.chunk_missing",
+    lock="chunk-missing",
+    queueing_lock="chunk-missing",
+)
 async def chunk_missing() -> dict:
-    """Bounded backfill over opted-in libraries (the on-demand maintenance
-    action). Defers ``chunk_item`` for items with extractable text whose
-    ``_chunks_fp`` stamp is absent — a config/embedder change is picked up
-    lazily per item by ``chunk_item``'s own fingerprint check. Re-run until
-    ``deferred`` is 0."""
+    """Bounded backfill over opted-in libraries. Defers ``chunk_item`` for items with
+    extractable text whose ``_chunks_fp`` stamp is absent: they were there before
+    their library opted in, or their own job failed. A config/embedder change is
+    picked up lazily per item by ``chunk_item``'s own fingerprint check.
+
+    Does nothing while passage jobs are queued: those files have no stamp yet and
+    would be queued twice."""
     settings = get_settings()
     async with SessionLocal() as session:
         lib_ids = [
@@ -151,6 +198,9 @@ async def chunk_missing() -> dict:
         ]
         if not lib_ids:
             return {"deferred": 0, "skipped": "no library has chunking enabled"}
+        waiting = await _outstanding_chunk_jobs(session)
+        if waiting:
+            return {"deferred": 0, "skipped": f"{waiting} passage job(s) still queued"}
         rows = (
             (
                 await session.execute(
@@ -172,8 +222,10 @@ async def chunk_missing() -> dict:
         queue=settings.queue_embed,
         priority=settings.embed_priority,
     )
-    for iid in rows:
-        await deferrer.defer_async(item_id=str(iid))
+    for start in range(0, len(rows), 1000):
+        await deferrer.batch_defer_async(
+            *({"item_id": str(iid)} for iid in rows[start : start + 1000])
+        )
     if rows:
         logger.info("chunk_missing: deferred %d chunk_item job(s)", len(rows))
     return {"deferred": len(rows)}
@@ -182,6 +234,7 @@ async def chunk_missing() -> dict:
 @proc_app.task(
     queue="embed",
     name="filearr.tasks.chunks.rebuild_chunks_index",
+    lock=CHUNKS_INDEX_LOCK,
     queueing_lock="rebuild-chunks-index",
 )
 async def rebuild_chunks_index() -> dict:
@@ -216,3 +269,89 @@ async def rebuild_chunks_index() -> dict:
         total += len(batch)
     logger.info("rebuild_chunks_index: projected %d chunk doc(s)", total)
     return {"projected": total}
+
+
+async def _indexed_passages() -> set[str] | None:
+    """Ids of every document in the chunks index; None when there is no index."""
+    from meilisearch_python_sdk.errors import MeilisearchApiError
+
+    from filearr.search import client
+    from filearr.tasks.reconcile import _meili_document_ids
+
+    async with client() as c:
+        index = c.index(chunks_index_uid())
+        try:
+            await index.get_stats()
+        except MeilisearchApiError as exc:
+            if exc.code == "index_not_found":
+                return None
+            raise
+        return await _meili_document_ids(index)
+
+
+@proc_app.task(
+    queue="embed",
+    name="filearr.tasks.chunks.check_chunks_index",
+    lock=CHUNKS_INDEX_LOCK,
+    queueing_lock="check-chunks-index",
+)
+async def check_chunks_index() -> dict:
+    """Make the chunks index hold exactly the passages of active files.
+
+    Compares ids, not counts: a file that went missing and a new one cancel each other
+    out in a count. Repairs only the difference, so passages stay searchable
+    meanwhile, unlike :func:`rebuild_chunks_index`, which empties the index first."""
+    from filearr.search import _ack_write, client
+
+    # The index first: a passage written after this moment then looks missing and is
+    # written once more, instead of looking like a stray and being deleted.
+    indexed = await _indexed_passages()
+    wanted: dict[str, object] = {}
+    async with SessionLocal() as session:
+        result = await session.stream(
+            select(DocChunk.item_id, DocChunk.chunk_no)
+            .join(Item, Item.id == DocChunk.item_id)
+            .where(Item.status == ItemStatus.active)
+            .execution_options(yield_per=5000)
+        )
+        async for item_id, no in result:
+            wanted[f"{item_id}_{no}"] = item_id
+    if indexed is None:
+        if not wanted:
+            return {"passages": 0, "added": 0, "removed": 0}
+        indexed = set()
+
+    strays = sorted(indexed - wanted.keys())
+    missing = wanted.keys() - indexed
+    if missing:
+        await ensure_chunks_index()
+    added = 0
+    items = sorted({wanted[i] for i in missing})
+    for start in range(0, len(items), _REPAIR_ITEMS):
+        async with SessionLocal() as session:
+            rows = await session.execute(
+                select(DocChunk, Item)
+                .join(Item, Item.id == DocChunk.item_id)
+                .where(
+                    DocChunk.item_id.in_(items[start : start + _REPAIR_ITEMS]),
+                    Item.status == ItemStatus.active,
+                )
+                .order_by(DocChunk.item_id, DocChunk.chunk_no)
+            )
+            docs = [d for c, i in rows if (d := build_chunk_doc(c, i))["id"] in missing]
+        for at in range(0, len(docs), _REPAIR_DOCS):
+            await upsert_chunk_docs(docs[at : at + _REPAIR_DOCS], wait=True)
+        added += len(docs)
+    if strays:
+        async with client() as c:
+            for start in range(0, len(strays), 1000):
+                info = await c.index(chunks_index_uid()).delete_documents(
+                    strays[start : start + 1000]
+                )
+                await _ack_write(c, info, "stray passages")
+    logger.info(
+        "passages check: %d passages, %d were missing from search (added), "
+        "%d without a file (removed)",
+        len(wanted), added, len(strays),
+    )
+    return {"passages": len(wanted), "added": added, "removed": len(strays)}

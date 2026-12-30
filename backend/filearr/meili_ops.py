@@ -19,8 +19,8 @@ projections of Postgres truth.
 
 SDK method names referenced by the STUB docstrings were verified against the
 installed ``meilisearch-python-sdk==7.2.3`` at scaffold time (brief §7 Q2 / R5):
-``AsyncIndex.compact()``, ``AsyncIndex.get_stats()`` (``database_size`` /
-``used_database_size``), ``AsyncIndex.update_search_cutoff_ms()``,
+``AsyncIndex.compact()``, ``AsyncIndex.get_stats()`` (``index_size`` /
+``used_index_size``), ``AsyncIndex.update_search_cutoff_ms()``,
 ``AsyncIndex.facet_search()``, ``AsyncClient.swap_indexes(list[tuple[str,str]])``,
 ``AsyncClient.create_index()`` / ``delete_index_if_exists()``,
 ``AsyncClient.get_webhooks()`` / ``create_webhook(WebhookCreate)``. All present.
@@ -337,7 +337,7 @@ def fragmentation_ratio(
     database_size: int | float | None,
     used_database_size: int | float | None,
 ) -> float:
-    """``database_size / used_database_size`` from ``GET /stats``.
+    """Size on disk / size in use of one index, from ``GET /indexes/{uid}/stats``.
 
     None-tolerant and division-by-zero-guarded: if either input is missing or
     ``used_database_size`` is non-positive the fragmentation is unmeasurable, so
@@ -628,8 +628,11 @@ async def compact_if_fragmented(
         async with client() as c:
             index = c.index(s.meili_index)
             stats = await index.get_stats()
-            db_size = getattr(stats, "database_size", None)
-            used = getattr(stats, "used_database_size", None)
+            # An index reports ``index_size``; ``database_size`` is only in the
+            # stats of the whole server. No default here: a renamed field must fail
+            # loudly, because a missing size reads as "nothing to reclaim".
+            db_size = stats.index_size
+            used = stats.used_index_size
             ratio = fragmentation_ratio(db_size, used)
             if not should_compact(ratio, threshold):
                 logger.info(

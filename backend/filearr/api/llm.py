@@ -817,7 +817,7 @@ async def retrieve_passages(
                 "passages": [],
                 "note": (
                     "passage retrieval is not initialized — chunking is a "
-                    "per-library opt-in (enable it and run the chunk backfill)"
+                    "per-library opt-in (once enabled, existing documents follow in the background)"
                 ),
             }
         raise
@@ -842,7 +842,7 @@ async def retrieve_passages(
             "passages": [],
             "note": (
                 "no indexed passages matched — chunking is a per-library opt-in "
-                "(the operator enables it and runs the chunk backfill)"
+                "(once enabled, existing documents follow in the background)"
             ),
         }
     return {"passages": passages, "role": principal.role.name}
