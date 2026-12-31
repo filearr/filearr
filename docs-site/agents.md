@@ -1781,7 +1781,8 @@ Three rules make this safe to hand out:
   loopback status page; anonymous "stop scanning this machine" is a different
   decision and is never inherited from it. When reads are open, the daemon log
   still prints the tokenized `http://127.0.0.1:PORT/?token=…` URL — that is how
-  an operator signs in for the controls.
+  an operator signs in for the controls. Take it from the log file or
+  `docker logs`: the page's own **Logs** tab shows the token as `(hidden)`.
 
 Scan roots are the agent's own `scan.json`, so they are genuinely local
 configuration — but an agent whose **configuration group** derives roots from

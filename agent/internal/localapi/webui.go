@@ -51,6 +51,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -675,9 +676,16 @@ const (
 	logsMaxLimit     = 5000
 )
 
+// logTokenRe matches the token in a sign-in link that announce wrote.
+var logTokenRe = regexp.MustCompile(`token=[^\s"&]+`)
+
 // handleLogs serves recent rendered log lines (oldest first): the merged
 // cross-process file tail when a log dir is active, else the in-process ring.
 // ?limit=N (default 500, max 5000) selects how many lines back.
+//
+// The sign-in token is hidden here and kept in the log itself: with
+// auth_required=false this route needs no sign-in, while the token signs in for
+// the scan controls. Hiding it on the way out also covers lines already on disk.
 func (ws *WebUIServer) handleLogs(w http.ResponseWriter, r *http.Request) {
 	limit := atoiOr(r.URL.Query().Get("limit"), logsDefaultLimit)
 	if limit < 1 {
@@ -688,7 +696,9 @@ func (ws *WebUIServer) handleLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	lines := []string{}
 	if ws.cfg.LogsFn != nil {
-		lines = ws.cfg.LogsFn(limit)
+		for _, line := range ws.cfg.LogsFn(limit) {
+			lines = append(lines, logTokenRe.ReplaceAllString(line, "token=(hidden)"))
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"lines": lines, "limit": limit})
 }
