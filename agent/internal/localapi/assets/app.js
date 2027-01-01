@@ -7,7 +7,7 @@
 // exception to read-only: it POSTs to /api/control/* to administer THIS AGENT —
 // pause/resume its scanning, trigger a scan, edit its schedule, manage its scan
 // roots — each permitted or refused by the central policy. Those POSTs always
-// require the session cookie (set by the bootstrap-token exchange), even on an
+// require the session cookie (set by opening a sign-in link), even on an
 // agent whose policy lets reads through anonymously.
 
 (function () {
@@ -444,6 +444,15 @@
   Object.keys(tabs).forEach(function (k) {
     tabs[k].addEventListener("click", function () { showTab(k); });
   });
+
+  // A link from the tray icon names the tab to open (/#controls). The hash is
+  // cleared so that a reload does not jump back to that tab.
+  function openTabFromHash() {
+    var name = location.hash.slice(1);
+    if (!Object.prototype.hasOwnProperty.call(tabs, name)) return;
+    history.replaceState(null, "", location.pathname + location.search);
+    showTab(name);
+  }
 
   // ---- status tab -----------------------------------------------------------
 
@@ -1669,4 +1678,7 @@
       runSearch();
     });
   }
+
+  // Last: every tab's own code above must be ready.
+  openTabFromHash();
 })();

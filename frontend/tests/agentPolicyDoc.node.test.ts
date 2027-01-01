@@ -223,11 +223,13 @@ test("local-control keys live in the Local access section and are modelled field
   assert.deepEqual(keys.sort(), [
     "auth_required",
     "local_access_enabled",
+    "local_control_all_users",
     "local_roots_control",
     "local_scan_control",
     "local_schedule_control",
     "offline_grace_seconds",
     "path_scope",
+    "tray_enabled",
     "web_ui_enabled",
   ]);
   // They must not be reported as forward-compat unknowns: the editor renders a
@@ -255,6 +257,21 @@ test("local-control hints say these are agent self-administration, never catalog
   }
   assert.ok("read_only" in RESERVED_POLICY_KEYS);
   assert.equal(EDITABLE_POLICY_KEYS.includes("read_only"), false);
+});
+
+test("the tray keys are yes/no policies that state their defaults", () => {
+  const tray = POLICY_FIELDS.find((f) => f.key === "tray_enabled");
+  const everyone = POLICY_FIELDS.find((f) => f.key === "local_control_all_users");
+  assert.ok(tray && everyone);
+  assert.equal(tray.label, "Show the tray icon (Windows)");
+  assert.equal(tray.fallback, "on");
+  assert.equal(everyone.label, "Everyone at the PC may use the local controls");
+  assert.equal(everyone.fallback, "off — Windows administrators only");
+  assert.match(everyone.hint, /never widens the other policies/);
+  for (const field of [tray, everyone]) {
+    assert.equal(field.kind, "bool");
+    assert.equal(field.enforcedBy, "agent");
+  }
 });
 
 // --------------------------------------------------------------------------- //

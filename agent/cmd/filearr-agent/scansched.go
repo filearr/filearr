@@ -35,9 +35,9 @@ import (
 // vars (FILEARR_AGENT_SCAN_INTERVAL / _SCAN_ON_START) so an existing
 // container env never accidentally arms the in-daemon scheduler too.
 const (
-	envScanCron   = "FILEARR_AGENT_SCAN_CRON"     // 5-field cron, local time
-	envScanEvery  = "FILEARR_AGENT_SCAN_EVERY"    // Go duration, e.g. "6h"
-	envScanOnBoot = "FILEARR_AGENT_SCAN_ON_BOOT"  // bool: one scan ~30s after start
+	envScanCron   = "FILEARR_AGENT_SCAN_CRON"    // 5-field cron, local time
+	envScanEvery  = "FILEARR_AGENT_SCAN_EVERY"   // Go duration, e.g. "6h"
+	envScanOnBoot = "FILEARR_AGENT_SCAN_ON_BOOT" // bool: one scan ~30s after start
 )
 
 // Loop cadences — package vars so the scheduler tests run in milliseconds.
@@ -52,6 +52,11 @@ var (
 // concurrent scans of the same roots would fight over the local index and
 // double-emit replication events.
 var scanInFlight atomic.Bool
+
+// schedBase is the time the scheduler counts its interval from, published for
+// the status the tray icon shows. nil: not known yet, because the scheduler has
+// not started or its own scan is running, whose end will be the next start.
+var schedBase atomic.Pointer[time.Time]
 
 // errScanAlreadyRunning is returned by triggerScanNow when the guard is held.
 var errScanAlreadyRunning = errors.New("a scan is already running")
@@ -88,6 +93,27 @@ type schedSpec struct {
 }
 
 func (s schedSpec) enabled() bool { return s.cron != nil || s.every > 0 || s.onStart }
+
+// next is when runScanScheduler will start the next scan, apart from the scan
+// at service start; zero if it will not. base is schedBase. An interval that is
+// overdue starts at the next tick, so the answer is now.
+func (s schedSpec) next(now time.Time, base *time.Time) time.Time {
+	var at time.Time
+	if s.cron != nil {
+		// The scheduler reads the expression in local time.
+		at, _ = s.cron.Next(now.Local())
+	}
+	if s.every > 0 {
+		wait := s.every
+		if base != nil {
+			wait = max(0, s.every-now.Sub(*base))
+		}
+		if due := now.Add(wait); at.IsZero() || due.Before(at) {
+			at = due
+		}
+	}
+	return at
+}
 
 // resolveScanSchedule computes the effective schedule: per-knob, the documented
 // precedence
@@ -243,6 +269,7 @@ func runScanScheduler(
 		bootFired  bool
 		wasEnabled bool
 	)
+	schedBase.Store(&started)
 
 	fire := func(reason string) {
 		if hold != nil {
@@ -256,11 +283,15 @@ func runScanScheduler(
 			return
 		}
 		log.Info("scan scheduler: starting scan", "reason", reason)
+		schedBase.Store(nil)
 		go func() {
 			defer running.Store(false)
 			t0 := time.Now()
 			err := run(ctx, cfg)
-			lastEndNs.Store(time.Now().UnixNano())
+			endNs := time.Now().UnixNano()
+			lastEndNs.Store(endNs)
+			ended := time.Unix(0, endNs)
+			schedBase.Store(&ended)
 			if err != nil && ctx.Err() == nil {
 				log.Error("scan scheduler: scan failed", "reason", reason,
 					"duration", time.Since(t0).Round(time.Second).String(), "err", err)

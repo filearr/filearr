@@ -39,6 +39,7 @@ package localapi
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
@@ -163,6 +164,8 @@ type ScheduleEdit struct {
 // one is optional: a nil seam makes its endpoint report "unavailable" rather
 // than panicking, which is what a build/wiring gap should look like.
 type ControlSeams struct {
+	// Logger receives what Do did and why it failed; nil discards it.
+	Logger *slog.Logger
 	// State returns the live snapshot (see ControlsState).
 	State func(ctx context.Context) (ControlsState, error)
 	// SetLocalPaused sets/clears the LOCAL scan pause only. It must never touch
@@ -267,47 +270,51 @@ func (ws *WebUIServer) handleControls(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// pageCaller is who a control request on the page comes from. mutationGate
+// (webui.go) lets only requests with a session through, and a session is given
+// only to someone who may act as an administrator here.
+var pageCaller = Caller{Admin: true}
+
 // controlGate is the shared precondition for every mutation: the web UI must be
-// enabled, the seams wired, and the named permission granted. It returns the
-// live policy view when the request may proceed, or writes the refusal and
-// returns false.
+// enabled, the seams wired, and the rules (Decide) must allow the action. It
+// returns the live policy view when the request may proceed, or writes the
+// refusal and returns false.
 //
 // Note what is NOT here: authentication. That is enforced one layer out by
 // mutationGate (webui.go), BEFORE the request reaches a handler, so an
 // unauthenticated caller never learns which permissions this agent has.
-func (ws *WebUIServer) controlGate(w http.ResponseWriter, r *http.Request, permission string) (PolicyView, bool) {
+func (ws *WebUIServer) controlGate(w http.ResponseWriter, a Action) (PolicyView, bool) {
 	pv := ws.policy()
-	if !pv.WebUIEnabled {
-		writeError(w, http.StatusServiceUnavailable, errorBody{Error: "web UI disabled by policy", Code: "web_ui_disabled"})
-		return pv, false
+	var ref *Refusal
+	switch {
+	case !pv.WebUIEnabled:
+		ref = pageDisabled()
+	case ws.cfg.Controls == nil:
+		ref = unavailable("local controls are not available on this agent")
+	default:
+		// The state of the agent is Do's part: schedule and roots do not
+		// depend on it.
+		ref = Decide(pv, pageCaller, a, ControlsState{})
 	}
-	if ws.cfg.Controls == nil {
-		writeError(w, http.StatusServiceUnavailable, errorBody{
-			Error: "local controls are not available on this agent", Code: "control_unavailable",
-		})
-		return pv, false
-	}
-	allowed := false
-	var key string
-	switch permission {
-	case "scan":
-		allowed, key = pv.ScanControl, "local_scan_control"
-	case "schedule":
-		allowed, key = pv.ScheduleControl, "local_schedule_control"
-	case "roots":
-		allowed, key = pv.RootsControl, "local_roots_control"
-	}
-	if !allowed {
-		// 403, not 401: the caller IS authenticated (mutationGate ran first);
-		// central simply has not delegated this power to the local surface.
-		writeError(w, http.StatusForbidden, errorBody{
-			Error: "central policy does not allow this change from the local UI (" + key + " is off)",
-			Code:  "local_control_denied",
-			Keys:  []string{key},
-		})
+	if ref != nil {
+		writeRefusal(w, ref)
 		return pv, false
 	}
 	return pv, true
+}
+
+func writeRefusal(w http.ResponseWriter, ref *Refusal) {
+	writeError(w, ref.Status, errorBody{Error: ref.Message, Code: ref.Code, Keys: ref.Keys})
+}
+
+// runControl runs one of the actions the page shares with the tray icon.
+func (ws *WebUIServer) runControl(w http.ResponseWriter, r *http.Request, pv PolicyView, a Action) {
+	reply, ref := ws.cfg.Controls.Do(r.Context(), pv, pageCaller, a)
+	if ref != nil {
+		writeRefusal(w, ref)
+		return
+	}
+	writeJSON(w, http.StatusOK, reply)
 }
 
 // decodeControlBody decodes a small JSON body, rejecting unknown fields (the
@@ -330,124 +337,44 @@ type pauseRequest struct {
 	Paused bool `json:"paused"`
 }
 
-// handleControlPause sets or clears the LOCAL scan pause.
-//
-// Composition with central's suspend: both gate the scheduler and scanning runs
-// only when NEITHER is set. Clearing the local pause therefore does NOT resume
-// an agent central suspended — and the response says so explicitly
-// (still_paused_by_central), because a resume that appears to succeed while the
-// agent stays paused is the most confusing possible outcome.
+// handleControlPause sets or clears the LOCAL scan pause (ControlSeams.setPaused).
 func (ws *WebUIServer) handleControlPause(w http.ResponseWriter, r *http.Request) {
-	if _, ok := ws.controlGate(w, r, "scan"); !ok {
+	// Pause and resume have the same rule, so the gate can run before the body
+	// says which of the two it is.
+	pv, ok := ws.controlGate(w, ActionPause)
+	if !ok {
 		return
 	}
 	var req pauseRequest
 	if !decodeControlBody(w, r, &req) {
 		return
 	}
-	if ws.cfg.Controls.SetLocalPaused == nil {
-		writeError(w, http.StatusServiceUnavailable, errorBody{Error: "pause is not available on this agent", Code: "control_unavailable"})
-		return
+	action := ActionResume
+	if req.Paused {
+		action = ActionPause
 	}
-	if err := ws.cfg.Controls.SetLocalPaused(r.Context(), req.Paused); err != nil {
-		ws.log.Error("local controls: pause failed", "paused", req.Paused, "err", err)
-		writeError(w, http.StatusInternalServerError, errorBody{Error: "could not persist the pause state", Code: "control_write_error"})
-		return
-	}
-	ws.log.Info("local controls: scan pause changed from the local web UI", "paused", req.Paused)
-	out := map[string]any{"ok": true, "local_paused": req.Paused}
-	if !req.Paused {
-		// Report the surviving central hold rather than implying a full resume.
-		if st, err := ws.controlState(r.Context()); err == nil && st.CentralSuspended {
-			out["still_paused_by_central"] = true
-			out["notice"] = "this agent is suspended by central; scanning stays paused until it is resumed from the console"
-		}
-	}
-	writeJSON(w, http.StatusOK, out)
+	ws.runControl(w, r, pv, action)
 }
 
 // handleControlInventoryNow asks central to queue one inventory run for this
 // agent. Gated by the same local_scan_control permission as "scan now": both
 // are "make this machine do work now" decisions.
 func (ws *WebUIServer) handleControlInventoryNow(w http.ResponseWriter, r *http.Request) {
-	if _, ok := ws.controlGate(w, r, "scan"); !ok {
-		return
+	if pv, ok := ws.controlGate(w, ActionInventory); ok {
+		ws.runControl(w, r, pv, ActionInventory)
 	}
-	if ws.cfg.Controls.InventoryNow == nil {
-		writeError(w, http.StatusServiceUnavailable, errorBody{Error: "inventory trigger is not available on this agent", Code: "control_unavailable"})
-		return
-	}
-	if st, err := ws.controlState(r.Context()); err == nil && st.CentralSuspended {
-		writeError(w, http.StatusConflict, errorBody{
-			Error: "this agent is suspended by central; resume it from the console first",
-			Code:  "central_suspended",
-		})
-		return
-	}
-	out, err := ws.cfg.Controls.InventoryNow(r.Context())
-	if err != nil {
-		ws.log.Warn("local controls: inventory request refused or failed", "err", err)
-		// Central's own refusals (already queued, nothing configured) and an
-		// unreachable central all surface verbatim: the operator standing at
-		// this machine needs the reason, not a generic failure.
-		writeError(w, http.StatusBadGateway, errorBody{
-			Error: "central did not queue the inventory run: " + err.Error(),
-			Code:  "central_refused",
-		})
-		return
-	}
-	ws.log.Info("local controls: inventory run requested from the local web UI")
-	resp := map[string]any{"ok": true, "queued": true}
-	if id, ok := out["id"]; ok {
-		resp["command_id"] = id
-	}
-	writeJSON(w, http.StatusOK, resp)
 }
 
 // handleControlScanNow triggers one immediate scan.
 func (ws *WebUIServer) handleControlScanNow(w http.ResponseWriter, r *http.Request) {
-	if _, ok := ws.controlGate(w, r, "scan"); !ok {
-		return
+	if pv, ok := ws.controlGate(w, ActionScan); ok {
+		ws.runControl(w, r, pv, ActionScan)
 	}
-	if ws.cfg.Controls.ScanNow == nil {
-		writeError(w, http.StatusServiceUnavailable, errorBody{Error: "scan trigger is not available on this agent", Code: "control_unavailable"})
-		return
-	}
-	// A pause is a standing instruction, not a mood: honour it here too, so
-	// "pause" cannot be worked around by pressing "scan now".
-	st, err := ws.controlState(r.Context())
-	if err == nil {
-		if st.CentralSuspended {
-			writeError(w, http.StatusConflict, errorBody{
-				Error: "this agent is suspended by central; resume it from the console first",
-				Code:  "central_suspended",
-			})
-			return
-		}
-		if st.LocalPaused {
-			writeError(w, http.StatusConflict, errorBody{
-				Error: "scanning is paused locally; resume before triggering a scan",
-				Code:  "scan_paused",
-			})
-			return
-		}
-		if st.ScanRunning {
-			writeError(w, http.StatusConflict, errorBody{Error: "a scan is already running", Code: "scan_running"})
-			return
-		}
-	}
-	if err := ws.cfg.Controls.ScanNow(r.Context()); err != nil {
-		ws.log.Error("local controls: scan trigger failed", "err", err)
-		writeError(w, http.StatusInternalServerError, errorBody{Error: "could not start a scan", Code: "control_action_error"})
-		return
-	}
-	ws.log.Info("local controls: scan triggered from the local web UI")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "started": true})
 }
 
 // handleControlSchedule edits the LOCAL schedule overrides.
 func (ws *WebUIServer) handleControlSchedule(w http.ResponseWriter, r *http.Request) {
-	pv, ok := ws.controlGate(w, r, "schedule")
+	pv, ok := ws.controlGate(w, ActionSchedule)
 	if !ok {
 		return
 	}
@@ -563,7 +490,7 @@ type rootsRequest struct {
 // path to allow-list a second endpoint (controlMutationPaths / the method
 // backstop) buys nothing but another way for the two lists to drift.
 func (ws *WebUIServer) handleControlRoots(w http.ResponseWriter, r *http.Request) {
-	pv, ok := ws.controlGate(w, r, "roots")
+	pv, ok := ws.controlGate(w, ActionRoots)
 	if !ok {
 		return
 	}
@@ -737,7 +664,7 @@ func (ws *WebUIServer) shareLocationEdit(w http.ResponseWriter, r *http.Request,
 			return "", false
 		}
 	}
-	st, err := ws.controlState(r.Context())
+	st, err := ws.cfg.Controls.state(r.Context())
 	if err != nil {
 		ws.log.Error("local controls: state snapshot failed", "err", err)
 		writeError(w, http.StatusInternalServerError, errorBody{Error: "control state unavailable", Code: "control_state_error"})
@@ -755,14 +682,6 @@ func (ws *WebUIServer) shareLocationEdit(w http.ResponseWriter, r *http.Request,
 		return "", false
 	}
 	return location, true
-}
-
-// controlState fetches the live snapshot, tolerating an unwired seam.
-func (ws *WebUIServer) controlState(ctx context.Context) (ControlsState, error) {
-	if ws.cfg.Controls == nil || ws.cfg.Controls.State == nil {
-		return ControlsState{}, nil
-	}
-	return ws.cfg.Controls.State(ctx)
 }
 
 // --- tiny local helpers (no new dependencies) --------------------------------

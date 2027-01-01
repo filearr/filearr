@@ -137,7 +137,8 @@ knowing them and cannot set them.
 **Policy is the only source** for the local-access gates (`local_access_enabled`,
 `web_ui_enabled`, `auth_required`, `path_scope`, `offline_grace_seconds`), the
 three local self-administration permissions (`local_scan_control`,
-`local_schedule_control`, `local_roots_control`), the extraction pass, and the
+`local_schedule_control`, `local_roots_control`), the two tray keys
+(`tray_enabled`, `local_control_all_users`), the extraction pass, and the
 upload rate cap. `FILEARR_AGENT_WEBUI_ADDR` and `FILEARR_AGENT_WEBUI_ALLOW_REMOTE`
 widen the *listener* only; the policy gate still decides whether anything is
 served on it.

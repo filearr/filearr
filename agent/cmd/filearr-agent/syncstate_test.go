@@ -32,16 +32,40 @@ func TestSyncTrackerStreaksAndSnapshot(t *testing.T) {
 	}
 }
 
+func TestSyncTrackerFailingSince(t *testing.T) {
+	now := time.Date(2026, 8, 25, 12, 0, 0, 0, time.UTC)
+	tr := &syncTracker{channels: map[string]*syncChannel{}, now: func() time.Time { return now }}
+	down := errors.New("dial tcp: connection refused")
+	check := func(step string, want time.Time) {
+		t.Helper()
+		if _, channels := tr.contact(); !channels["commands"].FailingSince.Equal(want) {
+			t.Errorf("%s: failing since %s, want %s", step, channels["commands"].FailingSince, want)
+		}
+	}
+	first := now
+	tr.report("commands", down, time.Second)
+	check("first failure", first)
+	now = now.Add(time.Minute)
+	tr.report("commands", down, time.Second)
+	check("second failure", first)
+	now = now.Add(time.Minute)
+	tr.report("commands", nil, 0)
+	check("success", time.Time{})
+	now = now.Add(time.Minute)
+	tr.report("commands", down, time.Second)
+	check("next streak", now)
+}
+
 func TestClassifySyncError(t *testing.T) {
 	cases := map[string]string{
-		"commands poll: 503 — central: maintenance":                 "maintenance",
-		"replication-batch: 503 Service Unavailable":                 "overloaded",
-		"commands poll: central returned 429 Too Many Requests":      "overloaded",
-		"commands poll: central rejected the agent bearer token (401)": "auth",
+		"commands poll: 503 — central: maintenance":                                                      "maintenance",
+		"replication-batch: 503 Service Unavailable":                                                     "overloaded",
+		"commands poll: central returned 429 Too Many Requests":                                          "overloaded",
+		"commands poll: central rejected the agent bearer token (401)":                                   "auth",
 		"Post \"https://c\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)": "timeout",
-		"dial tcp 192.0.2.5:443: connect: connection refused":         "unreachable",
-		"lookup agents.example.com: no such host":                     "unreachable",
-		"something odd":                                               "error",
+		"dial tcp 192.0.2.5:443: connect: connection refused":                                            "unreachable",
+		"lookup agents.example.com: no such host":                                                        "unreachable",
+		"something odd": "error",
 	}
 	for msg, want := range cases {
 		if got := classifySyncError(errors.New(msg)); got != want {

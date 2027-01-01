@@ -169,7 +169,14 @@ async def test_a_higher_priority_group_can_revoke_one_delegation(client):
 # Validation                                                                    #
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize(
-    "key", ["local_scan_control", "local_schedule_control", "local_roots_control"]
+    "key",
+    [
+        "local_scan_control",
+        "local_schedule_control",
+        "local_roots_control",
+        "tray_enabled",
+        "local_control_all_users",
+    ],
 )
 async def test_local_control_keys_must_be_boolean(client, key):
     c, _, _ = client

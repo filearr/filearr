@@ -28,6 +28,7 @@ import (
 func webControlSeams(daemonCtx context.Context, cfg *config, ops *opState, log *slog.Logger) *localapi.ControlSeams {
 	dataDir := cfg.DataDir
 	return &localapi.ControlSeams{
+		Logger: log,
 		State: func(_ context.Context) (localapi.ControlsState, error) {
 			return controlsState(dataDir, ops), nil
 		},

@@ -1,0 +1,104 @@
+package main
+
+// The service's side of the Windows tray icon: the status it reports.
+
+import (
+	"log/slog"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/filearr/filearr/agent/internal/jsonfile"
+	"github.com/filearr/filearr/agent/internal/localapi"
+	"github.com/filearr/filearr/agent/internal/tray"
+)
+
+// scanSilence is how long a scan may go without a sign of life before the
+// status stops calling it running. A killed scan leaves "running" in its files.
+const scanSilence = 10 * time.Minute
+
+// trayActions are the actions the tray's menu offers.
+var trayActions = []localapi.Action{
+	localapi.ActionPause, localapi.ActionResume, localapi.ActionScan, localapi.ActionInventory, localapi.ActionPage,
+}
+
+// trayStatus reports the live state to one caller. Each signed-in session asks
+// every 10 seconds, so it reads a few small files and nothing else. A file that
+// is missing or broken counts as empty.
+func trayStatus(dataDir string, ops *opState, pv localapi.PolicyView, who localapi.Caller, now time.Time) tray.Status {
+	var st tray.Status
+	st.Host, _ = os.Hostname()
+	st.LastContact, st.Channels = syncStatus.contact()
+	if ops != nil {
+		st.Maintenance = ops.CentralMaintenance()
+		st.Suspended = ops.Suspended()
+		st.Paused = ops.LocalScanPaused()
+	}
+
+	var roots map[string]rootScanStat
+	readStateFile(dataDir, scanRootsFile, &roots)
+	st.ScanRunning, st.ScanRoot, st.ScanSeen = reportedScan(dataDir, roots, now)
+	// A scan this process started is running even before its first report.
+	st.ScanRunning = st.ScanRunning || scanInFlight.Load()
+	st.LastScanEnd, st.LastScanResult = lastScan(roots)
+
+	// The scheduler already logs a bad schedule; do not repeat it per request.
+	spec := resolveScanSchedule(dataDir, os.Getenv, slog.New(slog.DiscardHandler))
+	st.NextScan = spec.next(now, schedBase.Load())
+	st.OnStartOnly = spec.onStart && st.NextScan.IsZero()
+
+	state := localapi.ControlsState{
+		LocalPaused: st.Paused, CentralSuspended: st.Suspended, ScanRunning: st.ScanRunning,
+	}
+	st.Refused = map[string]string{}
+	for _, a := range trayActions {
+		if ref := localapi.Decide(pv, who, a, state); ref != nil {
+			st.Refused[string(a)] = ref.Code
+		}
+	}
+	return st
+}
+
+// reportedScan finds the scan that is running according to the files every scan
+// process writes, also one started on the command line. Progress is in
+// scan-status.json; a root that has just started is only in scan-roots.json.
+func reportedScan(dataDir string, roots map[string]rootScanStat, now time.Time) (running bool, root string, seen int) {
+	var newest time.Time
+	alive := func(stamp string) bool {
+		t, err := time.Parse(time.RFC3339, stamp)
+		if err != nil || now.Sub(t).Abs() >= scanSilence || !t.After(newest) {
+			return false
+		}
+		newest = t
+		return true
+	}
+	var progress scanStatus
+	readStateFile(dataDir, "scan-status.json", &progress)
+	if progress.Running && alive(progress.UpdatedAt) {
+		running, root, seen = true, progress.Root, progress.Seen
+	}
+	for path, r := range roots {
+		if r.Status == "running" && alive(r.StartedAt) {
+			running, root, seen = true, path, 0
+		}
+	}
+	return running, root, seen
+}
+
+// lastScan is the end and the result of the scan that ended last, of any root.
+func lastScan(roots map[string]rootScanStat) (end time.Time, result string) {
+	for _, r := range roots {
+		if t, err := time.Parse(time.RFC3339, r.FinishedAt); err == nil && t.After(end) {
+			end, result = t, r.Status
+		}
+	}
+	return end, result
+}
+
+// readStateFile reads one of the scan's JSON files into v, which keeps its zero
+// value when the file is missing or not valid JSON.
+func readStateFile(dataDir, name string, v any) {
+	if b, err := os.ReadFile(filepath.Join(dataDir, name)); err == nil {
+		_ = jsonfile.Unmarshal(b, v)
+	}
+}

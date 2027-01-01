@@ -126,6 +126,31 @@ func TestLocalControlPermissionsDefaultOff(t *testing.T) {
 	}
 }
 
+func TestTrayPolicyDefaults(t *testing.T) {
+	var none Policy
+	if !none.TrayEnabledValue() || none.LocalControlAllUsersValue() {
+		t.Fatal("absent keys: the tray is on, control for everyone is off")
+	}
+	p, err := ParsePolicy([]byte(`{"tray_enabled":false,"local_control_all_users":true}`))
+	if err != nil || p.TrayEnabledValue() || !p.LocalControlAllUsersValue() {
+		t.Fatalf("set keys not honoured: %+v %v", p, err)
+	}
+}
+
+// The tray keys must reach the resolved surface the daemon reads.
+func TestLocalSurfaceCarriesTrayPolicies(t *testing.T) {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	ls := PolicyDoc{Policy: []byte(`{}`)}.LocalSurface(now, DefaultOfflineGrace)
+	if !ls.TrayEnabled || ls.ControlAllUsers {
+		t.Fatalf("empty policy: %+v", ls)
+	}
+	doc := PolicyDoc{Policy: []byte(`{"tray_enabled":false,"local_control_all_users":true}`)}
+	ls = doc.LocalSurface(now, DefaultOfflineGrace)
+	if ls.TrayEnabled || !ls.ControlAllUsers {
+		t.Fatalf("set keys: %+v", ls)
+	}
+}
+
 // LocalSurface must report which keys central EXPLICITLY set — that set is what
 // locks a field in the local UI, and it has to include keys this build does not
 // model (a newer central may set one before the agent understands it).

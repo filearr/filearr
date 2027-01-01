@@ -268,7 +268,7 @@ jobs:
           cache-dependency-path: agent/go.sum
 
       - name: Test
-        run: go test ./internal/install ./internal/filelock ./internal/update ./internal/enroll
+        run: go test ./internal/install ./internal/filelock ./internal/update ./internal/enroll ./internal/localapi ./internal/tray
 
   alembic-check:
     name: alembic drift check

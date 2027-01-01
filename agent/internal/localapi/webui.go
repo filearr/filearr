@@ -28,7 +28,8 @@ package localapi
 //     printed to the daemon log as a http://127.0.0.1:PORT/?token=… URL; a valid
 //     token is exchanged (GET → Set-Cookie → redirect stripping the token) for an
 //     HttpOnly + SameSite=Strict + Path-scoped session cookie (Jupyter's pattern,
-//     §2.4). Constant-time token/cookie compare.
+//     §2.4). Constant-time token/cookie compare. The tray icon signs in with a
+//     one-time code instead of the token (signin.go).
 //   - Policy-gated: the listener serves ONLY while the EFFECTIVE web-UI capability
 //     is on (web_ui_enabled AND policy fresh within grace, PolicyView.WebUIEnabled
 //     computed by config.LocalSurface). Central disabling it, or the policy going
@@ -54,6 +55,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -132,7 +134,7 @@ type WebUIConfig struct {
 	// GateInterval overrides the policy re-check cadence (test seam).
 	GateInterval time.Duration
 	Logger       *slog.Logger
-	// Now is a clock seam (unused for the web UI today; reserved for parity).
+	// Now is a clock seam for the sign-in codes and sessions; nil = time.Now.
 	Now func() time.Time
 }
 
@@ -144,6 +146,9 @@ type WebUIServer struct {
 	gateInterval time.Duration
 	assets       fs.FS             // the "assets" subtree of assetsFS
 	etags        map[string]string // asset path (no leading slash) → strong ETag
+
+	liveMu sync.Mutex
+	live   *pageListener // nil while the page is not listening
 }
 
 // NewWebUI constructs a WebUIServer, applying defaults and precomputing the
@@ -199,10 +204,12 @@ func computeETags(fsys fs.FS, out map[string]string) error {
 
 // webAuth is the per-listen credential pair: the bootstrap token (printed in the
 // URL) and the session-cookie secret it is exchanged for. Both are fresh random
-// values per listener start, so a UI bounce rotates them.
+// values per listener start, so a UI bounce rotates them. signIns holds the
+// one-time codes and their sessions, which never include these two values.
 type webAuth struct {
 	token   string
 	session string
+	signIns *signInStore
 }
 
 func newWebAuth() (webAuth, error) {
@@ -214,7 +221,7 @@ func newWebAuth() (webAuth, error) {
 	if err != nil {
 		return webAuth{}, err
 	}
-	return webAuth{token: tok, session: sess}, nil
+	return webAuth{token: tok, session: sess, signIns: &signInStore{}}, nil
 }
 
 func randHex(n int) (string, error) {
@@ -254,6 +261,7 @@ func (ws *WebUIServer) Run(ctx context.Context) error {
 	stop := func(reason string) {
 		if srv != nil {
 			ws.log.Info("stopping local web UI", "reason", reason, "addr", ws.cfg.Addr)
+			ws.setLive(nil)
 			_ = srv.Close()
 			srv = nil
 		}
@@ -278,10 +286,13 @@ func (ws *WebUIServer) Run(ctx context.Context) error {
 						ReadHeaderTimeout: 10 * time.Second,
 						IdleTimeout:       120 * time.Second,
 					}
+					live := &pageListener{addr: ln.Addr(), auth: auth}
+					ws.setLive(live)
 					go func(hs *http.Server, l net.Listener) {
 						if err := hs.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
 							ws.log.Error("local web UI serve loop exited", "err", err)
 						}
+						ws.clearLive(live)
 					}(srv, ln)
 					loggedDisabled = false
 					ws.announce(ln.Addr().String(), auth)
@@ -400,12 +411,12 @@ func webMethodBackstop(next http.Handler) http.Handler {
 // That decision must not silently extend to changing what the machine DOES —
 // pausing its scanning, rewriting its schedule, removing a scan root. So the
 // bootstrap token is always exchangeable for a session (authGate performs the
-// exchange even when auth is not required), and an action without that session
+// exchange even when auth is not required), and an action without a session
 // is 401'd here, before the handler learns anything about this agent's
 // permissions.
 func (ws *WebUIServer) mutationGate(auth webAuth, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !hasValidSession(r, auth.session) {
+		if !ws.validSession(auth, r) {
 			writeError(w, http.StatusUnauthorized, errorBody{
 				Error: "unauthorized: local control actions always require the agent's bootstrap token, " +
 					"even when reads are open (auth_required=false)",
@@ -482,31 +493,35 @@ func validateLoopbackAddr(addr string) error {
 // authGate enforces the session cookie when policy auth_required. With no valid
 // cookie it performs the one-time bootstrap-token exchange: a request carrying a
 // valid ?token= gets the HttpOnly + SameSite=Strict session cookie and a redirect
-// that strips the token from the URL (Jupyter's pattern). Otherwise it 401s. When
-// auth is not required the gate is a pass-through (still loopback + Host-checked).
+// that strips the token from the URL (Jupyter's pattern). A one-time ?code= from
+// the tray icon works the same way and gives a session of its own, also to a
+// browser that is signed in already: that starts its 8 hours again. Otherwise it
+// 401s. When auth is not required the gate is a pass-through (still loopback +
+// Host-checked).
 func (ws *WebUIServer) authGate(auth webAuth, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if hasValidSession(r, auth.session) {
-			next.ServeHTTP(w, r)
-			return
+		session, signedIn := ws.redeemCode(auth, r)
+		if !signedIn {
+			if ws.validSession(auth, r) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if tok := r.URL.Query().Get("token"); tok != "" && constantTimeEq(tok, auth.token) {
+				session, signedIn = auth.session, true
+			}
 		}
-		validToken := false
-		if tok := r.URL.Query().Get("token"); tok != "" && constantTimeEq(tok, auth.token) {
-			validToken = true
-		}
-		if validToken {
+		if signedIn {
 			http.SetCookie(w, &http.Cookie{
 				Name:     webSessionCookie,
-				Value:    auth.session,
+				Value:    session,
 				Path:     "/",
 				HttpOnly: true,
 				SameSite: http.SameSiteStrictMode,
 				Secure:   false, // loopback plaintext http
 			})
-			// Redirect to the same path with the token stripped (never leave the
-			// token in history / logs / Referer).
-			stripped := stripToken(r.URL)
-			http.Redirect(w, r, stripped, http.StatusSeeOther)
+			// Redirect to the same path with the token or code stripped (never
+			// leave it in history / logs / Referer).
+			http.Redirect(w, r, stripToken(r.URL), http.StatusSeeOther)
 			return
 		}
 		if !ws.policy().AuthRequired {
@@ -538,24 +553,16 @@ const unauthorizedPage = `<!doctype html><meta charset="utf-8"><title>Filearr �
 	`<h1>Token required</h1><p>Open the tokenized <code>http://127.0.0.1:PORT/?token=…</code> ` +
 	`URL printed in the agent log to sign in to the local web UI.</p></body>`
 
-// hasValidSession constant-time compares the session cookie to the expected value.
-func hasValidSession(r *http.Request, want string) bool {
-	c, err := r.Cookie(webSessionCookie)
-	if err != nil {
-		return false
-	}
-	return constantTimeEq(c.Value, want)
-}
-
 func constantTimeEq(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
-// stripToken returns the request path with the token query param removed (all
-// other params preserved).
+// stripToken returns the request path with the token and code query params
+// removed (all other params preserved).
 func stripToken(u *url.URL) string {
 	q := u.Query()
 	q.Del("token")
+	q.Del("code")
 	// Exactly one leading slash: "//host/…" would redirect to another site.
 	out := "/" + strings.TrimLeft(u.EscapedPath(), `/\`)
 	if enc := q.Encode(); enc != "" {
