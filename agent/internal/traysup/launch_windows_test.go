@@ -4,18 +4,24 @@ package traysup
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 	"unsafe"
 
+	winio "github.com/Microsoft/go-winio"
 	"golang.org/x/sys/windows"
 
 	"github.com/filearr/filearr/agent/internal/tray"
@@ -26,9 +32,11 @@ import (
 // of them must pass on GitHub; none skips.
 
 const (
-	roleEnv = "TRAYSUP_TEST_ROLE"
-	dirEnv  = "TRAYSUP_TEST_DIR"  // where the stand-in for the tray reports
-	exitEnv = "TRAYSUP_TEST_EXIT" // the code it ends with; empty: it keeps running
+	roleEnv    = "TRAYSUP_TEST_ROLE"
+	browserEnv = "TRAYSUP_TEST_BROWSER" // not empty: the tray opens a browser
+	deafEnv    = "TRAYSUP_TEST_DEAF"    // not empty: the tray ignores that it is asked to end
+	dirEnv     = "TRAYSUP_TEST_DIR"     // where the stand-in for the tray reports
+	exitEnv    = "TRAYSUP_TEST_EXIT"    // the code it ends with; empty: it keeps running
 )
 
 // TestMain doubles as the other programs: the service that is killed, the tray
@@ -36,8 +44,8 @@ const (
 func TestMain(m *testing.M) {
 	role := os.Getenv(roleEnv)
 	switch {
-	case len(os.Args) == 2 && os.Args[1] == trayArgument:
-		standInTray()
+	case len(os.Args) == 4 && os.Args[1] == trayArgument && os.Args[2] == "-"+tray.StopEventFlag:
+		standInTray(os.Args[3])
 	case role == "service":
 		standInService()
 	case role == "browser":
@@ -58,7 +66,7 @@ func reportPath(dir string, pid int) string {
 	return filepath.Join(dir, fmt.Sprintf("filearr-traysup-test-%d.json", pid))
 }
 
-func standInTray() {
+func standInTray(stopEvent string) {
 	fail := func(err error) {
 		if err != nil {
 			os.Exit(99)
@@ -74,16 +82,29 @@ func standInTray() {
 	r.TempDir = os.TempDir()
 	dir := os.Getenv(dirEnv)
 	r.TestVars = dir != ""
-	if r.TestVars {
+	if !r.TestVars {
+		dir = r.TempDir
+	}
+	if os.Getenv(browserEnv) != "" {
 		cmd := exec.Command(os.Args[0])
 		cmd.Env = append(os.Environ(), roleEnv+"=browser")
 		fail(cmd.Start())
 		r.Browser = cmd.Process.Pid
-	} else {
-		dir = r.TempDir
+	}
+	if !tray.ValidStopEvent(stopEvent) {
+		os.Exit(98)
 	}
 	fail(writeJSON(reportPath(dir, os.Getpid()), r))
-	time.Sleep(time.Minute)
+	if os.Getenv(deafEnv) != "" {
+		stopEvent = ""
+	}
+	ctx, cancel := tray.WithStopEvent(context.Background(), stopEvent)
+	defer cancel()
+	select {
+	case <-ctx.Done(): // ends with 0
+	case <-time.After(time.Minute):
+		os.Exit(97)
+	}
 }
 
 func standInService() {
@@ -95,9 +116,12 @@ func standInService() {
 	}
 	program, err := os.Executable()
 	fail(err)
-	l, err := NewLauncher(program)
+	made, err := NewLauncher(program, slog.New(slog.DiscardHandler))
 	fail(err)
-	p, err := l.(*launcher).start(sameUser)
+	l := made.(*launcher)
+	l.stopRights, err = rightsForMe()
+	fail(err)
+	p, err := l.start(sameUser)
 	fail(err)
 	pid, err := windows.GetProcessId(p.handle)
 	fail(err)
@@ -112,20 +136,41 @@ func sameUser(program, commandLine, workDir *uint16, flags uint32, pi *windows.P
 	return windows.CreateProcess(program, commandLine, nil, nil, false, flags, nil, workDir, si, pi)
 }
 
+// rightsForMe gives an event to this account, which may do all with it. Only
+// SYSTEM can use the rights of the service.
+func rightsForMe() (string, error) {
+	me, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return "", err
+	}
+	sid := me.User.Sid.String()
+	return "O:" + sid + "D:P(A;;GA;;;" + sid + ")", nil
+}
+
 func testLauncher(t *testing.T) *launcher {
+	t.Helper()
+	l, _ := testLauncherWithLog(t)
+	return l
+}
+
+func testLauncherWithLog(t *testing.T) (*launcher, *bytes.Buffer) {
 	t.Helper()
 	program, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	made, err := NewLauncher(program)
+	log := &bytes.Buffer{} // read it only after the tray has ended
+	made, err := NewLauncher(program, slog.New(slog.NewTextHandler(log, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	l := made.(*launcher)
 	l.userToken = func(uint32) (windows.Token, error) { return openOwnToken() }
+	if l.stopRights, err = rightsForMe(); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { l.Close() })
-	return l
+	return l, log
 }
 
 func openOwnToken() (windows.Token, error) {
@@ -249,7 +294,7 @@ func TestTrayEndsWithParent(t *testing.T) {
 		t.Fatalf("the service did not start a tray: %q", line)
 	}
 	child := open(t, pid)
-	open(t, readReport(t, dir, pid).Browser) // so that it does not outlive the test
+	readReport(t, dir, pid)
 	if endsWithin(t, child, 300*time.Millisecond) {
 		t.Fatal("the tray ended before its service")
 	}
@@ -266,6 +311,7 @@ func TestTrayEndsWithParent(t *testing.T) {
 func TestBrowserOutlivesTray(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv(dirEnv, dir)
+	t.Setenv(browserEnv, "1")
 	l := testLauncher(t)
 	p, err := l.start(sameUser)
 	if err != nil {
@@ -327,10 +373,191 @@ func TestStartAsUser(t *testing.T) {
 	default:
 		t.Fatal("Kill returned before the tray ended")
 	}
-	if p.ExitCode() != killedCode {
-		t.Errorf("exit code %d after Kill", p.ExitCode())
+	if p.ExitCode() != tray.ExitOK {
+		t.Errorf("exit code %d, want the tray to end by itself when asked", p.ExitCode())
 	}
 	p.Kill() // harmless
+}
+
+// Two trays that do not listen: both are ended by force, after one wait.
+func TestDeafTraysAreKilled(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(dirEnv, dir)
+	t.Setenv(deafEnv, "1")
+	l := testLauncher(t)
+	var trays []*process
+	for range 2 {
+		p, err := l.start(sameUser)
+		if err != nil {
+			t.Fatal(err)
+		}
+		trays = append(trays, p)
+		readReport(t, dir, pidOf(t, p))
+	}
+	begin := time.Now()
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(begin); d < askWait || d >= 2*askWait {
+		t.Errorf("Close took %s, want a little more than %s", d, askWait)
+	}
+	for _, p := range trays {
+		select {
+		case <-p.Done():
+		default:
+			t.Fatal("Close returned before the trays ended")
+		}
+		if p.ExitCode() != killedCode {
+			t.Errorf("exit code %d, want %d", p.ExitCode(), killedCode)
+		}
+	}
+}
+
+// Whatever goes wrong while waiting, the tray counts as ended, it does end, and
+// the log says why.
+func TestWaitingFails(t *testing.T) {
+	for name, wait := range map[string]func(windows.Handle) (int, error){
+		"error": func(windows.Handle) (int, error) { return 0, errors.New("no wait") },
+		"panic": func(windows.Handle) (int, error) { panic("no wait") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(deafEnv, "1")
+			t.Setenv(dirEnv, t.TempDir())
+			l, log := testLauncherWithLog(t)
+			var child windows.Handle
+			l.waitForEnd = func(h windows.Handle) (int, error) {
+				pid, err := windows.GetProcessId(h)
+				if err != nil {
+					return 0, err
+				}
+				if child, err = windows.OpenProcess(windows.SYNCHRONIZE, false, pid); err != nil {
+					return 0, err
+				}
+				return wait(h)
+			}
+			p, err := l.start(sameUser)
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-p.Done():
+			case <-time.After(10 * time.Second):
+				t.Fatal("Done stays open")
+			}
+			if child == 0 {
+				t.Fatalf("could not watch the tray: %s", log)
+			}
+			defer windows.CloseHandle(child)
+			if p.ExitCode() != killedCode || !endsWithin(t, child, 5*time.Second) {
+				t.Errorf("exit code %d, or the tray still runs", p.ExitCode())
+			}
+			if !strings.Contains(log.String(), "its end") {
+				t.Errorf("not logged: %q", log)
+			}
+		})
+	}
+}
+
+func openEvent(name string, access uint32) error {
+	name16, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return err
+	}
+	h, err := windows.OpenEvent(access, false, name16)
+	if err == nil {
+		windows.CloseHandle(h)
+	}
+	return err
+}
+
+// What signed-in people get, given to this account: it may wait for the event
+// but neither set nor reset it, which both need EVENT_MODIFY_STATE.
+func TestStopEventOnlyToWaitFor(t *testing.T) {
+	own, err := rightsForMe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	me, _, _ := strings.Cut(strings.TrimPrefix(own, "O:"), "D:")
+	mine := strings.NewReplacer("O:SY", "O:"+me, ";;;IU)", ";;;"+me+")").Replace(stopRights)
+	if strings.Count(mine, me) != 2 {
+		t.Fatalf("unexpected rights %s", mine)
+	}
+	event, name, err := newStopEvent(mine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(event)
+	if !tray.ValidStopEvent(name) {
+		t.Errorf("the tray would refuse the name %q", name)
+	}
+	if err := openEvent(name, windows.SYNCHRONIZE); err != nil {
+		t.Errorf("wait: %v", err)
+	}
+	for _, access := range []uint32{windows.EVENT_MODIFY_STATE, windows.EVENT_ALL_ACCESS, windows.GENERIC_WRITE} {
+		if err := openEvent(name, access); !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			t.Errorf("access %#x: %v, want access denied", access, err)
+		}
+	}
+
+	first, name, err := newStopEvent(own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(first)
+	if h, err := createEvent(name, own); !errors.Is(err, windows.ERROR_ALREADY_EXISTS) || h != 0 {
+		t.Errorf("a name that exists: %v, %v", h, err)
+	}
+}
+
+// Exactly the service's rights, as Windows stores them.
+func TestStopEventRights(t *testing.T) {
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		const why = "making an event for SYSTEM needs an elevated administrator"
+		if os.Getenv("GITHUB_ACTIONS") == "true" {
+			t.Fatal(why)
+		}
+		t.Skip(why)
+	}
+	var event windows.Handle
+	err := winio.RunWithPrivilege(winio.SeRestorePrivilege, func() (err error) {
+		event, _, err = newStopEvent(stopRights)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(event)
+	sd, err := windows.GetSecurityInfo(event, windows.SE_KERNEL_OBJECT,
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	control, _, err := sd.Control()
+	if err != nil || control&windows.SE_DACL_PROTECTED == 0 {
+		t.Errorf("the rights are not protected: %#x, %v", control, err)
+	}
+	owner, _, err := sd.Owner()
+	if err != nil || owner.String() != "S-1-5-18" {
+		t.Errorf("owner %v, %v, want SYSTEM", owner, err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil || dacl == nil {
+		t.Fatalf("no access list: %v", err)
+	}
+	var got []string
+	for i := range uint32(dacl.AceCount) {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, i, &ace); err != nil {
+			t.Fatal(err)
+		}
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+		got = append(got, fmt.Sprintf("type %d %s %#x", ace.Header.AceType, sid, uint32(ace.Mask)))
+	}
+	runtime.KeepAlive(sd)
+	want := []string{"type 0 S-1-5-18 0x1f0003", "type 0 S-1-5-4 0x100000"} // all to SYSTEM, waiting to signed-in people
+	if !slices.Equal(got, want) {
+		t.Errorf("rights:\n got %q\nwant %q", got, want)
+	}
 }
 
 func TestStartRefusesAnotherSignIn(t *testing.T) {
@@ -372,6 +599,7 @@ func TestSessionsNamesTheSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("%d sessions besides session 0", len(list))
 	for _, s := range list {
 		if s.ID == 0 || s.Logon != want {
 			t.Errorf("session %+v, want logon %q", s, want)
@@ -385,12 +613,18 @@ func TestSessionsNamesTheSignIn(t *testing.T) {
 
 func TestNobodySignedIn(t *testing.T) {
 	l := testLauncher(t)
-	for _, none := range []error{
-		windows.ERROR_NO_TOKEN, windows.ERROR_FILE_NOT_FOUND, windows.ERROR_CTX_WINSTATION_NOT_FOUND,
-	} {
-		l.userToken = func(uint32) (windows.Token, error) { return 0, none }
-		if logon, err := l.logonOf(7); logon != "" || err != nil {
-			t.Errorf("%v: got %q, %v", none, logon, err)
+	l.userToken = func(uint32) (windows.Token, error) { return 0, windows.ERROR_NO_TOKEN }
+	if logon, err := l.logonOf(7); logon != "" || err != nil {
+		t.Errorf("nobody signed in: got %q, %v", logon, err)
+	}
+	// The sign-in may still be there, so this must not look like "nobody".
+	for _, gone := range []error{windows.ERROR_FILE_NOT_FOUND, windows.ERROR_CTX_WINSTATION_NOT_FOUND} {
+		l.userToken = func(uint32) (windows.Token, error) { return 0, gone }
+		if _, err := l.logonOf(7); !sessionEnding(err) {
+			t.Errorf("%v: got %v", gone, err)
+		}
+		if list, err := l.Sessions(); len(list) != 0 || (err != nil && !errors.Is(err, ErrUnclear)) {
+			t.Errorf("%v: Sessions gave %v, %v", gone, list, err)
 		}
 	}
 	l.userToken = func(uint32) (windows.Token, error) { return 0, windows.ERROR_ACCESS_DENIED }
@@ -401,7 +635,7 @@ func TestNobodySignedIn(t *testing.T) {
 
 func TestNewLauncherNeedsAFullPath(t *testing.T) {
 	for _, program := range []string{"", "filearr-agent.exe", `C:\a" b\filearr-agent.exe`} {
-		if _, err := NewLauncher(program); err == nil {
+		if _, err := NewLauncher(program, slog.New(slog.DiscardHandler)); err == nil {
 			t.Errorf("%q was accepted", program)
 		}
 	}

@@ -27,6 +27,10 @@ const (
 	restartWindow = 10 * time.Minute
 )
 
+// ErrUnclear is the error of Sessions when Windows lists a session that it no
+// longer knows, which is normal for a moment while somebody signs out.
+var ErrUnclear = errors.New("a session is ending")
+
 // Session is one person's sign-in at this PC.
 type Session struct {
 	ID    uint32 // Windows gives the number of an ended session out again
@@ -47,12 +51,15 @@ type Launcher interface {
 type Process interface {
 	Done() <-chan struct{}
 	ExitCode() int // valid once Done is closed
-	Kill()         // ends it and waits for that, but not for long
+	Kill()         // asks it to end, then forces it; waits for a few seconds at most
 }
 
 // Run keeps one tray in every session until ctx ends, and then ends them all. A
 // tray that ended with tray.ExitHidden stays away for that sign-in; hiddenFile
 // keeps this across restarts of the service. The caller closes l afterwards.
+//
+// After ctx has ended, Run returns within seconds, unless a call to Windows
+// hangs: nothing can interrupt one. Who waits for Run must set a limit.
 func Run(ctx context.Context, l Launcher, enabled func() bool, hiddenFile string, log *slog.Logger) {
 	s := &supervisor{
 		l: l, enabled: enabled, file: hiddenFile, log: log,
@@ -98,19 +105,26 @@ type trayState struct {
 }
 
 func (s *supervisor) check(ctx context.Context) {
-	s.reap()
-	s.save()
 	if !s.enabled() {
 		s.end(func(Session) bool { return true })
 		s.save()
 		return
 	}
 	sessions, err := s.l.Sessions()
-	s.report("look for signed-in sessions", err)
-	if err == nil {
-		s.forgetOthers(sessions)
-		s.save()
+	if !errors.Is(err, ErrUnclear) {
+		s.report("look for signed-in sessions", err)
 	}
+	listed := map[Session]bool{}
+	for _, sess := range sessions {
+		listed[sess] = true
+	}
+	if err == nil {
+		s.forgetOthers(listed)
+	}
+	// Signing out ends the tray too. So judge only where the person is still
+	// signed in, and wait when that is not known.
+	s.reap(func(sess Session) bool { return listed[sess] })
+	s.save()
 	for _, sess := range sessions {
 		if ctx.Err() != nil {
 			return
@@ -155,10 +169,10 @@ func (s *supervisor) ensure(sess Session) {
 	t.process, t.failed = p, false
 }
 
-// reap notes how the trays ended that no longer run.
-func (s *supervisor) reap() {
+// reap notes how the trays ended that no longer run, in the sessions that match.
+func (s *supervisor) reap(match func(Session) bool) {
 	for sess, t := range s.trays {
-		if t.process == nil {
+		if t.process == nil || !match(sess) {
 			continue
 		}
 		select {
@@ -197,18 +211,14 @@ func (s *supervisor) end(match func(Session) bool) {
 		wg.Go(func() { s.contain("end", t.process.Kill) })
 	}
 	wg.Wait()
-	s.reap()
+	s.reap(match)
 }
 
 // forgetOthers drops what is known about sign-ins that are over.
-func (s *supervisor) forgetOthers(sessions []Session) {
-	exists := map[Session]bool{}
-	for _, sess := range sessions {
-		exists[sess] = true
-	}
-	s.end(func(sess Session) bool { return !exists[sess] })
+func (s *supervisor) forgetOthers(listed map[Session]bool) {
+	s.end(func(sess Session) bool { return !listed[sess] })
 	for sess := range s.hidden {
-		if !exists[sess] {
+		if !listed[sess] {
 			delete(s.hidden, sess)
 			s.unsaved = true
 		}
@@ -258,7 +268,9 @@ func writeJSON(path string, v any) error {
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(raw)
+	if _, err = f.Write(raw); err == nil {
+		err = f.Sync()
+	}
 	if err = errors.Join(err, f.Close()); err == nil {
 		err = os.Rename(f.Name(), path)
 	}

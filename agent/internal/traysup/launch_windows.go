@@ -3,10 +3,14 @@
 package traysup
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -14,6 +18,8 @@ import (
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
+
+	"github.com/filearr/filearr/agent/internal/tray"
 )
 
 const (
@@ -27,15 +33,21 @@ const (
 	// of the job and lives on.
 	jobLimits = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | windows.JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK
 
-	killedCode = 1               // exit code of a tray that was ended from here
+	// stopRights are for the event that asks a tray to end. It belongs to
+	// SYSTEM, which may do all; people signed in at this PC may only wait for it
+	// (0x100000 is SYNCHRONIZE). Only SYSTEM can make an event with these rights.
+	stopRights = "O:SYD:P(A;;GA;;;SY)(A;;0x100000;;;IU)"
+
+	askWait    = 2 * time.Second // for a tray to take its icon away and end
+	killedCode = 1               // exit code of a tray that was ended by force
 	killWait   = 5 * time.Second // for Windows to clean up an ended tray
 )
 
 var errClosed = errors.New("the launcher is closed")
 
-// NewLauncher returns a Launcher that runs "program tray". program is a full
+// NewLauncher returns a Launcher that runs the tray command of program, a full
 // path. Only SYSTEM may ask Windows for the token of a signed-in person.
-func NewLauncher(program string) (Launcher, error) {
+func NewLauncher(program string, log *slog.Logger) (Launcher, error) {
 	if !filepath.IsAbs(program) || strings.Contains(program, `"`) {
 		return nil, fmt.Errorf("not the full path of a program: %q", program)
 	}
@@ -44,8 +56,9 @@ func NewLauncher(program string) (Launcher, error) {
 		return nil, fmt.Errorf("find the system folder: %w", err)
 	}
 	return &launcher{
-		program: program, workDir: systemDir,
-		userToken: queryUserToken, running: map[*process]struct{}{},
+		program: program, workDir: systemDir, log: log,
+		userToken: queryUserToken, stopRights: stopRights, waitForEnd: waitForEnd,
+		running: map[*process]struct{}{},
 	}, nil
 }
 
@@ -53,8 +66,13 @@ type launcher struct {
 	program string
 	// workDir exists for everyone. The program's own folder would be held open
 	// while the tray runs, in the way of an uninstall.
-	workDir   string
-	userToken func(session uint32) (windows.Token, error) // the caller closes the token
+	workDir string
+	log     *slog.Logger
+
+	// Different in tests, which do not run as SYSTEM.
+	userToken  func(session uint32) (windows.Token, error) // the caller closes the token
+	stopRights string
+	waitForEnd func(process windows.Handle) (exitCode int, err error)
 
 	mu      sync.Mutex
 	closed  bool
@@ -67,7 +85,8 @@ func queryUserToken(session uint32) (windows.Token, error) {
 	return token, err
 }
 
-// Sessions lists everyone who is signed in, also in disconnected sessions.
+// Sessions lists everyone who is signed in, also in disconnected sessions. The
+// error is ErrUnclear when nothing worse happened than a session that is ending.
 func (l *launcher) Sessions() ([]Session, error) {
 	const thisPC, version = 0, 1
 	var first *windows.WTS_SESSION_INFO
@@ -79,17 +98,23 @@ func (l *launcher) Sessions() ([]Session, error) {
 
 	var list []Session
 	var errs []error
+	unclear := false
 	for _, info := range unsafe.Slice(first, count) {
 		if info.SessionID == 0 || info.State == windows.WTSListen {
 			continue
 		}
 		logon, err := l.logonOf(info.SessionID)
 		switch {
+		case sessionEnding(err):
+			unclear = true
 		case err != nil:
 			errs = append(errs, fmt.Errorf("session %d: %w", info.SessionID, err))
 		case logon != "":
 			list = append(list, Session{ID: info.SessionID, Logon: logon})
 		}
+	}
+	if len(errs) == 0 && unclear {
+		return list, ErrUnclear
 	}
 	return list, errors.Join(errs...)
 }
@@ -97,7 +122,7 @@ func (l *launcher) Sessions() ([]Session, error) {
 // logonOf names the sign-in in a session, "" when there is none.
 func (l *launcher) logonOf(session uint32) (string, error) {
 	token, err := l.userToken(session)
-	if nobodySignedIn(err) {
+	if errors.Is(err, windows.ERROR_NO_TOKEN) {
 		return "", nil
 	}
 	if err != nil {
@@ -114,10 +139,10 @@ func (l *launcher) logonOf(session uint32) (string, error) {
 	return logonName(token)
 }
 
-func nobodySignedIn(err error) bool {
-	return errors.Is(err, windows.ERROR_NO_TOKEN) ||
-		// The session ended after it was listed.
-		errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_CTX_WINSTATION_NOT_FOUND)
+// sessionEnding is true when Windows does not know a session it has just listed.
+// If it is really gone, the next list is without it.
+func sessionEnding(err error) bool {
+	return errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_CTX_WINSTATION_NOT_FOUND)
 }
 
 // profileLoaded is false for the first moments of a sign-in. A program started
@@ -206,10 +231,6 @@ func (l *launcher) start(create createFunc) (*process, error) {
 	if err != nil {
 		return nil, err
 	}
-	commandLine, err := windows.UTF16PtrFromString(`"` + l.program + `" ` + trayArgument)
-	if err != nil {
-		return nil, err
-	}
 	workDir, err := windows.UTF16PtrFromString(l.workDir)
 	if err != nil {
 		return nil, err
@@ -220,45 +241,121 @@ func (l *launcher) start(create createFunc) (*process, error) {
 	if l.closed {
 		return nil, errClosed
 	}
+	stop, stopName, err := newStopEvent(l.stopRights)
+	if err != nil {
+		return nil, err
+	}
 	job, err := newJob()
+	if err != nil {
+		windows.CloseHandle(stop)
+		return nil, err
+	}
+	p := &process{stop: stop, job: job, done: make(chan struct{})}
+	started := false
+	defer func() {
+		if !started {
+			p.closeHandles()
+		}
+	}()
+	// The name needs no quotes: it has no spaces.
+	commandLine, err := windows.UTF16PtrFromString(
+		fmt.Sprintf(`"%s" %s -%s %s`, l.program, trayArgument, tray.StopEventFlag, stopName))
 	if err != nil {
 		return nil, err
 	}
 	var pi windows.ProcessInformation
 	if err := create(program, commandLine, workDir, creationFlags, &pi); err != nil {
-		windows.CloseHandle(job)
 		return nil, err
 	}
+	p.handle = pi.Process
 	defer windows.CloseHandle(pi.Thread)
 	if err := windows.AssignProcessToJobObject(job, pi.Process); err != nil {
-		err = fmt.Errorf("AssignProcessToJobObject: %w", err)
-		return nil, errors.Join(err, discard(job, pi.Process))
+		return nil, errors.Join(fmt.Errorf("AssignProcessToJobObject: %w", err), discard(pi.Process))
 	}
 	if _, err := windows.ResumeThread(pi.Thread); err != nil {
-		err = fmt.Errorf("ResumeThread: %w", err)
-		return nil, errors.Join(err, discard(job, pi.Process))
+		return nil, errors.Join(fmt.Errorf("ResumeThread: %w", err), discard(pi.Process))
 	}
-	p := &process{job: job, handle: pi.Process, done: make(chan struct{})}
+	started = true
 	l.running[p] = struct{}{}
-	go func() {
-		defer func() { _ = recover() }() // nothing here may end the service
-		p.wait()
+	go l.watch(p)
+	return p, nil
+}
+
+// watch waits for the end of p and cleans up after it, whatever happens.
+func (l *launcher) watch(p *process) {
+	p.code = killedCode
+	defer func() {
+		if r := recover(); r != nil {
+			l.log.Error("tray icon: waiting for its end failed", "panic", fmt.Sprintf("%T", r), "stack", string(debug.Stack()))
+		}
+		p.closeHandles() // closing the job ends a tray that still runs
+		close(p.done)
 		l.mu.Lock()
 		delete(l.running, p)
 		l.mu.Unlock()
 	}()
-	return p, nil
+	// Only this goroutine closes the handle, so it is valid here without p.mu.
+	code, err := l.waitForEnd(p.handle)
+	if err != nil {
+		l.log.Warn("tray icon: cannot wait for its end", "error", err)
+		return
+	}
+	p.code = code
 }
 
-// discard ends a process that is not running yet and closes both handles.
-func discard(job, handle windows.Handle) error {
-	err := windows.TerminateProcess(handle, killedCode)
-	windows.CloseHandle(handle)
-	windows.CloseHandle(job)
-	if err != nil {
+func waitForEnd(process windows.Handle) (exitCode int, err error) {
+	if _, err := windows.WaitForSingleObject(process, windows.INFINITE); err != nil {
+		return 0, fmt.Errorf("WaitForSingleObject: %w", err)
+	}
+	var code uint32
+	if err := windows.GetExitCodeProcess(process, &code); err != nil {
+		return 0, fmt.Errorf("GetExitCodeProcess: %w", err)
+	}
+	return int(code), nil
+}
+
+// discard ends a process that is not running yet.
+func discard(handle windows.Handle) error {
+	if err := windows.TerminateProcess(handle, killedCode); err != nil {
 		return fmt.Errorf("TerminateProcess: %w", err)
 	}
 	return nil
+}
+
+// newStopEvent makes the event that asks one tray to end. It stays set once it
+// is set. The tray finds it by name, because a process cannot inherit handles
+// across sessions.
+func newStopEvent(rights string) (event windows.Handle, name string, err error) {
+	random := make([]byte, 16)
+	if _, err := rand.Read(random); err != nil {
+		return 0, "", err
+	}
+	name = tray.StopEventPrefix + hex.EncodeToString(random)
+	event, err = createEvent(name, rights)
+	return event, name, err
+}
+
+// createEvent fails when the name exists: then someone else made the event.
+func createEvent(name, rights string) (windows.Handle, error) {
+	sd, err := windows.SecurityDescriptorFromString(rights)
+	if err != nil {
+		return 0, fmt.Errorf("the rights of the stop event: %w", err)
+	}
+	name16, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return 0, err
+	}
+	sa := &windows.SecurityAttributes{SecurityDescriptor: sd}
+	sa.Length = uint32(unsafe.Sizeof(*sa))
+	const manualReset, unset = 1, 0
+	event, err := windows.CreateEvent(sa, manualReset, unset, name16)
+	if err != nil {
+		if event != 0 { // the one that exists already
+			windows.CloseHandle(event)
+		}
+		return 0, fmt.Errorf("CreateEvent: %w", err)
+	}
+	return event, nil
 }
 
 func newJob() (windows.Handle, error) {
@@ -290,63 +387,75 @@ func (l *launcher) Close() error {
 		running = append(running, p)
 	}
 	l.mu.Unlock()
-	for _, p := range running {
-		p.terminate()
-	}
-	for _, p := range running {
-		p.awaitEnd()
-	}
+	endAll(running...)
 	return nil
 }
 
-// process is one tray and its job. wait closes both handles once it has ended.
+// endAll asks the trays to end, because only the tray itself can take its icon
+// off the taskbar, and ends by force those that do not within askWait.
+func endAll(trays ...*process) {
+	for _, p := range trays {
+		p.ask()
+	}
+	waitAll(trays, askWait)
+	for _, p := range trays {
+		p.terminate()
+	}
+	waitAll(trays, killWait)
+}
+
+// waitAll waits until all have ended, limit at most.
+func waitAll(trays []*process, limit time.Duration) {
+	timeout := time.After(limit)
+	for _, p := range trays {
+		select {
+		case <-p.done:
+		case <-timeout:
+			return
+		}
+	}
+}
+
+// process is one tray with its job and the event that asks it to end.
 type process struct {
 	done chan struct{}
 	code int // set before done closes
 
-	mu     sync.Mutex // keeps the handles open while Kill uses them
-	ended  bool
+	mu     sync.Mutex // keeps the handles open while they are used
+	closed bool
+	stop   windows.Handle
 	job    windows.Handle
-	handle windows.Handle
+	handle windows.Handle // 0 until the process exists
 }
 
 func (p *process) Done() <-chan struct{} { return p.done }
 func (p *process) ExitCode() int         { return p.code }
+func (p *process) Kill()                 { endAll(p) }
 
-func (p *process) Kill() {
-	p.terminate()
-	p.awaitEnd()
+func (p *process) ask() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.closed {
+		_ = windows.SetEvent(p.stop) // if it fails, force follows
+	}
 }
 
 func (p *process) terminate() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.ended {
+	if !p.closed {
 		// Fails only when the tray is ending already.
 		_ = windows.TerminateProcess(p.handle, killedCode)
 	}
 }
 
-func (p *process) awaitEnd() {
-	select {
-	case <-p.done:
-	case <-time.After(killWait):
-	}
-}
-
-func (p *process) wait() {
-	p.code = killedCode
-	// No other goroutine closes handle, so it stays valid here without mu.
-	if _, err := windows.WaitForSingleObject(p.handle, windows.INFINITE); err == nil {
-		var code uint32
-		if windows.GetExitCodeProcess(p.handle, &code) == nil {
-			p.code = int(code)
-		}
-	}
+func (p *process) closeHandles() {
 	p.mu.Lock()
-	p.ended = true
-	windows.CloseHandle(p.handle)
+	defer p.mu.Unlock()
+	p.closed = true
+	if p.handle != 0 {
+		windows.CloseHandle(p.handle)
+	}
 	windows.CloseHandle(p.job)
-	p.mu.Unlock()
-	close(p.done)
+	windows.CloseHandle(p.stop)
 }

@@ -2,9 +2,12 @@
 
 package traysup
 
-import "errors"
+import (
+	"errors"
+	"log/slog"
+)
 
 // NewLauncher fails: only Windows has the tray icon.
-func NewLauncher(string) (Launcher, error) {
+func NewLauncher(string, *slog.Logger) (Launcher, error) {
 	return nil, errors.New("the tray icon is only available on Windows")
 }

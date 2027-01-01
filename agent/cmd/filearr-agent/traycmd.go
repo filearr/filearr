@@ -29,16 +29,23 @@ var trayActions = []localapi.Action{
 
 // trayCommand shows the icon in the session it runs in. The service starts it,
 // so the help does not list it. It leaves out setupRuntime: the person it runs
-// as may have no access to the agent's folder and log. run returns the exit
-// code.
-func trayCommand(run func(context.Context) (int, error)) *cli.Command {
+// as may have no access to the agent's folder and log. run gets the name of the
+// event that ends the tray, or "", and returns the exit code.
+func trayCommand(run func(context.Context, string) (int, error)) *cli.Command {
 	return &cli.Command{
 		Name:            "tray",
 		Usage:           "Show the tray icon (started by the service)",
 		Hidden:          true,
 		HideHelpCommand: true,
-		Action: func(ctx context.Context, _ *cli.Command) error {
-			code, err := run(ctx)
+		Flags: []cli.Flag{
+			&cli.StringFlag{Name: tray.StopEventFlag, Usage: "Windows event that ends the tray (set by the service)"},
+		},
+		Action: func(ctx context.Context, cmd *cli.Command) error {
+			stopEvent := cmd.String(tray.StopEventFlag)
+			if cmd.IsSet(tray.StopEventFlag) && !tray.ValidStopEvent(stopEvent) {
+				return fmt.Errorf("tray: -%s: not an event of the service", tray.StopEventFlag)
+			}
+			code, err := run(ctx, stopEvent)
 			if err != nil {
 				return fmt.Errorf("tray: %w", err)
 			}

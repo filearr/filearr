@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -30,6 +31,7 @@ type fakeProcess struct {
 	code     int
 	killed   bool
 	killTime time.Duration
+	killCode int // what it ends with when Run ends it
 	onKill   func()
 }
 
@@ -41,7 +43,7 @@ func (p *fakeProcess) Kill() {
 		p.onKill()
 	}
 	time.Sleep(p.killTime)
-	p.once.Do(func() { p.code, p.killed = trouble, true; close(p.done) })
+	p.once.Do(func() { p.code, p.killed = p.killCode, true; close(p.done) })
 }
 
 func (p *fakeProcess) exit(code int) { p.once.Do(func() { p.code = code; close(p.done) }) }
@@ -63,6 +65,7 @@ type fakeLauncher struct {
 	startErr    error
 	panics      bool
 	started     map[Session][]*fakeProcess
+	killCode    int // of every new tray
 	exitAtOnce  int // when not negative, every new tray ends with this code
 }
 
@@ -74,7 +77,7 @@ func (l *fakeLauncher) Sessions() ([]Session, error) {
 }
 
 func (l *fakeLauncher) Start(s Session) (Process, error) {
-	p := &fakeProcess{done: make(chan struct{})}
+	p := &fakeProcess{done: make(chan struct{}), killCode: l.killCode}
 	l.started[s] = append(l.started[s], p)
 	if l.startErr != nil {
 		p.exit(trouble)
@@ -187,8 +190,16 @@ func TestSessionEnds(t *testing.T) {
 }
 
 func TestPolicyOffAndOn(t *testing.T) {
+	// A tray that we end either leaves by itself or has to be forced.
+	for _, code := range []int{tray.ExitOK, trouble} {
+		t.Run(fmt.Sprint(code), func(t *testing.T) { testPolicyOffAndOn(t, code) })
+	}
+}
+
+func testPolicyOffAndOn(t *testing.T, killCode int) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBench(t, anna, bert)
+		b.l.killCode = killCode
 		on := true
 		b.enabled = func() bool { return on }
 		b.run()
@@ -245,6 +256,44 @@ func TestHiddenSurvivesRestart(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Signing out ends the tray a moment before or after the session goes.
+func TestSignOutIsNoCrash(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t, anna, bert)
+		b.run()
+		defer b.stop()
+		b.l.last(anna).exit(trouble)
+		b.l.sessions = []Session{bert}
+		b.after(time.Minute)
+		b.expect("signed out", anna, 1, false)
+		if b.log.Len() != 0 {
+			t.Errorf("a sign-out is logged as trouble:\n%s", b.log.String())
+		}
+	})
+}
+
+// Windows lists a session for a moment that it no longer knows.
+func TestUnclearSession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t, anna, bert)
+		b.run()
+		defer b.stop()
+		b.l.last(anna).exit(tray.ExitHidden)
+		b.after(checkEvery)
+		b.l.last(bert).exit(trouble)
+		b.l.sessions, b.l.sessionsErr = nil, ErrUnclear
+		b.after(time.Minute)
+		b.expect("unclear", bert, 1, false)
+		if b.log.Len() != 0 {
+			t.Errorf("an unclear session is logged:\n%s", b.log.String())
+		}
+		b.l.sessions, b.l.sessionsErr = []Session{anna, bert}, nil
+		b.after(checkEvery)
+		b.expect("hidden all the time", anna, 1, false)
+		b.expect("clear again", bert, 2, true)
+	})
 }
 
 // A session that could not be asked about must not count as ended.
