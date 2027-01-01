@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"runtime"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -23,6 +25,8 @@ const (
 	iconWait     = 30 * time.Second // for the taskbar to accept the icon
 	quitWait     = 2 * time.Second  // for the icon to be taken away
 )
+
+var errTrayGone = errors.New("the window of the tray icon was closed")
 
 var procFindWindow = windows.NewLazySystemDLL("user32.dll").NewProc("FindWindowW")
 
@@ -49,35 +53,51 @@ func Run(ctx context.Context, c API) (int, error) {
 		return ExitOK, nil
 	}
 
-	uiCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	uiCtx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
 	ready, ended := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(ended)
 		runtime.LockOSThread() // a window belongs to the thread that made it
-		// The second function runs when the window goes, possibly twice.
-		systray.Run(func() { close(ready) }, cancel)
+		// The second function runs when the window goes, possibly twice. It does
+		// not run when the message loop breaks, so stop once more.
+		systray.Run(func() { close(ready) }, func() { stop(errTrayGone) })
+		stop(errTrayGone)
 	}()
+	defer func() {
+		systray.Quit() // takes the icon away; otherwise it stays until pointed at
+		select {
+		case <-ended:
+		case <-time.After(quitWait):
+		}
+	}()
+
+	// When something other than ctx ended the icon, the error lets the service
+	// start a new tray. This happens too when a sign-out is cancelled: systray
+	// has closed its window by then.
+	over := func() (int, error) {
+		if ctx.Err() != nil {
+			return ExitOK, nil
+		}
+		return 0, context.Cause(uiCtx)
+	}
 	select {
 	case <-ready:
-	case <-ctx.Done():
-		return ExitOK, nil
+	case <-uiCtx.Done():
+		// Quit panics before systray has set itself up, which takes a moment.
+		select {
+		case <-ready:
+		case <-ended:
+		case <-time.After(quitWait):
+		}
+		return over()
 	case <-time.After(iconWait): // systray does not report that it failed
 		return 0, errors.New("the taskbar did not accept the icon")
 	}
-
-	code := Loop(uiCtx, c, &trayUI{clicks: make(chan string, 8)}, openInBrowser)
-	if code == ExitOK && ctx.Err() == nil {
-		// Windows ends the session, or meant to. Should it go on after all, the
-		// error lets the service start a new tray.
-		return 0, errors.New("the window of the tray icon was closed")
+	if Loop(uiCtx, c, &trayUI{clicks: make(chan string, 8), giveUp: stop}, openInBrowser) == ExitHidden {
+		return ExitHidden, nil
 	}
-	systray.Quit() // takes the icon away; otherwise it stays until pointed at
-	select {
-	case <-ended:
-	case <-time.After(quitWait):
-	}
-	return code, nil
+	return over()
 }
 
 // claimSession reports whether this is the first process in the session to
@@ -128,14 +148,36 @@ func openInBrowser(link string) error {
 	if err != nil {
 		return err
 	}
-	return windows.ShellExecute(0, open16, link16, nil, nil, windows.SW_SHOWNORMAL)
+	return withCOM(func() error {
+		return windows.ShellExecute(0, open16, link16, nil, nil, windows.SW_SHOWNORMAL)
+	})
+}
+
+// withCOM runs fn on a thread that has COM ready: ShellExecute may hand the work
+// to an extension that needs it.
+func withCOM(fn func() error) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	var code syscall.Errno
+	if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED); err != nil && !errors.As(err, &code) {
+		return err
+	}
+	switch uint32(code) { // an HRESULT
+	case 0, uint32(windows.S_FALSE): // S_FALSE: it was ready already, and counts
+		defer windows.CoUninitialize()
+	case uint32(windows.RPC_E_CHANGED_MODE): // ready in another way, which will do
+	default:
+		return fmt.Errorf("CoInitializeEx: %#x", uint32(code))
+	}
+	return fn()
 }
 
 // trayUI is the UI on top of systray, whose functions may be called from any
 // goroutine. Either mouse button opens the menu.
 type trayUI struct {
 	clicks  chan string
-	drawing *drawing // nil until the first Show, so nobody sees an unfinished menu
+	giveUp  func(error) // called when the icon keeps failing
+	drawing *drawing    // nil until the first Show, so nobody sees an unfinished menu
 }
 
 func (u *trayUI) Clicks() <-chan string { return u.clicks }
@@ -144,7 +186,9 @@ func (u *trayUI) Show(m Menu) {
 	if u.drawing == nil {
 		u.drawing = newDrawing(systrayBar{u.clicks})
 	}
-	u.drawing.show(m)
+	if err := u.drawing.show(m); err != nil {
+		u.giveUp(err)
+	}
 }
 
 type systrayBar struct{ clicks chan<- string }
@@ -164,5 +208,14 @@ func (b systrayBar) entry(name string) entry {
 }
 
 func (systrayBar) separator()          { systray.AddSeparator() }
-func (systrayBar) icon(i Icon)         { systray.SetIcon(i.ICO()) }
 func (systrayBar) tooltip(text string) { systray.SetTooltip(text) }
+
+// icon keeps the file itself: systray.SetIcon reports no failure, and uses a
+// broken file again and again.
+func (systrayBar) icon(i Icon) error {
+	path, err := iconFile(os.TempDir(), i)
+	if err != nil {
+		return err
+	}
+	return systray.SetIconFromFilePath(path)
+}

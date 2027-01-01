@@ -90,6 +90,21 @@ func Render(st *Status, now time.Time, notice string) Menu {
 	return m
 }
 
+// starting is what the tray shows until the service has answered for the first
+// time, or has failed to. Until then only hiding works.
+func starting() Menu {
+	m := Menu{
+		Icon:  Normal,
+		Lines: [4]string{"Filearr", "Asking the service for its status"},
+		Items: items(&Status{}),
+	}
+	for i := range m.Items {
+		m.Items[i].Enabled = m.Items[i].ID == "hide"
+	}
+	m.Tooltip = m.Lines[0] + "\n" + m.Lines[1]
+	return m
+}
+
 func icon(st *Status) Icon {
 	switch {
 	case st == nil || failing(st, "commands") || failing(st, "policy") || failing(st, "replication"):

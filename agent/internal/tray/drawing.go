@@ -4,15 +4,19 @@ package tray
 // an open menu flickers with every change.
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 )
+
+// maxIconFailures is how often in a row the icon may fail before show gives up.
+const maxIconFailures = 3
 
 // bar is the icon and its menu. New entries go to the end.
 type bar interface {
 	entry(name string) entry // name is the ID of the item
 	separator()
-	icon(Icon)
+	icon(Icon) error
 	tooltip(string)
 }
 
@@ -37,7 +41,8 @@ type line struct {
 
 type drawing struct {
 	bar     bar
-	icon    Icon
+	icon    Icon // -1: not known, set it
+	failed  int  // times in a row that the icon could not be set
 	tooltip string
 	lines   [4]*line
 	items   map[string]*line
@@ -58,10 +63,17 @@ func newDrawing(b bar) *drawing {
 	return d
 }
 
-func (d *drawing) show(m Menu) {
+// show draws m. An icon that fails is tried again the next time; the error comes
+// when it has failed maxIconFailures times in a row.
+func (d *drawing) show(m Menu) error {
+	var iconErr error
 	if m.Icon != d.icon {
-		d.icon = m.Icon
-		d.bar.icon(m.Icon)
+		if iconErr = d.bar.icon(m.Icon); iconErr == nil {
+			d.icon, d.failed = m.Icon, 0
+		} else {
+			d.icon = -1
+			d.failed++
+		}
 	}
 	if m.Tooltip != d.tooltip {
 		d.tooltip = m.Tooltip
@@ -80,6 +92,10 @@ func (d *drawing) show(m Menu) {
 			l.set(it.Text, it.Enabled)
 		}
 	}
+	if d.failed >= maxIconFailures {
+		return fmt.Errorf("the icon failed %d times in a row: %w", d.failed, iconErr)
+	}
+	return nil
 }
 
 // set shows text, or hides the line when it is empty.

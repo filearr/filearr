@@ -73,6 +73,7 @@ func Loop(ctx context.Context, c API, ui UI, open func(url string) error) int {
 	refresh := time.NewTicker(refreshEvery)
 	defer refresh.Stop()
 	ask()
+	ui.Show(starting())
 	for {
 		select {
 		case <-ctx.Done():

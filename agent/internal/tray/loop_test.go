@@ -385,6 +385,11 @@ func TestLoopHide(t *testing.T) {
 
 func TestLoopHidesWhileTheServiceIsSlow(t *testing.T) {
 	inBubble(t, func(r *rig) { r.api.statusDelay, r.api.doDelay = time.Hour, time.Hour }, func(r *rig) {
+		for _, it := range r.ui.last(t).Items {
+			if it.Enabled != (it.ID == "hide") {
+				t.Errorf("before the first answer: %q enabled %v", it.Text, it.Enabled)
+			}
+		}
 		r.click("scan")
 		r.click("hide")
 		if code := r.ended(); code != 10 {
@@ -401,7 +406,7 @@ func TestLoopEndsWithItsContext(t *testing.T) {
 		if code := r.ended(); code != 0 {
 			t.Errorf("exit code %d, want 0", code)
 		}
-		if len(r.ui.shown) != 0 {
+		if len(r.ui.shown) != 1 { // the starting menu
 			t.Errorf("shown at the end: %+v", r.ui.shown)
 		}
 	})
@@ -459,6 +464,7 @@ func TestOnThisPC(t *testing.T) {
 // fakeBar is a menu as systray keeps it: a title or state that is set on a
 // hidden entry brings it back.
 type fakeBar struct {
+	iconErr error
 	log     []string
 	entries []*fakeEntry
 }
@@ -474,8 +480,12 @@ func (b *fakeBar) entry(name string) entry {
 	b.entries = append(b.entries, e)
 	return e
 }
-func (b *fakeBar) separator()            { b.entries = append(b.entries, &fakeEntry{title: "---", shown: true}) }
-func (b *fakeBar) icon(i Icon)           { b.log = append(b.log, fmt.Sprintf("icon %d", i)) }
+func (b *fakeBar) separator() { b.entries = append(b.entries, &fakeEntry{title: "---", shown: true}) }
+func (b *fakeBar) icon(i Icon) error {
+	b.log = append(b.log, fmt.Sprintf("icon %d", i))
+	return b.iconErr
+}
+
 func (b *fakeBar) tooltip(s string)      { b.log = append(b.log, "tooltip "+s) }
 func (e *fakeEntry) note(s string)       { e.shown = true; e.bar.log = append(e.bar.log, e.name+" "+s) }
 func (e *fakeEntry) SetTitle(s string)   { e.title = s; e.note("title") }
@@ -503,7 +513,7 @@ func TestDrawing(t *testing.T) {
 	bar := &fakeBar{}
 	d := newDrawing(bar)
 
-	d.show(Render(nil, menuNow, ""))
+	_ = d.show(Render(nil, menuNow, ""))
 	want := []string{
 		"[Filearr]", "[The Filearr service is not answering]", "---",
 		"[Scan now (service is not answering)]", "[Pause scanning (service is not answering)]",
@@ -516,7 +526,7 @@ func TestDrawing(t *testing.T) {
 	}
 
 	st := healthy()
-	d.show(Render(st, menuNow, ""))
+	_ = d.show(Render(st, menuNow, ""))
 	running := []string{
 		"[Filearr on MYPC]", "[Connected, last check-in 2 min ago]", "[Never scanned]", "[No schedule]", "---",
 		"Scan now", "Pause scanning", "Run inventory now", "---", "Open settings...", "View logs...", "---",
@@ -528,12 +538,12 @@ func TestDrawing(t *testing.T) {
 
 	// The same again touches nothing: an open menu would flicker.
 	bar.changes()
-	d.show(Render(st, menuNow, ""))
+	_ = d.show(Render(st, menuNow, ""))
 	if got := bar.changes(); len(got) != 0 {
 		t.Errorf("changed without need: %q", got)
 	}
 	// One minute later only that line and the tooltip change.
-	d.show(Render(st, menuNow.Add(time.Minute), ""))
+	_ = d.show(Render(st, menuNow.Add(time.Minute), ""))
 	if got := bar.changes(); !reflect.DeepEqual(got, []string{
 		"tooltip Filearr on MYPC\nConnected, last check-in 3 min ago", "line1 title",
 	}) {
@@ -541,19 +551,77 @@ func TestDrawing(t *testing.T) {
 	}
 
 	st.Paused = true
-	d.show(Render(st, menuNow, ""))
+	_ = d.show(Render(st, menuNow, ""))
 	if got := bar.visible(); got[6] != "Resume scanning" || got[5] != "Scan now" || got[7] != "Run inventory now" || len(got) != len(running) {
 		t.Errorf("paused: %q", got)
 	}
 	st.Paused = false
-	d.show(Render(st, menuNow, ""))
+	_ = d.show(Render(st, menuNow, ""))
 	if got := bar.visible(); !reflect.DeepEqual(got, running) {
 		t.Errorf("resumed:\n got %q\nwant %q", got, running)
 	}
 	st.Refused = map[string]string{"scan": "scan_running"}
-	d.show(Render(st, menuNow, ""))
+	_ = d.show(Render(st, menuNow, ""))
 	if got := bar.visible(); got[5] != "[Scan now (scan is running)]" {
 		t.Errorf("refused: %q", got)
+	}
+}
+
+func TestDrawingTheStartingMenu(t *testing.T) {
+	bar := &fakeBar{}
+	_ = newDrawing(bar).show(starting())
+	want := []string{
+		"[Filearr]", "[Asking the service for its status]", "---",
+		"[Scan now]", "[Pause scanning]", "[Run inventory now]", "---",
+		"[Open settings...]", "[View logs...]", "---", "Hide until next sign-in",
+	}
+	if got := bar.visible(); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+	if !slices.Contains(bar.log, "icon 0") || !slices.Contains(bar.log, "tooltip Filearr\nAsking the service for its status") {
+		t.Errorf("icon or tooltip missing: %q", bar.log)
+	}
+}
+
+// An icon that could not be set is tried again with every refresh. After
+// several failures in a row the tray gives up, so that it is started anew.
+func TestDrawingTriesAFailedIconAgain(t *testing.T) {
+	bar := &fakeBar{}
+	d := newDrawing(bar)
+	good, bad := Render(healthy(), menuNow, ""), Render(nil, menuNow, "")
+	show := func(m Menu, iconErr error, wantIcon string, giveUp bool) {
+		t.Helper()
+		bar.iconErr = iconErr
+		bar.changes()
+		err := d.show(m)
+		if (err != nil) != giveUp {
+			t.Errorf("error %v, want one: %v", err, giveUp)
+		}
+		icon := ""
+		for _, c := range bar.changes() {
+			if strings.HasPrefix(c, "icon") {
+				icon += c
+			}
+		}
+		if icon != wantIcon {
+			t.Errorf("set %q, want %q", icon, wantIcon)
+		}
+	}
+	broken := errors.New("no room on the disk")
+	show(good, nil, "icon 0", false)
+	show(bad, broken, "icon 3", false)
+	// Nobody knows what is on the taskbar now, so the old icon is set again.
+	show(good, nil, "icon 0", false)
+	show(good, nil, "", false)
+
+	show(bad, broken, "icon 3", false)
+	show(bad, broken, "icon 3", false)
+	show(bad, nil, "icon 3", false) // the count starts again
+	show(good, broken, "icon 0", false)
+	show(good, broken, "icon 0", false)
+	show(good, broken, "icon 0", true)
+	if got := bar.visible(); got[0] != "[Filearr on MYPC]" {
+		t.Errorf("without an icon the menu must still be right: %q", got)
 	}
 }
 
