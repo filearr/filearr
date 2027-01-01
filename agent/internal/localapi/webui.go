@@ -501,8 +501,8 @@ func validateLoopbackAddr(addr string) error {
 // that strips the token from the URL (Jupyter's pattern). A one-time ?code= from
 // the tray icon works the same way and gives a session of its own, also to a
 // browser that is signed in already: that starts its 8 hours again. Only a
-// browser with the lasting session keeps that one. Otherwise it 401s. When auth is not required the gate is a pass-through (still loopback +
-// Host-checked).
+// browser with the lasting session keeps that one. Otherwise it 401s. When auth
+// is not required the gate is a pass-through (still loopback + Host-checked).
 func (ws *WebUIServer) authGate(auth webAuth, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		session, signedIn := ws.redeemCode(auth, r)

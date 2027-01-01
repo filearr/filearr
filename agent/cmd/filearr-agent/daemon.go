@@ -290,7 +290,6 @@ func (p *daemonProgram) run(ctx context.Context, s service.Service, store *enrol
 	schedDone := startScanScheduler(ctx, p.cfg, p.log, ops.ScanHold)
 	// The tray icon, after the updater has had its chance to undo a bad update.
 	if serviceManaged && runtime.GOOS == "windows" {
-		restrictUpdatedProgram(p.cfg.DataDir, install.RestrictProgram, p.log)
 		cache := agentcfg.NewETagCache(p.cfg.DataDir)
 		policy := func() localapi.PolicyView { return loadPolicyView(cache) }
 		icons.start(ctx, func(ctx context.Context) <-chan struct{} {

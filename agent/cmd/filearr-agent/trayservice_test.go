@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/filearr/filearr/agent/internal/localapi"
 	"github.com/filearr/filearr/agent/internal/tray"
+	"github.com/filearr/filearr/agent/internal/traysup"
 	"github.com/filearr/filearr/agent/internal/update"
 )
 
@@ -369,6 +371,73 @@ func TestStartTrayNeverFails(t *testing.T) {
 	closes(t, "the tray", done)
 }
 
+// stillLauncher stands for a PC where nobody is signed in.
+type stillLauncher struct{}
+
+func (stillLauncher) Sessions() ([]traysup.Session, error) { return nil, nil }
+func (stillLauncher) Start(traysup.Session) (traysup.Process, error) {
+	return nil, errors.New("nobody is signed in")
+}
+func (stillLauncher) Close() error { return nil }
+
+// Setting the permissions of an updated program calls Windows, and that may hang
+// or panic. The rest of the service must not notice.
+func TestTrayRepairDoesNotHoldUpTheService(t *testing.T) {
+	release := make(chan struct{})
+	for name, tc := range map[string]struct {
+		repair   func(string) error
+		hangs    bool
+		inTheLog string
+	}{
+		"works":  {func(string) error { return nil }, false, ""},
+		"fails":  {func(string) error { return errors.New("access denied") }, false, "access denied"},
+		"panics": {func(string) error { panic("trouble") }, false, "trayservice_test.go"},
+		"hangs":  {func(string) error { <-release; return nil }, true, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newTrayBench(t, context.Background(), trayAllowed, nil)
+			if err := update.SaveState(b.dir, update.State{NewVersion: "1.5.4", MaxAttempts: 3}); err != nil {
+				t.Fatal(err)
+			}
+			log, out := captureLog()
+			repairing, launching := make(chan struct{}), make(chan struct{})
+			var icons trayIcons
+			ended := make(chan (<-chan struct{}), 1)
+			started := make(chan struct{})
+			go func() {
+				defer close(started)
+				icons.start(context.Background(), func(ctx context.Context) <-chan struct{} {
+					done := startTrayWith(ctx, &config{DataDir: b.dir}, b.ops, b.seams, nil, b.backend.policy, log,
+						func(path string) error { close(repairing); return tc.repair(path) },
+						func(string, *slog.Logger) (traysup.Launcher, error) { close(launching); return stillLauncher{}, nil })
+					ended <- done
+					return done
+				})
+			}()
+			closes(t, "starting the tray", started)
+			closes(t, "the wait for the repair", repairing)
+			if !tc.hangs {
+				closes(t, "the wait for the launcher", launching)
+			}
+			if gone := icons.end(300*time.Millisecond, nil); gone == tc.hangs {
+				t.Errorf("icons gone: %v", gone)
+			}
+			if tc.hangs {
+				select {
+				case <-launching:
+					t.Error("icons started before the repair was done")
+				default:
+				}
+				close(release)
+			}
+			closes(t, "the tray", <-ended)
+			if got := out.String(); !strings.Contains(got, tc.inTheLog) {
+				t.Errorf("%q is missing in the log:\n%s", tc.inTheLog, got)
+			}
+		})
+	}
+}
+
 func TestTrayIconsEnd(t *testing.T) {
 	var none trayIcons
 	if !none.end(time.Hour, func(uint32, time.Duration) { t.Error("waits for nothing") }) {
@@ -427,5 +496,14 @@ func TestUpdatedProgramGetsItsRights(t *testing.T) {
 	}
 	if len(got) != 1 || got[0] != exe || !strings.Contains(out.String(), "access denied") {
 		t.Errorf("set on %v, want %s; log:\n%s", got, exe, out)
+	}
+
+	// The state cannot be read: say so, and leave the program alone.
+	if err := os.WriteFile(filepath.Join(dir, "update-state.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restrictUpdatedProgram(dir, restrict, log)
+	if len(got) != 1 || !strings.Contains(out.String(), "parse state") {
+		t.Errorf("set %d times; log:\n%s", len(got), out)
 	}
 }

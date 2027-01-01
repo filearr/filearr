@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/filearr/filearr/agent/internal/install"
 	"github.com/filearr/filearr/agent/internal/localapi"
 	"github.com/filearr/filearr/agent/internal/tray"
 	"github.com/filearr/filearr/agent/internal/traysup"
@@ -50,7 +51,7 @@ func newTrayBackend(
 	// The page's own state includes the shared folders of this PC, and Windows
 	// may take longer to list those than the icon waits for an answer.
 	quick.State = func(context.Context) (localapi.ControlsState, error) {
-		return actionState(dataDir, ops, time.Now()), nil
+		return actionState(readScanReport(dataDir, time.Now()), ops), nil
 	}
 	return &trayBackend{ctx: ctx, dataDir: dataDir, ops: ops, seams: &quick, web: web, policy: policy, log: log}
 }
@@ -117,16 +118,31 @@ func startTray(
 	ctx context.Context, cfg *config, ops *opState, seams *localapi.ControlSeams,
 	web *localapi.WebUIServer, policy func() localapi.PolicyView, log *slog.Logger,
 ) <-chan struct{} {
+	return startTrayWith(ctx, cfg, ops, seams, web, policy, log, install.RestrictProgram, traysup.NewLauncher)
+}
+
+// startTrayWith is startTray with its calls to Windows, for the tests.
+func startTrayWith(
+	ctx context.Context, cfg *config, ops *opState, seams *localapi.ControlSeams,
+	web *localapi.WebUIServer, policy func() localapi.PolicyView, log *slog.Logger,
+	restrict func(program string) error, newLauncher func(program string, log *slog.Logger) (traysup.Launcher, error),
+) <-chan struct{} {
 	return runTrayParts(ctx, log,
 		trayPart{"answer the icons", func(ctx context.Context) error {
 			return tray.Serve(ctx, tray.PipeName, newTrayBackend(ctx, cfg.DataDir, ops, seams, web, policy, log), log)
 		}},
 		trayPart{"show the icons", func(ctx context.Context) error {
+			// Here and not earlier: a call to Windows can hang, and then only the
+			// icons may wait for it.
+			runTrayPart(ctx, log, trayPart{"set the permissions of the program", func(context.Context) error {
+				restrictUpdatedProgram(cfg.DataDir, restrict, log)
+				return nil
+			}})
 			program, err := os.Executable()
 			if err != nil {
 				return err
 			}
-			launcher, err := traysup.NewLauncher(program, log)
+			launcher, err := newLauncher(program, log)
 			if err != nil {
 				return err
 			}
@@ -144,22 +160,11 @@ type trayPart struct {
 }
 
 // runTrayParts runs the parts side by side. The channel closes when all have
-// ended. A part that fails or panics is logged; the others go on.
+// ended.
 func runTrayParts(ctx context.Context, log *slog.Logger, parts ...trayPart) <-chan struct{} {
 	var wg sync.WaitGroup
 	for _, part := range parts {
-		wg.Go(func() {
-			defer func() {
-				if p := recover(); p != nil {
-					// Not its value, which could hold a link.
-					log.Error("tray icon: a part of it failed", "part", part.name,
-						"panic", fmt.Sprintf("%T", p), "stack", string(debug.Stack()))
-				}
-			}()
-			if err := part.run(ctx); err != nil && ctx.Err() == nil {
-				log.Warn("tray icon: cannot "+part.name, "err", err)
-			}
-		})
+		wg.Go(func() { runTrayPart(ctx, log, part) })
 	}
 	done := make(chan struct{})
 	go func() {
@@ -167,6 +172,20 @@ func runTrayParts(ctx context.Context, log *slog.Logger, parts ...trayPart) <-ch
 		wg.Wait()
 	}()
 	return done
+}
+
+// runTrayPart runs one part. When it fails or panics, that is logged.
+func runTrayPart(ctx context.Context, log *slog.Logger, part trayPart) {
+	defer func() {
+		if p := recover(); p != nil {
+			// Not its value, which could hold a link.
+			log.Error("tray icon: a part of it failed", "part", part.name,
+				"panic", fmt.Sprintf("%T", p), "stack", string(debug.Stack()))
+		}
+	}()
+	if err := part.run(ctx); err != nil && ctx.Err() == nil {
+		log.Warn("tray icon: cannot "+part.name, "err", err)
+	}
 }
 
 // trayIcons is the handle on the tray for those who have to end it: the end of
@@ -230,7 +249,12 @@ func (t *trayIcons) end(limit time.Duration, waiting func(step uint32, left time
 // shut out the people signed in, and the icons run as them. At other times the
 // permissions stay as an administrator may have set them.
 func restrictUpdatedProgram(dataDir string, restrict func(path string) error, log *slog.Logger) {
-	if st, err := update.LoadState(dataDir); err != nil || st == nil {
+	st, err := update.LoadState(dataDir)
+	if err != nil {
+		log.Warn("cannot tell whether an update is on trial; leaving the permissions of the program as they are", "err", err)
+		return
+	}
+	if st == nil {
 		return
 	}
 	program, err := os.Executable()

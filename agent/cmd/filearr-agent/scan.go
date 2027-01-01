@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/filearr/filearr/agent/internal/agentlog"
+	"github.com/filearr/filearr/agent/internal/atomicfile"
 	agentcfg "github.com/filearr/filearr/agent/internal/config"
 	"github.com/filearr/filearr/agent/internal/filelock"
 	"github.com/filearr/filearr/agent/internal/index"
@@ -580,7 +581,7 @@ func writeScanStatus(dataDir string, st scanStatus) {
 	}
 	tmp := filepath.Join(dataDir, "scan-status.json.tmp")
 	if os.WriteFile(tmp, b, 0o644) == nil {
-		_ = os.Rename(tmp, filepath.Join(dataDir, "scan-status.json"))
+		_ = atomicfile.Replace(tmp, filepath.Join(dataDir, "scan-status.json"))
 	}
 }
 
@@ -616,7 +617,7 @@ func updateScanRoots(dataDir, root string, st rootScanStat) {
 	}
 	tmp := path + ".tmp"
 	if os.WriteFile(tmp, b, 0o644) == nil {
-		_ = os.Rename(tmp, path)
+		_ = atomicfile.Replace(tmp, path)
 	}
 }
 

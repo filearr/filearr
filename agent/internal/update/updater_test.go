@@ -508,3 +508,50 @@ func TestBeforeRestart(t *testing.T) {
 		})
 	}
 }
+
+// The service is being stopped while an update or a rollback gets ready to
+// restart it. The failure code would start it again, so the stop goes on
+// instead, and the next start finds the right program and state.
+func TestStopWinsOverTheRestart(t *testing.T) {
+	pub, priv := testKeypair(t)
+	art := []byte("NEW-BINARY-BYTES")
+	m := signedManifest(t, priv, "1.5.0", "agent-linux-amd64", art, "linux", "amd64")
+	srv := httptest.NewServer((&fakeCentral{t: t, manifest: m, artifact: art, artifactN: "agent-linux-amd64"}).handler())
+	defer srv.Close()
+
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "filearr-agent")
+	writeFile(t, exe, "OLD-BINARY")
+	var stop context.CancelFunc
+	u := New(Config{
+		BaseURL: srv.URL, AgentID: "a-1", DataDir: dir, CurrentVersion: "1.4.0", PublicKey: pub,
+		ExePath: exe, Platform: "linux", Arch: "amd64", ServiceManaged: true,
+		BeforeRestart: func() { stop() },
+		exit:          func(code int) { t.Errorf("exit with %d", code) },
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	stop = cancel
+	if err := u.ApplyUpdate(ctx, &m, &m.Artifacts[0]); err != nil {
+		t.Fatal(err)
+	}
+	st, err := LoadState(dir)
+	if err != nil || st == nil || st.NewVersion != "1.5.0" || st.Attempts != 0 || readFile(t, exe) != "NEW-BINARY-BYTES" {
+		t.Fatalf("after the update: state %+v, %v, program %q", st, err, readFile(t, exe))
+	}
+
+	st.Attempts = st.MaxAttempts
+	if err := SaveState(dir, *st); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel = context.WithCancel(context.Background())
+	stop = cancel
+	if pending, err := u.BootCheck(ctx); pending || err != nil {
+		t.Fatalf("rollback: pending %v, %v", pending, err)
+	}
+	if st, _ := LoadState(dir); st != nil || readFile(t, exe) != "OLD-BINARY" {
+		t.Errorf("after the rollback: state %+v, program %q", st, readFile(t, exe))
+	}
+	if r := LoadRejected(dir); r == nil || r.Version != "1.5.0" {
+		t.Errorf("rejected %+v", r)
+	}
+}

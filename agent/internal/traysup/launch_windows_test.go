@@ -391,7 +391,13 @@ func TestStartWithoutTheRightToRun(t *testing.T) {
 	if err := os.WriteFile(l.program, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;SY)")
+	// Everything but the right to execute (0x20), so that the test can still
+	// remove the file.
+	me, err := ownToken(t).GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;SY)(A;;0x1f01df;;;" + me.User.Sid.String() + ")")
 	if err != nil {
 		t.Fatal(err)
 	}

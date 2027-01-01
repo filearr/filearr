@@ -84,7 +84,8 @@ type ControlsState struct {
 	// CentralSuspended is central's fleet suspend (suspend.json). Reported so
 	// the page can explain a pause it must not offer to lift.
 	CentralSuspended bool `json:"central_suspended"`
-	// ScanRunning is true while a scheduled scan child process is running.
+	// ScanRunning is true while any scan runs on this machine, also one started
+	// on the command line.
 	ScanRunning bool `json:"scan_running"`
 
 	ScanCron                 string `json:"scan_cron"`

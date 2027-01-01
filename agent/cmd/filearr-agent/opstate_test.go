@@ -109,6 +109,24 @@ func TestLocalScanPauseIsSeparateFromCentralSuspend(t *testing.T) {
 	}
 }
 
+// A pause that could not be saved must not hold until the next restart only.
+func TestLocalScanPauseFollowsItsFile(t *testing.T) {
+	noFolder := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(noFolder, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, before := range []bool{false, true} {
+		s := newOpState(noFolder, discard())
+		s.localPaused.Store(before)
+		if err := s.SetLocalScanPaused(!before); err == nil {
+			t.Fatal("saved without a folder")
+		}
+		if s.LocalScanPaused() != before {
+			t.Errorf("paused is %v although that could not be saved", !before)
+		}
+	}
+}
+
 func TestSweepTempFiles(t *testing.T) {
 	dir := t.TempDir()
 	old := time.Now().Add(-48 * time.Hour)
@@ -123,11 +141,11 @@ func TestSweepTempFiles(t *testing.T) {
 			}
 		}
 	}
-	mk(".tmp-123", true)          // stale atomic-write leftover -> removed
-	mk("download-abc", true)      // stale update download -> removed
+	mk(".tmp-123", true)             // stale atomic-write leftover -> removed
+	mk("download-abc", true)         // stale update download -> removed
 	mk("scan-status.json.tmp", true) // stale .tmp suffix -> removed
-	mk(".tmp-fresh", false)       // young -> kept
-	mk("state.json", true)        // real state file -> kept (name mismatch)
+	mk(".tmp-fresh", false)          // young -> kept
+	mk("state.json", true)           // real state file -> kept (name mismatch)
 	if err := os.Mkdir(filepath.Join(dir, "inventory"), 0o755); err != nil {
 		t.Fatal(err)
 	}

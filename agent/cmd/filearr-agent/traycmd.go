@@ -66,25 +66,18 @@ func trayStatus(dataDir string, ops *opState, pv localapi.PolicyView, who locala
 	st.LastContact, st.Channels = syncStatus.contact()
 	if ops != nil {
 		st.Maintenance = ops.CentralMaintenance()
-		st.Suspended = ops.Suspended()
-		st.Paused = ops.LocalScanPaused()
 	}
-
-	var roots map[string]rootScanStat
-	readStateFile(dataDir, scanRootsFile, &roots)
-	st.ScanRunning, st.ScanRoot, st.ScanSeen = reportedScan(dataDir, roots, now)
-	// A scan this process started is running even before its first report.
-	st.ScanRunning = st.ScanRunning || scanInFlight.Load()
-	st.LastScanEnd, st.LastScanResult = lastScan(roots)
+	scan := readScanReport(dataDir, now)
+	state := actionState(scan, ops)
+	st.Suspended, st.Paused, st.ScanRunning = state.CentralSuspended, state.LocalPaused, state.ScanRunning
+	st.ScanRoot, st.ScanSeen = scan.root, scan.seen
+	st.LastScanEnd, st.LastScanResult = lastScan(scan.roots)
 
 	// The scheduler already logs a bad schedule; do not repeat it per request.
 	spec := resolveScanSchedule(dataDir, os.Getenv, slog.New(slog.DiscardHandler))
 	st.NextScan = spec.next(now, schedBase.Load())
 	st.OnStartOnly = spec.onStart && st.NextScan.IsZero()
 
-	state := localapi.ControlsState{
-		LocalPaused: st.Paused, CentralSuspended: st.Suspended, ScanRunning: st.ScanRunning,
-	}
 	st.Refused = map[string]string{}
 	for _, a := range trayActions {
 		if ref := localapi.Decide(pv, who, a, state); ref != nil {
@@ -92,6 +85,23 @@ func trayStatus(dataDir string, ops *opState, pv localapi.PolicyView, who locala
 		}
 	}
 	return st
+}
+
+// scanReport is what is known about scans on this machine, whoever started them.
+type scanReport struct {
+	running bool
+	root    string // "" while nothing was reported yet
+	seen    int
+	roots   map[string]rootScanStat
+}
+
+func readScanReport(dataDir string, now time.Time) scanReport {
+	var r scanReport
+	readStateFile(dataDir, scanRootsFile, &r.roots)
+	r.running, r.root, r.seen = reportedScan(dataDir, r.roots, now)
+	// A scan this process started is running even before its first report.
+	r.running = r.running || scanInFlight.Load()
+	return r
 }
 
 // reportedScan finds the scan that is running according to the files every scan

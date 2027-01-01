@@ -4,6 +4,7 @@ package install
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -133,5 +134,53 @@ func TestRestrictProgramRefusesOtherThings(t *testing.T) {
 	}
 	if got := rightsOf(t, target); got != before {
 		t.Errorf("the link's target changed from %s to %s", before, got)
+	}
+}
+
+// scripts/manage-windows-agent.ps1 copies over the program, which keeps its old
+// rights. Its function must set the same ones as RestrictProgram.
+func TestManageScriptSetsTheSameRights(t *testing.T) {
+	needElevated(t)
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "scripts", "manage-windows-agent.ps1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	_, rest, ok := strings.Cut(script, "\nfunction Set-ProgramRights")
+	body, _, ended := strings.Cut(rest, "\n}\n")
+	if !ok || !ended {
+		t.Fatal("the script has no function Set-ProgramRights")
+	}
+	file := filepath.Join(t.TempDir(), "rights.ps1")
+	content := "$ErrorActionPreference = 'Stop'\nfunction Set-ProgramRights" + body + "\n}\nSet-ProgramRights $args[0]\n"
+	if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, shell := range []string{"powershell.exe", "pwsh.exe"} { // version 5 and 7
+		t.Run(shell, func(t *testing.T) {
+			if _, err := exec.LookPath(shell); err != nil {
+				if shell == "powershell.exe" || os.Getenv("GITHUB_ACTIONS") == "true" {
+					t.Fatal(err)
+				}
+				t.Skip("PowerShell 7 is not installed")
+			}
+			closed := filepath.Join(t.TempDir(), "updates")
+			if err := RestrictDir(closed); err != nil {
+				t.Fatal(err)
+			}
+			for name, dir := range map[string]string{
+				"closed": closed, "open": folderFor(t, "open", "0x1301bf"),
+			} {
+				program := filepath.Join(dir, "filearr-agent.exe")
+				putFile(t, program)
+				cmd := exec.Command(shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file, program)
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("%s: %v\n%s", name, err, out)
+				}
+				if got := rightsOf(t, program); got != programSDDL {
+					t.Errorf("%s: rights %s, want %s", name, got, programSDDL)
+				}
+			}
+		})
 	}
 }

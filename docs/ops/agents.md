@@ -1413,8 +1413,26 @@ an administrator needs when it does not work.
 - **Permissions of the program.** People must be able to run it. `install`, and the
   service while an update is on trial (§8.3), set them to SYSTEM and Administrators full,
   Users read and execute, without anything inherited. At other times the service leaves
-  them alone. If the log says that a person may not run the program, check
-  `icacls "C:\Program Files\Filearr Agent\filearr-agent.exe"`.
+  them alone. `manage-windows-agent.ps1` sets the same when it replaces the program.
+- **Repairing them.** If the log says that a person may not run the program, look at its
+  permissions in an elevated PowerShell. There must be exactly three entries, for
+  SYSTEM (F), Administrators (F) and Users (RX), and none with `(I)`:
+
+  ```powershell
+  $exe = "$env:ProgramFiles\Filearr Agent\filearr-agent.exe"
+  icacls $exe
+  ```
+
+  This sets them again. The numbers stand for the same three groups in every language
+  of Windows:
+
+  ```powershell
+  icacls $exe /reset
+  icacls $exe /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" "*S-1-5-32-545:RX"
+  ```
+
+  Running `manage-windows-agent.ps1 -Force` does it too. The icon appears by itself
+  within about ten minutes, or at once after a restart of the service.
 - **Restarts.** An icon that ended by itself comes back within 20 seconds, at most three
   times in ten minutes. Stopping the service and a self-update end the icons first and
   wait 10 seconds at most.

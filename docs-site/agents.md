@@ -608,7 +608,7 @@ locations work too; the longest matching prefix wins per file.
 **Local web UI**: the template maps port 8686 and sets
 `FILEARR_AGENT_WEBUI_ALLOW_REMOTE=true` (a loopback-only listener would be
 unreachable through a Docker port mapping). It stays read-only search and is
-**centrally gated** — enable *Local web UI* under **Local surface** in a
+**centrally gated** — enable *Local web UI* under **Local access** in a
 [configuration group](#two-groupings) the container's agent belongs to (the
 **Global** group for the whole fleet, a higher-priority group for just these
 hosts) or it serves nothing. Self-update is off inside the
@@ -1754,7 +1754,7 @@ picks up on its next command poll. Central's refusals surface verbatim (already
 queued, nothing configured, unreachable).
 
 Everything is **off by default** and enabled per configuration group from the
-console (Agents → the group's **edit** dialog → *Local surface*):
+console (Agents → the group's **edit** dialog → *Local access*):
 
 | Policy key | What the local UI may then do |
 | --- | --- |
@@ -1892,6 +1892,10 @@ An entry that cannot be used is grey, with the reason in brackets:
 | administrators only | You are not an administrator of this PC, see below. |
 | local page is turned off | `web_ui_enabled` is off for this agent. This is the default. |
 | no contact with the server for too long | The agent has not reached the server for longer than `offline_grace_seconds` (24 hours unless you changed it). |
+| suspended by the server | You suspended this agent on the server. Resume it there. |
+| paused | Scanning is paused. Choose **Resume scanning** first. |
+| scan is running | A scan is running already, perhaps one started on the command line. |
+| service is not answering | The Filearr service does not run or is just starting. |
 
 #### Who may do what {#tray-permissions}
 

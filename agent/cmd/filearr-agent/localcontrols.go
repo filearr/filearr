@@ -123,13 +123,9 @@ func stampRootsEdited(dataDir string) error {
 }
 
 // actionState is the part of the state that decides whether an action may happen.
-// Page and tray icon both ask here, so that they agree. A scan started on the
-// command line counts as running.
-func actionState(dataDir string, ops *opState, now time.Time) localapi.ControlsState {
-	var scans map[string]rootScanStat
-	readStateFile(dataDir, scanRootsFile, &scans)
-	manual, _, _ := reportedScan(dataDir, scans, now)
-	st := localapi.ControlsState{ScanRunning: scanInFlight.Load() || manual}
+// Page and tray icon both ask here, so that they agree.
+func actionState(scan scanReport, ops *opState) localapi.ControlsState {
+	st := localapi.ControlsState{ScanRunning: scan.running}
 	if ops != nil {
 		st.LocalPaused = ops.LocalScanPaused()
 		st.CentralSuspended = ops.Suspended()
@@ -142,7 +138,7 @@ func actionState(dataDir string, ops *opState, now time.Time) localapi.ControlsS
 // stored, and the configured roots.
 func controlsState(dataDir string, ops *opState) localapi.ControlsState {
 	roots := scanRoots(dataDir)
-	st := actionState(dataDir, ops, time.Now())
+	st := actionState(readScanReport(dataDir, time.Now()), ops)
 	st.Roots = roots
 	// Per-root share locations, resolved by the same resolver a scan uses, so
 	// the page cannot show a location the scan would not attach.

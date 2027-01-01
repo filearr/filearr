@@ -209,10 +209,10 @@ func TestSchedulerSkipsWhileHeld(t *testing.T) {
 		t.Fatalf("a locally paused agent must not scan, got %d run(s)", got)
 	}
 
-	// Resuming locally releases it (nothing else is holding). Here the scheduler
-	// reads the settings all the time, and Windows does not replace a file that
-	// is open: try again then.
-	waitUntil(t, "the settings to be saved", func() bool { return ops.SetLocalScanPaused(false) == nil })
+	// Resuming locally releases it (nothing else is holding).
+	if err := ops.SetLocalScanPaused(false); err != nil {
+		t.Fatal(err)
+	}
 	deadline := time.After(3 * time.Second)
 	for fired.Load() == 0 {
 		select {
