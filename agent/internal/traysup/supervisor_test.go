@@ -274,6 +274,58 @@ func TestSignOutIsNoCrash(t *testing.T) {
 	})
 }
 
+// Windows may still list the session for a moment after it has ended its tray.
+// That must not look like a crash, nor start a tray in a closing session.
+func TestSlowSignOutIsNoCrash(t *testing.T) {
+	for _, code := range []int{tray.ExitOK, trouble} {
+		for _, unclear := range []bool{false, true} {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBench(t, anna, bert)
+				b.run()
+				defer b.stop()
+				b.l.last(anna).exit(code)
+				b.after(checkEvery) // anna is still listed
+				b.expect("still listed", anna, 1, false)
+				if unclear {
+					b.l.sessions, b.l.sessionsErr = []Session{bert}, ErrUnclear
+					b.after(checkEvery)
+				}
+				b.l.sessions, b.l.sessionsErr = []Session{bert}, nil
+				b.after(time.Minute)
+				b.expect("signed out", anna, 1, false)
+				b.expect("the other person", bert, 1, true)
+				if b.log.Len() != 0 {
+					t.Errorf("a slow sign-out is logged as trouble:\n%s", b.log.String())
+				}
+			})
+		}
+	}
+}
+
+// A tray that really ended is back after two checks, and its end is logged then.
+func TestCrashIsLoggedAtTheSecondCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t, anna)
+		b.run()
+		defer b.stop()
+		b.l.last(anna).exit(trouble)
+		b.after(checkEvery)
+		b.expect("first check", anna, 1, false)
+		if b.log.Len() != 0 {
+			t.Errorf("logged too early:\n%s", b.log.String())
+		}
+		b.after(checkEvery)
+		b.expect("second check", anna, 2, true)
+		if b.logged("ended unexpectedly") != 1 || b.logged("exit_code=1") != 1 {
+			t.Errorf("log:\n%s", b.log.String())
+		}
+		b.after(time.Hour)
+		if b.logged("ended unexpectedly") != 1 {
+			t.Errorf("logged again:\n%s", b.log.String())
+		}
+	})
+}
+
 // Windows lists a session for a moment that it no longer knows.
 func TestUnclearSession(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -290,7 +342,7 @@ func TestUnclearSession(t *testing.T) {
 			t.Errorf("an unclear session is logged:\n%s", b.log.String())
 		}
 		b.l.sessions, b.l.sessionsErr = []Session{anna, bert}, nil
-		b.after(checkEvery)
+		b.after(2 * checkEvery)
 		b.expect("hidden all the time", anna, 1, false)
 		b.expect("clear again", bert, 2, true)
 	})
@@ -372,14 +424,14 @@ func TestCrashIsRestartedThreeTimes(t *testing.T) {
 		b.after(time.Hour) // the first start is not a restart, however long ago
 		for i := 1; i <= 3; i++ {
 			b.l.last(anna).exit(trouble)
-			b.after(checkEvery)
+			b.after(2 * checkEvery)
 			b.expect("after a crash", anna, i+1, true)
 		}
 		if n := b.logged("level=WARN"); n != 0 {
 			t.Errorf("%d warnings before the limit", n)
 		}
 		b.l.last(anna).exit(trouble)
-		b.after(restartWindow - 3*checkEvery)
+		b.after(restartWindow - 5*checkEvery)
 		b.expect("within the 10 minutes", anna, 4, false)
 		b.expect("the other person", bert, 1, true)
 		if n := b.logged("level=WARN"); n != 1 {
@@ -414,7 +466,7 @@ func TestNormalEndIsNoCrash(t *testing.T) {
 		b.l.exitAtOnce = tray.ExitOK
 		b.run()
 		defer b.stop()
-		b.after(restartWindow - checkEvery)
+		b.after(restartWindow)
 		b.expect("within the 10 minutes", anna, 4, false)
 		b.l.exitAtOnce = -1
 		b.after(2 * checkEvery)

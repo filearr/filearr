@@ -170,6 +170,11 @@ func NewWebUI(cfg WebUIConfig) (*WebUIServer, error) {
 	if ws.log == nil {
 		ws.log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
+	if cfg.Controls != nil && cfg.Controls.Logger == nil {
+		controls := *cfg.Controls // the caller's own stays as it is
+		controls.Logger = ws.log
+		ws.cfg.Controls = &controls
+	}
 	if ws.policy == nil {
 		ws.policy = func() PolicyView { return PolicyView{} } // fail closed
 	}
@@ -418,8 +423,8 @@ func (ws *WebUIServer) mutationGate(auth webAuth, next http.Handler) http.Handle
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !ws.validSession(auth, r) {
 			writeError(w, http.StatusUnauthorized, errorBody{
-				Error: "unauthorized: local control actions always require the agent's bootstrap token, " +
-					"even when reads are open (auth_required=false)",
+				Error: "unauthorized: local control actions always require the agent's bootstrap token " +
+					"or a sign-in from the tray icon, even when reads are open (auth_required=false)",
 				Code: "unauthorized",
 			})
 			return
@@ -495,12 +500,16 @@ func validateLoopbackAddr(addr string) error {
 // valid ?token= gets the HttpOnly + SameSite=Strict session cookie and a redirect
 // that strips the token from the URL (Jupyter's pattern). A one-time ?code= from
 // the tray icon works the same way and gives a session of its own, also to a
-// browser that is signed in already: that starts its 8 hours again. Otherwise it
-// 401s. When auth is not required the gate is a pass-through (still loopback +
+// browser that is signed in already: that starts its 8 hours again. Only a
+// browser with the lasting session keeps that one. Otherwise it 401s. When auth is not required the gate is a pass-through (still loopback +
 // Host-checked).
 func (ws *WebUIServer) authGate(auth webAuth, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		session, signedIn := ws.redeemCode(auth, r)
+		if signedIn && hasLastingSession(auth, r) {
+			http.Redirect(w, r, stripToken(r.URL), http.StatusSeeOther)
+			return
+		}
 		if !signedIn {
 			if ws.validSession(auth, r) {
 				next.ServeHTTP(w, r)
@@ -551,7 +560,8 @@ func (ws *WebUIServer) authGate(auth webAuth, next http.Handler) http.Handler {
 const unauthorizedPage = `<!doctype html><meta charset="utf-8"><title>Filearr — token required</title>` +
 	`<body style="font:15px system-ui;max-width:38rem;margin:3rem auto;padding:0 1rem">` +
 	`<h1>Token required</h1><p>Open the tokenized <code>http://127.0.0.1:PORT/?token=…</code> ` +
-	`URL printed in the agent log to sign in to the local web UI.</p></body>`
+	`URL printed in the agent log to sign in to the local web UI.</p>` +
+	`<p>On Windows, the Filearr icon next to the clock opens this page signed in: choose Open settings.</p></body>`
 
 func constantTimeEq(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1

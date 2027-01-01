@@ -1605,8 +1605,8 @@ actually acts on the value.
 | `local_scan_control` | bool | **off** | agent | Lets the agent's own web UI pause/resume **its** scanning and trigger a scan. See [Local scan controls](#local-scan-controls). |
 | `local_schedule_control` | bool | **off** | agent | Lets the agent's own web UI edit `scan_cron` / `scan_interval_seconds` / `scan_on_start` — but only the ones this policy leaves **unset**. |
 | `local_roots_control` | bool | **off** | agent | Lets the agent's own web UI add/remove **its** scan roots. Still refused when the agent's config group derives roots from `scan_selections`. |
-| `tray_enabled` | bool | **on** | agent | Show the tray icon on Windows agents. |
-| `local_control_all_users` | bool | **off** | agent | Treat every signed-in user of the PC as a Windows administrator for the local controls. It never widens the other policies. |
+| `tray_enabled` | bool | **on** | agent | Show the [tray icon](#tray-icon) on Windows agents. |
+| `local_control_all_users` | bool | **off** | agent | Treat every signed-in user of the PC as a Windows administrator for the local controls. It changes who may use them, not what the other policies allow. See [Who may do what](#tray-permissions). |
 | `read_only` | bool | true | agent | **Always `true`.** The local surface is read-only by invariant; a `false` is rejected with a 422 rather than normalised. Not editable in the console. This is about the **catalog** and is unaffected by the three `local_*_control` keys, which delegate agent self-administration only. |
 | `auto_update` | bool | on | **central** | Whether central *offers* an update on this agent's update-manifest poll (the poll answers `204` when off), so it gates every agent build uniformly — including old ones. An operator-triggered update from the agents table bypasses it: the click *is* the authorization. |
 | `update_window` | string | any time | **central** | *When* central offers updates: `<days> HH:MM-HH:MM [zone]`, e.g. `sat,sun 02:00-05:00` or `* 01:00-04:00 America/Chicago`. Days: `*` or a list/range of `mon..sun` (the day the window **starts**; an end before the start wraps past midnight). Zone: IANA name; absent = the central server's local zone. Outside the window the poll answers `204`. Bypassed by the per-agent update action. |
@@ -1758,7 +1758,7 @@ console (Agents → the group's **edit** dialog → *Local surface*):
 
 | Policy key | What the local UI may then do |
 | --- | --- |
-| `local_scan_control` | Pause / resume scanning; **Scan now**; **Run inventory now** (asks central to queue the run — see below) |
+| `local_scan_control` | Pause / resume scanning; **Scan now**; **Run inventory now** (asks central to queue the run — see above). Also allows these in the menu of the [tray icon](#tray-icon) |
 | `local_schedule_control` | Edit `scan_cron`, `scan_interval_seconds`, `scan_on_start` |
 | `local_roots_control` | Add / remove scan roots, and set each root's **share mapping** |
 
@@ -1784,7 +1784,8 @@ Three rules make this safe to hand out:
   decision and is never inherited from it. When reads are open, the daemon log
   still prints the tokenized `http://127.0.0.1:PORT/?token=…` URL — that is how
   an operator signs in for the controls. Take it from the log file or
-  `docker logs`: the page's own **Logs** tab shows the token as `(hidden)`.
+  `docker logs`: the page's own **Logs** tab shows the token as `(hidden)`. On
+  Windows, the [tray icon](#tray-icon) opens the page signed in, without the token.
 
 Scan roots are the agent's own `scan.json`, so they are genuinely local
 configuration — but an agent whose **configuration group** derives roots from
@@ -1838,6 +1839,103 @@ visible fleet-wide rather than only on the machine: the agents table shows a
 local cron / interval / scan-on-start and when the roots were last edited. If you
 would rather this agent stopped deciding for itself, turn the permission off — the
 local overrides stop applying the moment central sets the same key.
+
+### Tray icon (Windows) {#tray-icon}
+
+On a Windows PC with an agent, everyone who signs in gets a Filearr icon next to
+the clock. It shows what the agent is doing, and its menu starts the most common
+actions. You do not have to install anything for it: the agent's service starts
+the icon and keeps it running. If you do not see it, look behind the small arrow
+next to the clock, where Windows puts new icons.
+
+The menu looks like this:
+
+```text
+Filearr on MYPC
+Connected, last check-in 2 min ago
+Scanning D:\media, 12,480 files so far
+Next scan: today 22:00
+-----------------------
+Scan now
+Pause scanning
+Run inventory now
+-----------------------
+Open settings...
+View logs...
+-----------------------
+Hide until next sign-in
+```
+
+- The **first lines** say when the agent last reached the server, what the scan is
+  doing or how the last one ended, and when the next one is due. If something is
+  wrong, they say what: for example *Server not reachable*, or *Connected, but file
+  changes are not being sent*.
+- **Scan now** starts a scan of all folders of this agent.
+- **Pause scanning** holds back the next scans. A scan that is running is finished
+  first. The entry then reads **Resume scanning**. If you suspended the agent on the
+  server, it can only be resumed there.
+- **Run inventory now** asks the server for an inventory of this PC. It starts a
+  little later.
+- **Open settings** and **View logs** open the agent's [own page](#local-scan-controls)
+  in the browser, already signed in.
+- **Hide until next sign-in** takes the icon away until you sign in to Windows again.
+
+The icon has four shapes: normal, scanning, paused, and attention. Attention means
+that the agent failed to reach the server three times in a row, or that the service
+does not answer.
+
+An entry that cannot be used is grey, with the reason in brackets:
+
+| Reason | What it means |
+| --- | --- |
+| managed by server | `local_scan_control` is off for this agent. This is the default. |
+| administrators only | You are not an administrator of this PC, see below. |
+| local page is turned off | `web_ui_enabled` is off for this agent. This is the default. |
+| no contact with the server for too long | The agent has not reached the server for longer than `offline_grace_seconds` (24 hours unless you changed it). |
+
+#### Who may do what {#tray-permissions}
+
+| Person | Sees the status | Uses the actions and opens the page |
+| --- | --- | --- |
+| Windows administrator | yes | yes, as far as the policies allow |
+| Other person signed in to the PC | yes | no, unless `local_control_all_users` is on. Then the same as an administrator. |
+| Someone on another computer | no | no |
+
+Administrators do not have to confirm a Windows prompt for this. The status shows
+the folder being scanned and the number of files to everyone signed in, but no file
+names and no log lines.
+
+These policies decide what the menu offers. Set them in a configuration group
+(Agents → the group's **edit** dialog → *Local access*):
+
+| Policy key | Default | What it does |
+| --- | --- | --- |
+| `tray_enabled` | on | Shows the icon. |
+| `local_control_all_users` | off | Everyone signed in to the PC counts as an administrator for the local controls. It changes who may use them, not what the other policies allow. |
+| `local_scan_control` | off | Allows scan, pause and inventory, in the menu and on the page. |
+| `web_ui_enabled` | off | Turns on the agent's own page, which **Open settings** and **View logs** need. The other entries work without it. |
+
+To **turn the icon off**, set `tray_enabled` to off. The icon disappears within a
+minute after the agent has received the change, and comes back the same way.
+
+#### Signing in through the icon {#tray-sign-in}
+
+The link that **Open settings** and **View logs** open works once and for one minute.
+After that the browser stays signed in for 8 hours. You are signed out earlier when
+the agent restarts, when its page is turned off, or, if you were only let in by
+`local_control_all_users`, when that policy is turned off. Then open the page from the
+icon again.
+
+If you remove someone from the administrators of the PC, a page they have open can
+still be used for the rest of those 8 hours. Restart the agent's service to end it at
+once.
+
+!!! note "When the icon is missing"
+    The icon disappears for a moment while the agent restarts or updates. It is also
+    missing when the service does not run, when `tray_enabled` is off, after **Hide
+    until next sign-in**, and when you start the agent by hand instead of as a service.
+    In other cases look for lines with `tray icon` in the agent's log. A problem with
+    the icon never stops scanning or the contact with the server.
 
 ## Self-update with signed releases
 

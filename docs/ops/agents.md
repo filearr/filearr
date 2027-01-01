@@ -1396,3 +1396,27 @@ existing rows). Nothing durable is lost: the sweep's progress lives in the
 agent's own `rehash_state` cursor, so a re-upgrade and a re-issued command
 resumes exactly where it stopped. What is lost is the console's history of the
 run, not the run.
+
+## 15. Windows tray icon
+
+For users see [Tray icon (Windows)](https://filearr.com/agents/#tray-icon). Here is what
+an administrator needs when it does not work.
+
+- The service (SYSTEM) starts `filearr-agent.exe tray` in every signed-in session, with
+  that person's ordinary rights. There is no autostart entry. Started by hand with
+  `filearr-agent run`, the agent shows no icon.
+- The icons talk to the service over the pipe `\\.\pipe\filearr-agent-tray`. It is open
+  to people signed in at the PC and closed to the network. Windows tells the service who
+  is calling. Every request goes through the same rules as the local page.
+- Everything about it in the log starts with `tray icon:`. Actions are logged with where
+  they came from, for example `from="tray icon (administrator)"` or `from="local page"`.
+- **Permissions of the program.** People must be able to run it. `install`, and the
+  service while an update is on trial (§8.3), set them to SYSTEM and Administrators full,
+  Users read and execute, without anything inherited. At other times the service leaves
+  them alone. If the log says that a person may not run the program, check
+  `icacls "C:\Program Files\Filearr Agent\filearr-agent.exe"`.
+- **Restarts.** An icon that ended by itself comes back within 20 seconds, at most three
+  times in ten minutes. Stopping the service and a self-update end the icons first and
+  wait 10 seconds at most.
+- `tray-hidden.json` in the data folder holds the sign-ins that chose *Hide until next
+  sign-in*. Signing out and in again shows the icon.

@@ -9,14 +9,17 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/kardianos/service"
 
 	"github.com/filearr/filearr/agent/internal/agentlog"
+	agentcfg "github.com/filearr/filearr/agent/internal/config"
 	"github.com/filearr/filearr/agent/internal/enroll"
 	"github.com/filearr/filearr/agent/internal/install"
+	"github.com/filearr/filearr/agent/internal/localapi"
 	"github.com/filearr/filearr/agent/internal/update"
 )
 
@@ -269,10 +272,15 @@ func (p *daemonProgram) run(ctx context.Context, s service.Service, store *enrol
 	updInterval := &intervalRelay{}
 	pollDone := startPoller(ctx, p.cfg.DataDir, store, id.State.CentralURL, id.State.AgentID, sup, httpClient, updInterval)
 	localDone := startLocalAPI(ctx, p.cfg.DataDir, p.socket, idx, hist)
-	webDone := startWebUI(ctx, p.cfg, p.webAddr, idx, hist, ops)
+	seams := webControlSeams(ctx, p.cfg, ops, p.log)
+	web, webDone := startWebUI(ctx, p.cfg, p.webAddr, idx, hist, ops, seams)
+	// The restart after an update ends the process at once, so the updater ends
+	// the tray icons itself: only the icon can take itself off the taskbar.
+	var icons trayIcons
+	endIcons := func() { icons.end(trayStopLimit, nil) }
 	// The updater starts BEFORE the command poller so its TriggerNow seam can be
 	// handed to the self_update command handler (console "update now" button).
-	updTrigger, updDone := startUpdater(ctx, p.cfg.DataDir, store, id.State.CentralURL, id.State.AgentID, httpClient, serviceManaged, updInterval)
+	updTrigger, updDone := startUpdater(ctx, p.cfg.DataDir, store, id.State.CentralURL, id.State.AgentID, httpClient, serviceManaged, updInterval, endIcons)
 	cmdDone := startCommandPoller(ctx, p.cfg.DataDir, idx, store, id.State.CentralURL, id.State.AgentID, httpClient, onAuthError, updTrigger, ops, sup, renewer.Status)
 	thumbDone := startThumbnailer(ctx, idx, store, id.State.CentralURL, id.State.AgentID, httpClient)
 	// Policy-driven scan scheduling (2026-08-03): the daemon runs scans itself
@@ -280,6 +288,15 @@ func (p *daemonProgram) run(ctx context.Context, s service.Service, store *enrol
 	// until policy (scan_cron/scan_interval_seconds/scan_on_start) or the
 	// FILEARR_AGENT_SCAN_CRON/_EVERY/_ON_BOOT envs arm it.
 	schedDone := startScanScheduler(ctx, p.cfg, p.log, ops.ScanHold)
+	// The tray icon, after the updater has had its chance to undo a bad update.
+	if serviceManaged && runtime.GOOS == "windows" {
+		restrictUpdatedProgram(p.cfg.DataDir, install.RestrictProgram, p.log)
+		cache := agentcfg.NewETagCache(p.cfg.DataDir)
+		policy := func() localapi.PolicyView { return loadPolicyView(cache) }
+		icons.start(ctx, func(ctx context.Context) <-chan struct{} {
+			return startTray(ctx, p.cfg, ops, seams, web, policy, p.log)
+		})
+	}
 
 	// slog (timestamped) — these used to be bare Printf lines, leaving the
 	// container log's most important banner without a timestamp or level.
@@ -300,6 +317,11 @@ func (p *daemonProgram) run(ctx context.Context, s service.Service, store *enrol
 	<-thumbDone
 	<-updDone
 	<-schedDone
+	// The icons must be gone before the service reports that it has stopped. Any
+	// left after the limit end with this process.
+	if !icons.end(trayStopLimit, reportStopping) {
+		p.log.Warn("tray icon: the icons did not end in time; stopping without waiting longer", "limit", trayStopLimit)
+	}
 	if err != nil && !errors.Is(err, context.Canceled) {
 		p.runErr = err
 	}

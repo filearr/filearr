@@ -230,8 +230,14 @@ func (s *pipeServer) run(ctx context.Context) error {
 	return ctx.Err()
 }
 
-// serve opens the pipe and serves it until ctx ends or the pipe breaks.
+// serve opens the pipe and serves it until ctx ends or the pipe breaks. A panic
+// counts as broken.
 func (s *pipeServer) serve(ctx context.Context) {
+	defer func() {
+		if p := recover(); p != nil {
+			s.logPanic("the pipe failed, opening it again", p)
+		}
+	}()
 	ln, err := s.listen()
 	if err != nil {
 		if s.worthLogging("open: " + err.Error()) {
@@ -240,12 +246,14 @@ func (s *pipeServer) serve(ctx context.Context) {
 		}
 		return
 	}
+	defer ln.Close()
 	srv := s.httpServer(ctx)
 	stop := context.AfterFunc(ctx, func() { _ = srv.Close() })
 	defer stop()
+	// Once more at the end: a connection accepted during the first Close is
+	// still open.
+	defer srv.Close()
 	err = srv.Serve(ln)
-	// Once more: a connection accepted during the first Close is still open.
-	_ = srv.Close()
 	if ctx.Err() == nil && s.worthLogging("serve: "+err.Error()) {
 		s.log.Warn("tray icon: the pipe stopped working, opening it again", "after", s.retry, "err", err)
 	}
@@ -270,6 +278,9 @@ func (s *pipeServer) httpServer(ctx context.Context) *http.Server {
 			switch state {
 			case http.StateNew:
 				if open.Add(1) > maxConns {
+					if s.worthLogging("connections") {
+						s.log.Warn("tray icon: too many connections at once, refusing more", "limit", maxConns)
+					}
 					_ = c.Close()
 				}
 			case http.StateClosed:
@@ -294,8 +305,15 @@ func (s *pipeServer) callerOf(r *http.Request) (localapi.Caller, error) {
 	return who, err
 }
 
-// containPanics logs where a handler panicked, but not with what: the value
-// could hold a link.
+// logPanic logs where something panicked, but not with what: the value could
+// hold a link.
+func (s *pipeServer) logPanic(what string, p any) {
+	if s.worthLogging("panic: " + what) {
+		s.log.Error("tray icon: "+what, "panic", fmt.Sprintf("%T", p), "stack", string(debug.Stack()))
+	}
+}
+
+// containPanics answers for a handler that panicked.
 func (s *pipeServer) containPanics(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
@@ -303,9 +321,7 @@ func (s *pipeServer) containPanics(next http.Handler) http.Handler {
 			if p == nil {
 				return
 			}
-			if s.worthLogging("panic") {
-				s.log.Error("tray icon: a request failed", "panic", fmt.Sprintf("%T", p), "stack", string(debug.Stack()))
-			}
+			s.logPanic("a request failed", p)
 			writeRefusal(w, &localapi.Refusal{
 				Status: http.StatusInternalServerError, Code: "internal_error", Message: "the agent could not do this",
 			})

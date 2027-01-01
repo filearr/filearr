@@ -121,9 +121,15 @@ func reportedScan(dataDir string, roots map[string]rootScanStat, now time.Time) 
 }
 
 // lastScan is the end and the result of the scan that ended last, of any root.
+// When several ended in the same second, the worst result counts.
 func lastScan(roots map[string]rootScanStat) (end time.Time, result string) {
+	badness := map[string]int{"finished": 1, "stopped": 2, "failed": 3}
 	for _, r := range roots {
-		if t, err := time.Parse(time.RFC3339, r.FinishedAt); err == nil && t.After(end) {
+		t, err := time.Parse(time.RFC3339, r.FinishedAt)
+		if err != nil {
+			continue
+		}
+		if t.After(end) || t.Equal(end) && badness[r.Status] > badness[result] {
 			end, result = t, r.Status
 		}
 	}

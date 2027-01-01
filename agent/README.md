@@ -115,7 +115,8 @@ JS issues only `GET` requests.
   `SameSite=Strict` session cookie and redirects to strip the token from the URL;
   all page + API routes then require the cookie. With `auth_required = false` the
   UI serves without a token (still loopback-bound + Host-checked). The token
-  rotates every time the listener (re)starts.
+  rotates every time the listener (re)starts. The tray icon signs in with a
+  one-time code instead, for a session of 8 hours.
 - **Hardening:** a strict **Host-header allow-list** (only `localhost` /
   `127.0.0.1` / `[::1]`, `403` pre-handler — the DNS-rebinding defence, no
   skip-check escape hatch); **GET/HEAD-only** method-scoped routing plus a global
@@ -128,6 +129,23 @@ JS issues only `GET` requests.
   cache is past grace). The search box copy documents that local search is
   trigram/substring based and **not** typo-tolerant like central search — a
   zero-result local search does not mean the file is missing.
+
+## Tray icon (Windows)
+
+Under the Windows service manager the daemon keeps one `filearr-agent tray` (a hidden
+command) running in every signed-in session, as the person signed in. Other systems
+have only stubs.
+
+- `internal/tray`: the icon and its menu, and both ends of the named pipe. The menu is
+  drawn from one status reply; the tray reads no files and no settings.
+- `internal/traysup`: starts the trays and ends them. Each one is in a job that closes
+  with the service, so none outlives it.
+- `internal/localapi/decide.go`: who may do what, and the actions. Page and pipe both
+  use it. A new action belongs there, not in a handler.
+- `cmd/filearr-agent/trayservice.go`: connects these. Nothing in it may stop the daemon.
+
+Policies: `tray_enabled` (default on) and `local_control_all_users` (default off). The
+tests that need Windows run in the `agent-windows` job of CI.
 
 ## Module layout
 

@@ -29,6 +29,22 @@ const (
 // itself (a session, the operating system), never from what the caller says.
 type Caller struct{ Admin bool }
 
+type originKey struct{}
+
+// WithOrigin notes in ctx where an action comes from, for the log: the local
+// page or the tray icon. It must not name a person.
+func WithOrigin(ctx context.Context, origin string) context.Context {
+	return context.WithValue(ctx, originKey{}, origin)
+}
+
+// Origin is what WithOrigin noted, "unknown" when nothing did.
+func Origin(ctx context.Context) string {
+	if origin, ok := ctx.Value(originKey{}).(string); ok {
+		return origin
+	}
+	return "unknown"
+}
+
 // Refusal is why an action does not happen. Status is the HTTP status the page
 // answers with.
 type Refusal struct {
@@ -140,7 +156,8 @@ func (c *ControlSeams) Do(ctx context.Context, pv PolicyView, who Caller, a Acti
 		return nil, unknownAction(a)
 	}
 
-	// A state that cannot be read does not block the action.
+	// A state that cannot be read does not block the action. ScanNow itself
+	// refuses only while a scan is running.
 	if st, err := c.state(ctx); err == nil {
 		if ref := Decide(pv, who, a, st); ref != nil {
 			return nil, ref
@@ -164,13 +181,13 @@ func (c *ControlSeams) setPaused(ctx context.Context, paused bool) (map[string]a
 		return nil, unavailable("pause is not available on this agent")
 	}
 	if err := c.SetLocalPaused(ctx, paused); err != nil {
-		c.logger().Error("local controls: pause failed", "paused", paused, "err", err)
+		c.logger().Error("local controls: pause failed", "from", Origin(ctx), "paused", paused, "err", err)
 		return nil, &Refusal{
 			Status: http.StatusInternalServerError, Code: "control_write_error",
 			Message: "could not persist the pause state",
 		}
 	}
-	c.logger().Info("local controls: scan pause changed", "paused", paused)
+	c.logger().Info("local controls: scan pause changed", "from", Origin(ctx), "paused", paused)
 	out := map[string]any{"ok": true, "local_paused": paused}
 	if !paused {
 		// Report the surviving central hold rather than implying a full resume.
@@ -184,19 +201,19 @@ func (c *ControlSeams) setPaused(ctx context.Context, paused bool) (map[string]a
 
 func (c *ControlSeams) scan(ctx context.Context) (map[string]any, *Refusal) {
 	if err := c.ScanNow(ctx); err != nil {
-		c.logger().Error("local controls: scan trigger failed", "err", err)
+		c.logger().Error("local controls: scan trigger failed", "from", Origin(ctx), "err", err)
 		return nil, &Refusal{
 			Status: http.StatusInternalServerError, Code: "control_action_error", Message: "could not start a scan",
 		}
 	}
-	c.logger().Info("local controls: scan triggered")
+	c.logger().Info("local controls: scan triggered", "from", Origin(ctx))
 	return map[string]any{"ok": true, "started": true}, nil
 }
 
 func (c *ControlSeams) inventory(ctx context.Context) (map[string]any, *Refusal) {
 	queued, err := c.InventoryNow(ctx)
 	if err != nil {
-		c.logger().Warn("local controls: inventory request refused or failed", "err", err)
+		c.logger().Warn("local controls: inventory request refused or failed", "from", Origin(ctx), "err", err)
 		// Central's own refusals (already queued, nothing configured) and an
 		// unreachable central all surface verbatim: the operator standing at
 		// this machine needs the reason, not a generic failure.
@@ -205,7 +222,7 @@ func (c *ControlSeams) inventory(ctx context.Context) (map[string]any, *Refusal)
 			Message: "central did not queue the inventory run: " + err.Error(),
 		}
 	}
-	c.logger().Info("local controls: inventory run requested")
+	c.logger().Info("local controls: inventory run requested", "from", Origin(ctx))
 	out := map[string]any{"ok": true, "queued": true}
 	if id, ok := queued["id"]; ok {
 		out["command_id"] = id

@@ -3,6 +3,8 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 )
@@ -179,4 +181,33 @@ func TestLocalSurfaceReportsCentrallySetKeys(t *testing.T) {
 	if ls.Scope != "group:nas" || ls.Version != 7 {
 		t.Errorf("the owning document must be identifiable: scope=%q v%d", ls.Scope, ls.Version)
 	}
+}
+
+// Page and tray icon change different settings at the same time; neither change
+// may undo the other.
+func TestUpdateLocalSettingsFromTwoSides(t *testing.T) {
+	dir := t.TempDir()
+	var wg sync.WaitGroup
+	for _, key := range []string{"/page", "/tray"} {
+		wg.Go(func() {
+			last := ""
+			for n := range 50 {
+				_, err := UpdateLocalSettings(dir, func(s *LocalSettings) {
+					if got := s.ShareMappings[key]; got != last {
+						t.Errorf("%s: change %q is lost, found %q", key, last, got)
+					}
+					last = strconv.Itoa(n)
+					if s.ShareMappings == nil {
+						s.ShareMappings = map[string]string{}
+					}
+					s.ShareMappings[key] = last
+				})
+				if err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
 }

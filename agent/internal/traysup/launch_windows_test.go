@@ -379,6 +379,40 @@ func TestStartAsUser(t *testing.T) {
 	p.Kill() // harmless
 }
 
+// A program that the person may not run: this is how a self-update used to leave
+// it. The log must tell the reason.
+func TestStartWithoutTheRightToRun(t *testing.T) {
+	l := testLauncher(t)
+	raw, err := os.ReadFile(l.program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.program = filepath.Join(t.TempDir(), "filearr-agent.exe")
+	if err := os.WriteFile(l.program, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;SY)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetNamedSecurityInfo(l.program, windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+		t.Fatal(err)
+	}
+	p, err := l.Start(Session{ID: 7, Logon: ownLogon(t)})
+	if err == nil {
+		p.Kill()
+		t.Fatal("the program was started")
+	}
+	if !errors.Is(err, windows.ERROR_ACCESS_DENIED) || !strings.Contains(err.Error(), "must let Users read and execute it") {
+		t.Errorf("error %v does not tell the reason", err)
+	}
+}
+
 // Two trays that do not listen: both are ended by force, after one wait.
 func TestDeafTraysAreKilled(t *testing.T) {
 	dir := t.TempDir()

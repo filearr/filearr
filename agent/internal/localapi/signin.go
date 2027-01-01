@@ -183,8 +183,15 @@ func (ws *WebUIServer) validSession(auth webAuth, r *http.Request) bool {
 	if err != nil {
 		return false
 	}
-	return constantTimeEq(c.Value, auth.session) ||
+	return hasLastingSession(auth, r) ||
 		auth.signIns.validSession(c.Value, ws.now(), ws.policy().ControlAllUsers)
+}
+
+// hasLastingSession reports whether the request carries the session that the
+// bootstrap token gives.
+func hasLastingSession(auth webAuth, r *http.Request) bool {
+	c, err := r.Cookie(webSessionCookie)
+	return err == nil && constantTimeEq(c.Value, auth.session)
 }
 
 func (ws *WebUIServer) now() time.Time {

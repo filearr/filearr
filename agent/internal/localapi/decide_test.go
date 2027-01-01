@@ -275,8 +275,9 @@ func TestDoWithoutSeams(t *testing.T) {
 	}
 }
 
-// A state that cannot be read does not block the actions: the daemon checks
-// again when it starts the scan. This is how the page always behaved.
+// A state that cannot be read does not block the actions. Starting a scan then
+// still fails when one is running, but nothing else is checked again. This is
+// how the page always behaved.
 func TestDoWhenTheStateCannotBeRead(t *testing.T) {
 	for _, a := range scanActions {
 		rs := &recordingSeams{}
@@ -337,5 +338,51 @@ func TestDoRefusesBeforeReadingTheState(t *testing.T) {
 	c.State = func(context.Context) (ControlsState, error) { read = true; return ControlsState{}, nil }
 	if _, ref := c.Do(context.Background(), allControlsPolicy(), Caller{}, ActionScan); ref == nil || read {
 		t.Fatalf("refusal %+v, state read: %v", ref, read)
+	}
+}
+
+// The log tells the tray from the page, for what worked and what did not.
+func TestDoLogsWhereItCameFrom(t *testing.T) {
+	for _, fail := range []error{nil, errors.New("boom")} {
+		for _, a := range scanActions {
+			var log bytes.Buffer
+			c := &ControlSeams{
+				Logger:         slog.New(slog.NewTextHandler(&log, nil)),
+				SetLocalPaused: func(context.Context, bool) error { return fail },
+				ScanNow: func(ctx context.Context) error {
+					if got := Origin(ctx); got != "tray icon" {
+						t.Errorf("the seam hears %q", got)
+					}
+					return fail
+				},
+				InventoryNow: func(context.Context) (map[string]any, error) { return nil, fail },
+			}
+			_, _ = c.Do(WithOrigin(context.Background(), "tray icon"), allControlsPolicy(), Caller{Admin: true}, a)
+			if strings.Count(log.String(), `from="tray icon"`) != 1 {
+				t.Errorf("%s, error %v: %s", a, fail, log.String())
+			}
+		}
+	}
+}
+
+// Without a logger of their own the controls use the page's.
+func TestPageLogsControlsToItsOwnLogger(t *testing.T) {
+	var log bytes.Buffer
+	seams := (&recordingSeams{}).seams()
+	ws, err := NewWebUI(WebUIConfig{
+		Policy: allControlsPolicy, Controls: seams, Logger: slog.New(slog.NewTextHandler(&log, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, _ := newWebAuth()
+	if rec := post(t, ws.buildHandler(auth), auth, pathControlScanNow, `{}`); rec.Code != http.StatusOK {
+		t.Fatalf("scan = %d %s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(log.String(), `from="local page"`) {
+		t.Errorf("log: %s", log.String())
+	}
+	if seams.Logger != nil {
+		t.Error("the caller's seams were changed")
 	}
 }

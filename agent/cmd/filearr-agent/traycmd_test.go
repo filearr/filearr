@@ -122,10 +122,26 @@ func TestStatusLastScan(t *testing.T) {
 	}
 }
 
+// Two folders can end in the same second. The worst result counts.
+func TestStatusLastScanTie(t *testing.T) {
+	for _, tc := range []struct{ other, want string }{{"finished", "stopped"}, {"failed", "failed"}} {
+		dir := trayDir(t)
+		for _, path := range []string{"/a", "/b", "/c"} {
+			updateScanRoots(dir, path, rootScanStat{Status: tc.other, FinishedAt: ago(time.Hour)})
+		}
+		updateScanRoots(dir, "/d", rootScanStat{Status: "stopped", FinishedAt: ago(time.Hour)})
+		for range 20 { // the order of a Go map changes
+			if st := adminStatus(dir); st.LastScanResult != tc.want {
+				t.Fatalf("stopped and %s: %q, want %q", tc.other, st.LastScanResult, tc.want)
+			}
+		}
+	}
+}
+
 func TestStatusSurvivesBrokenFiles(t *testing.T) {
 	for _, content := range []string{"", "{", "null", "[]", `{"running":true}`, `{"/a":null}`, `{"/a":{"status":"finished","finished_at":"soon"}}`} {
 		dir := trayDir(t)
-		for _, name := range []string{"scan-status.json", scanRootsFile, agentcfg.LocalSettingsName, suspendStateName, "scan.json"} {
+		for _, name := range []string{"scan-status.json", scanRootsFile, agentcfg.LocalSettingsName, suspendStateName, "scan.json", "policy.json"} {
 			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -171,6 +187,22 @@ func TestStatusNextScan(t *testing.T) {
 				t.Fatalf("next %s, on start only %v; want %s, %v", st.NextScan, st.OnStartOnly, c.want, c.startOnly)
 			}
 		})
+	}
+}
+
+func TestSchedulerPublishesItsStart(t *testing.T) {
+	dir := trayDir(t)
+	before := time.Now()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runScanScheduler(ctx, &config{DataDir: dir}, discard(), nil, nil)
+	}()
+	defer func() { cancel(); <-done }()
+	waitUntil(t, "the start of the scheduler", func() bool { return schedBase.Load() != nil })
+	if b := schedBase.Load(); b.Before(before) || b.After(time.Now()) {
+		t.Errorf("the interval counts from %s, the scheduler started at %s", b, before)
 	}
 }
 

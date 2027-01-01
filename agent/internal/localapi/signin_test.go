@@ -421,3 +421,53 @@ func TestSignInTabsExistOnThePage(t *testing.T) {
 		}
 	}
 }
+
+// A browser signed in with the lasting token keeps that session: the tray's own
+// would end after 8 hours. The code is used up all the same.
+func TestSignInLinkKeepsTheLastingSession(t *testing.T) {
+	p := startPage(t, nil)
+	link := p.link(t, "controls", false)
+	_, lasting := p.lastingToken()
+	status, cookie, location := send(t, http.MethodGet, link, lasting)
+	if status != http.StatusSeeOther || location != "/" || cookie != nil {
+		t.Errorf("link with the lasting session = %d to %q, cookie %v, want 303 to / and no new cookie", status, location, cookie)
+	}
+	wantStatus(t, "second use of the code", link, "", http.StatusUnauthorized)
+	wantStatus(t, "the lasting session", apiOf(link), lasting, http.StatusOK)
+}
+
+// With auth_required off everyone may read, but changing something still needs a
+// session that is alive.
+func TestEndedTraySessionMayOnlyRead(t *testing.T) {
+	p := startPage(t, nil)
+	p.setPolicy(func(pv *PolicyView) { pv.AuthRequired, pv.ControlAllUsers = false, true })
+	link := p.link(t, "controls", true)
+	pause := func(session string) int {
+		t.Helper()
+		u, _ := url.Parse(link)
+		req, _ := http.NewRequest(http.MethodPost, "http://"+u.Host+pathControlPause, strings.NewReader(`{"paused":true}`))
+		req.AddCookie(&http.Cookie{Name: webSessionCookie, Value: session})
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	check := func(when, session string, want int) {
+		t.Helper()
+		if got := pause(session); got != want {
+			t.Errorf("pause %s = %d, want %d", when, got, want)
+		}
+		wantStatus(t, "reading "+when, apiOf(link), session, http.StatusOK)
+	}
+	byPolicy := signIn(t, link)
+	check("while the policy is on", byPolicy, http.StatusOK)
+	p.setPolicy(func(pv *PolicyView) { pv.ControlAllUsers = false })
+	check("once the policy is off", byPolicy, http.StatusUnauthorized)
+
+	admin := signIn(t, p.link(t, "controls", false))
+	check("as an administrator", admin, http.StatusOK)
+	p.advance(8*time.Hour + time.Second)
+	check("after 8 hours", admin, http.StatusUnauthorized)
+}

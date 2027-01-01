@@ -216,6 +216,10 @@ func asUser(token windows.Token) createFunc {
 		si := &windows.StartupInfo{Desktop: desktop}
 		si.Cb = uint32(unsafe.Sizeof(*si))
 		err = windows.CreateProcessAsUser(token, program, commandLine, nil, nil, false, flags, env, workDir, si, pi)
+		if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			return fmt.Errorf("the person signed in may not run %s; its permissions must let Users read and execute it: %w",
+				windows.UTF16PtrToString(program), err)
+		}
 		if err != nil {
 			return fmt.Errorf("CreateProcessAsUser: %w", err)
 		}

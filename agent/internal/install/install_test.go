@@ -460,3 +460,37 @@ func (f *failingRemoveFS) Remove(path string) error {
 	}
 	return f.fakeFS.Remove(path)
 }
+
+// rightsFS also sets the rights of the program and notes when.
+type rightsFS struct {
+	*fakeFS
+	ctrl *mockController
+	err  error
+}
+
+func (f *rightsFS) RestrictProgram(path string) error {
+	f.ctrl.record("rights " + path)
+	return f.err
+}
+
+// Before the service starts, because that starts the tray icons, which ordinary
+// users must be able to run.
+func TestInstallSetsTheRightsOfTheProgram(t *testing.T) {
+	for _, same := range []bool{false, true} {
+		for _, fail := range []error{nil, errors.New("access denied")} {
+			ctrl := &mockController{status: StatusNotInstalled}
+			fs := &rightsFS{fakeFS: newFakeFS(), ctrl: ctrl, err: fail}
+			fs.same = same
+			in := &Installer{
+				Layout: testLayout(), SourceExe: "/tmp/self", FS: fs, Service: ctrl,
+				IsAdmin: func() bool { return true },
+			}
+			if err := in.Install(); err != nil {
+				t.Fatalf("already in place %v, rights %v: %v", same, fail, err)
+			}
+			assertCalls(t, ctrl.calls, []string{
+				"status", "rights /usr/local/bin/filearr-agent", "install", "start", "status", "status", "status",
+			})
+		}
+	}
+}

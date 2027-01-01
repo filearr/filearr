@@ -402,6 +402,42 @@ func TestServeGoesOnAfterTheListenerBreaks(t *testing.T) {
 	})
 }
 
+// panickyListener panics instead of accepting.
+type panickyListener struct{ net.Listener }
+
+func (panickyListener) Accept() (net.Conn, error) { panic("trouble with " + secretLink) }
+
+// A panic outside the handlers must not end the service, nor the tries.
+func TestServeGoesOnAfterAPanic(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tries atomic.Int32
+	logger, log := newLog()
+	s := newPipeServer(func() (net.Listener, error) {
+		switch tries.Add(1) {
+		case 1, 2:
+			panic("trouble with " + secretLink)
+		case 3:
+			broken, err := net.Listen("tcp", "127.0.0.1:0")
+			return panickyListener{broken}, err
+		}
+		return &knownListener{Listener: ln, next: everyoneIsAdmin}, nil
+	}, &fakeBackend{}, logger)
+	s.retry = time.Millisecond
+	start(t, s)
+	c := tcpClient(ln.Addr().String())
+	eventually(t, "the server to come up", func() bool { _, err := c.Status(context.Background()); return err == nil })
+	got := log.String()
+	if strings.Count(got, "level=ERROR") != 1 || !strings.Contains(got, "server_test.go") {
+		t.Errorf("want one line that says where, got:\n%s", got)
+	}
+	if strings.Contains(got, "code=") {
+		t.Errorf("the log holds the value of the panic:\n%s", got)
+	}
+}
+
 func TestServeEndsWithOpenConnections(t *testing.T) {
 	var opened atomic.Int32
 	addr, _, stop := tcpServer(t, &fakeBackend{}, func(c net.Conn) *knownConn { opened.Add(1); return everyoneIsAdmin(c) }, nil)
@@ -426,7 +462,7 @@ func isTimeout(err error) bool {
 // Any signed-in user can connect, so nobody may hold connections for long or
 // open any number of them.
 func TestConnectionsAreBounded(t *testing.T) {
-	addr, _, _ := tcpServer(t, &fakeBackend{}, everyoneIsAdmin, func(s *pipeServer) { s.patience = 2 * time.Second })
+	addr, log, _ := tcpServer(t, &fakeBackend{}, everyoneIsAdmin, func(s *pipeServer) { s.patience = 2 * time.Second })
 	conns := make([]net.Conn, maxConns)
 	for i := range conns {
 		c, err := net.Dial("tcp", addr)
@@ -438,8 +474,13 @@ func TestConnectionsAreBounded(t *testing.T) {
 		fmt.Fprint(c, "POST /scan HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n")
 		conns[i] = c
 	}
-	if _, err := tcpClient(addr).Status(context.Background()); err == nil {
-		t.Errorf("connection %d was served, want it closed", maxConns+1)
+	for range 3 {
+		if _, err := tcpClient(addr).Status(context.Background()); err == nil {
+			t.Errorf("connection %d was served, want it closed", maxConns+1)
+		}
+	}
+	if n := strings.Count(log.String(), "too many connections"); n != 1 {
+		t.Errorf("the limit is logged %d times, want once:\n%s", n, log)
 	}
 	for _, c := range conns {
 		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))

@@ -98,6 +98,8 @@ type supervisor struct {
 type trayState struct {
 	process  Process // nil: none is running
 	ending   bool    // ended by us
+	ended    bool    // ended by itself; the next check decides what that means
+	code     int     // its exit code then
 	failed   bool    // the last one did not start or ended with an error
 	started  bool    // the next start is a restart
 	restarts []time.Time
@@ -121,8 +123,10 @@ func (s *supervisor) check(ctx context.Context) {
 	if err == nil {
 		s.forgetOthers(listed)
 	}
-	// Signing out ends the tray too. So judge only where the person is still
-	// signed in, and wait when that is not known.
+	// Signing out ends the tray too, and Windows may list the session for a
+	// moment longer. So judge an end one check later, and only where the person
+	// is still signed in then.
+	s.judge(listed)
 	s.reap(func(sess Session) bool { return listed[sess] })
 	s.save()
 	for _, sess := range sessions {
@@ -136,14 +140,30 @@ func (s *supervisor) check(ctx context.Context) {
 	}
 }
 
-// ensure starts a tray in sess unless one is running or too many have ended.
+// judge takes the trays that had ended at an earlier check, in sessions still
+// listed, as trouble and not as a sign-out. They may be started again.
+func (s *supervisor) judge(listed map[Session]bool) {
+	for sess, t := range s.trays {
+		if !t.ended || !listed[sess] {
+			continue
+		}
+		t.ended = false
+		if t.code != tray.ExitOK {
+			t.failed = true
+			s.log.Info("tray icon: it ended unexpectedly", "session", sess.ID, "exit_code", t.code)
+		}
+	}
+}
+
+// ensure starts a tray in sess unless one is running, its end is not judged yet
+// or too many have ended.
 func (s *supervisor) ensure(sess Session) {
 	t := s.trays[sess]
 	if t == nil {
 		t = &trayState{}
 		s.trays[sess] = t
 	}
-	if t.process != nil {
+	if t.process != nil || t.ended {
 		return
 	}
 	now := time.Now()
@@ -169,7 +189,7 @@ func (s *supervisor) ensure(sess Session) {
 	t.process, t.failed = p, false
 }
 
-// reap notes how the trays ended that no longer run, in the sessions that match.
+// reap notes which trays no longer run, in the sessions that match.
 func (s *supervisor) reap(match func(Session) bool) {
 	for sess, t := range s.trays {
 		if t.process == nil || !match(sess) {
@@ -188,9 +208,8 @@ func (s *supervisor) reap(match func(Session) bool) {
 			delete(s.trays, sess)
 		case t.ending:
 			delete(s.trays, sess)
-		case code != tray.ExitOK:
-			t.failed = true
-			s.log.Info("tray icon: it ended unexpectedly", "session", sess.ID, "exit_code", code)
+		default:
+			t.ended, t.code = true, code
 		}
 	}
 }

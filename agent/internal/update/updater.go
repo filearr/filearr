@@ -44,6 +44,10 @@ const DownloadSubdir = "updates"
 // three. The next boot's BootCheck then runs the health-window/rollback dance.
 const ServiceRestartExitCode = 20
 
+// beforeRestartLimit is how long Config.BeforeRestart may hold up the restart.
+// A variable for the tests.
+var beforeRestartLimit = 15 * time.Second
+
 // Config wires an Updater. Zero-valued optional fields take the defaults above.
 type Config struct {
 	BaseURL string
@@ -91,6 +95,10 @@ type Config struct {
 	// self-re-execing, so the service manager owns the restart into the new/old
 	// binary. A self-re-exec would race the manager and can leave two instances.
 	ServiceManaged bool
+	// BeforeRestart, if set, runs right before such an exit, which skips the
+	// normal stop of the service. It gets beforeRestartLimit at most; the exit
+	// follows whatever happens in it.
+	BeforeRestart func()
 
 	// InContainer marks a containerized agent (inventory.InContainer): its
 	// update mechanism is pulling a new image, so a received manifest is
@@ -328,6 +336,7 @@ func (u *Updater) ApplyUpdate(ctx context.Context, m *Manifest, a *Artifact) err
 		// binary). A self-re-exec would race the manager's own restart. The
 		// boot-counter state is already on disk for the next boot's BootCheck.
 		u.log.Info("update applied; exiting for service-managed restart", "version", m.Version, "path", exe, "exit_code", ServiceRestartExitCode)
+		u.beforeRestart()
 		u.cfg.exit(ServiceRestartExitCode)
 		return nil // unreachable in production (exit); reachable when exit is stubbed in tests
 	}
@@ -340,6 +349,29 @@ func (u *Updater) ApplyUpdate(ctx context.Context, m *Manifest, a *Artifact) err
 	}
 	u.cfg.exit(0)
 	return nil // unreachable in production (exit); reachable when exit is stubbed in tests
+}
+
+// beforeRestart runs Config.BeforeRestart. It returns in any case: after a
+// panic, and when the hook takes too long.
+func (u *Updater) beforeRestart() {
+	if u.cfg.BeforeRestart == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer func() {
+			if p := recover(); p != nil {
+				u.log.Error("preparing the restart failed; restarting anyway", "panic", fmt.Sprintf("%T", p))
+			}
+		}()
+		u.cfg.BeforeRestart()
+	}()
+	select {
+	case <-done:
+	case <-time.After(beforeRestartLimit):
+		u.log.Warn("preparing the restart takes too long; restarting anyway", "limit", beforeRestartLimit)
+	}
 }
 
 // BootCheck runs the rollback state machine at daemon start (research §5.3). It
@@ -426,6 +458,7 @@ func (u *Updater) rollBack(st *State, reason string) error {
 		// As with ApplyUpdate: hand the restart to the service manager rather
 		// than self-re-execing the restored binary.
 		u.log.Warn("rolled back to previous binary; exiting for service-managed restart", "exit_code", ServiceRestartExitCode)
+		u.beforeRestart()
 		u.cfg.exit(ServiceRestartExitCode)
 		return nil // unreachable in production
 	}

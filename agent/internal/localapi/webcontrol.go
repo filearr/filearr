@@ -164,7 +164,8 @@ type ScheduleEdit struct {
 // one is optional: a nil seam makes its endpoint report "unavailable" rather
 // than panicking, which is what a build/wiring gap should look like.
 type ControlSeams struct {
-	// Logger receives what Do did and why it failed; nil discards it.
+	// Logger receives what Do did and why it failed; nil discards it. On the
+	// page, nil means the page's own logger.
 	Logger *slog.Logger
 	// State returns the live snapshot (see ControlsState).
 	State func(ctx context.Context) (ControlsState, error)
@@ -309,7 +310,7 @@ func writeRefusal(w http.ResponseWriter, ref *Refusal) {
 
 // runControl runs one of the actions the page shares with the tray icon.
 func (ws *WebUIServer) runControl(w http.ResponseWriter, r *http.Request, pv PolicyView, a Action) {
-	reply, ref := ws.cfg.Controls.Do(r.Context(), pv, pageCaller, a)
+	reply, ref := ws.cfg.Controls.Do(WithOrigin(r.Context(), "local page"), pv, pageCaller, a)
 	if ref != nil {
 		writeRefusal(w, ref)
 		return

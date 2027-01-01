@@ -61,25 +61,30 @@ var schedBase atomic.Pointer[time.Time]
 // errScanAlreadyRunning is returned by triggerScanNow when the guard is held.
 var errScanAlreadyRunning = errors.New("a scan is already running")
 
-// triggerScanNow starts one scan child immediately, honouring the shared
-// overlap guard. daemonCtx (NOT a request context) owns the child: an HTTP
+// triggerScanNow starts one scan child (run) immediately, honouring the shared
+// overlap guard. origin, for the log, is where it was asked for
+// (localapi.Origin). daemonCtx (NOT a request context) owns the child: an HTTP
 // handler's context is cancelled the moment the response is written, which
 // would kill the scan it just started.
-func triggerScanNow(daemonCtx context.Context, cfg *config, log *slog.Logger) error {
+func triggerScanNow(
+	daemonCtx context.Context, cfg *config, origin string, log *slog.Logger,
+	run func(context.Context, *config) error,
+) error {
 	if !scanInFlight.CompareAndSwap(false, true) {
 		return errScanAlreadyRunning
 	}
-	log.Info("scan scheduler: starting scan", "reason", "local web UI trigger")
+	reason := "asked for from the " + origin
+	log.Info("scan scheduler: starting scan", "reason", reason)
 	go func() {
 		defer scanInFlight.Store(false)
 		t0 := time.Now()
-		err := runScanChild(daemonCtx, cfg)
+		err := run(daemonCtx, cfg)
 		if err != nil && daemonCtx.Err() == nil {
-			log.Error("scan scheduler: scan failed", "reason", "local web UI trigger",
+			log.Error("scan scheduler: scan failed", "reason", reason,
 				"duration", time.Since(t0).Round(time.Second).String(), "err", err)
 			return
 		}
-		log.Info("scan scheduler: scan finished", "reason", "local web UI trigger",
+		log.Info("scan scheduler: scan finished", "reason", reason,
 			"duration", time.Since(t0).Round(time.Second).String())
 	}()
 	return nil

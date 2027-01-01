@@ -192,6 +192,14 @@ func (in *Installer) Install() error {
 		}
 	}
 
+	// The last step before the service starts the program for the people signed
+	// in. Without the right rights only the tray icon is missing.
+	if pr, ok := in.FS.(programRestricter); ok {
+		if err := pr.RestrictProgram(in.Layout.BinPath); err != nil {
+			in.log().Warn("could not set the permissions of the program", "path", in.Layout.BinPath, "err", err)
+		}
+	}
+
 	// (d) register + start.
 	if err := in.Service.Install(); err != nil {
 		return fmt.Errorf("register service: %w", err)
@@ -334,6 +342,10 @@ func AdoptData(src, dst string) (bool, error) {
 	}
 	return true, nil
 }
+
+// programRestricter is the optional FS capability that sets the rights of the
+// installed program. See RestrictProgram.
+type programRestricter interface{ RestrictProgram(path string) error }
 
 // deferredBinaryRemover is the optional FS capability for removing a binary
 // that is currently executing (Windows). See OSFS.RemoveBinaryDeferred.

@@ -100,9 +100,9 @@ export const POLICY_SECTIONS: { id: PolicySection; label: string; blurb: string 
     id: "local",
     label: "Local access",
     blurb:
-      "The agent's on-device query surfaces (CLI socket + read-only web UI), what " +
-      "they are allowed to return, and how much of the agent's OWN administration " +
-      "(pause, schedule, scan roots) its local operator may change. The catalog " +
+      "The agent's on-device surfaces (CLI socket, read-only web UI and, on Windows, " +
+      "the tray icon), what they are allowed to return, and how much of the agent's OWN " +
+      "administration (pause, schedule, scan roots) people at the PC may change. The catalog " +
       "stays read-only locally whatever these say.",
   },
   { id: "updates", label: "Updates", blurb: "Self-update offers." },
@@ -379,7 +379,7 @@ export const POLICY_FIELDS: PolicyFieldSpec[] = [
     label: "Everyone at the PC may use the local controls",
     kind: "bool",
     section: "local",
-    hint: "Treats every signed-in user as a Windows administrator for the local controls. It only widens who may use them and never widens the other policies: an action they do not allow stays refused.",
+    hint: "Treats every signed-in user as a Windows administrator for the local controls. It changes who may use them, not what the other policies allow.",
     fallback: "off — Windows administrators only",
     enforcedBy: "agent",
   },

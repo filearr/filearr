@@ -37,8 +37,8 @@ func webControlSeams(daemonCtx context.Context, cfg *config, ops *opState, log *
 		SetLocalPaused: func(_ context.Context, paused bool) error {
 			return ops.SetLocalScanPaused(paused)
 		},
-		ScanNow: func(_ context.Context) error {
-			return triggerScanNow(daemonCtx, cfg, log)
+		ScanNow: func(ctx context.Context) error {
+			return triggerScanNow(daemonCtx, cfg, localapi.Origin(ctx), log, runScanChild)
 		},
 		// 2026-08-25: inventory results only have a home on central, so the
 		// local button asks central to queue the run; the command poller
@@ -122,23 +122,32 @@ func stampRootsEdited(dataDir string) error {
 	return err
 }
 
+// actionState is the part of the state that decides whether an action may happen.
+// Page and tray icon both ask here, so that they agree. A scan started on the
+// command line counts as running.
+func actionState(dataDir string, ops *opState, now time.Time) localapi.ControlsState {
+	var scans map[string]rootScanStat
+	readStateFile(dataDir, scanRootsFile, &scans)
+	manual, _, _ := reportedScan(dataDir, scans, now)
+	st := localapi.ControlsState{ScanRunning: scanInFlight.Load() || manual}
+	if ops != nil {
+		st.LocalPaused = ops.LocalScanPaused()
+		st.CentralSuspended = ops.Suspended()
+	}
+	return st
+}
+
 // controlsState assembles the live snapshot: the pause flags, the resolved
 // schedule with the surface each value came from, the local overrides as
 // stored, and the configured roots.
 func controlsState(dataDir string, ops *opState) localapi.ControlsState {
 	roots := scanRoots(dataDir)
-	st := localapi.ControlsState{
-		ScanRunning: scanInFlight.Load(),
-		Roots:       roots,
-	}
+	st := actionState(dataDir, ops, time.Now())
+	st.Roots = roots
 	// Per-root share locations, resolved by the same resolver a scan uses, so
 	// the page cannot show a location the scan would not attach.
 	st.ShareRoots, st.ShareMapRejects = rootShareViews(dataDir, roots, osGetenv)
 	st.ShareMapEnvPaths = envShareMapPaths(osGetenv)
-	if ops != nil {
-		st.LocalPaused = ops.LocalScanPaused()
-		st.CentralSuspended = ops.Suspended()
-	}
 	local, _ := agentcfg.LoadLocalSettings(dataDir)
 	if local.ScanCron != nil {
 		st.LocalScanCron = *local.ScanCron

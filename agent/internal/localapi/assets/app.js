@@ -854,7 +854,8 @@
           if (r.status === 401) {
             msg = "Signed out. Open the tokenized http://127.0.0.1:PORT/?token=… URL " +
               "from the agent log — scan controls always require the bootstrap token, " +
-              "even when reads are open.";
+              "even when reads are open. On Windows, the tray icon opens this page " +
+              "signed in: choose Open settings.";
           }
           throw new Error(msg);
         }

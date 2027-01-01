@@ -18,6 +18,7 @@ import { hasZoneSuffix, policyWarnings, textShapeError, withZoneSuffix } from ".
 import {
   EDITABLE_POLICY_KEYS,
   POLICY_FIELDS,
+  POLICY_SECTIONS,
   RESERVED_POLICY_KEYS,
   blankPolicyForm,
   buildPolicyDoc,
@@ -267,7 +268,8 @@ test("the tray keys are yes/no policies that state their defaults", () => {
   assert.equal(tray.fallback, "on");
   assert.equal(everyone.label, "Everyone at the PC may use the local controls");
   assert.equal(everyone.fallback, "off — Windows administrators only");
-  assert.match(everyone.hint, /never widens the other policies/);
+  assert.match(everyone.hint, /It changes who may use them, not what the other policies allow\./);
+  assert.match(POLICY_SECTIONS.find((s) => s.id === "local")?.blurb ?? "", /tray icon/);
   for (const field of [tray, everyone]) {
     assert.equal(field.kind, "bool");
     assert.equal(field.enforcedBy, "agent");
