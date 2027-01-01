@@ -200,6 +200,14 @@ class PolicyModel(BaseModel):
     #: since central would recompute a local edit away.
     local_roots_control: bool | None = None
 
+    # --- Windows tray icon --------------------------------------------------
+    #: Show the tray icon in every signed-in session. Absent = agent default ON.
+    tray_enabled: bool | None = None
+    #: Let every signed-in user use the local controls, not only Windows
+    #: administrators. It widens WHO may act, never what the other policies
+    #: allow. Absent = agent default OFF.
+    local_control_all_users: bool | None = None
+
     @field_validator("scan_cron")
     @classmethod
     def _valid_scan_cron(cls, v: str | None) -> str | None:

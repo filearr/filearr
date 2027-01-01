@@ -7,7 +7,7 @@
 // exception to read-only: it POSTs to /api/control/* to administer THIS AGENT —
 // pause/resume its scanning, trigger a scan, edit its schedule, manage its scan
 // roots — each permitted or refused by the central policy. Those POSTs always
-// require the session cookie (set by the bootstrap-token exchange), even on an
+// require the session cookie (set by opening a sign-in link), even on an
 // agent whose policy lets reads through anonymously.
 
 (function () {
@@ -445,6 +445,15 @@
     tabs[k].addEventListener("click", function () { showTab(k); });
   });
 
+  // A link from the tray icon names the tab to open (/#controls). The hash is
+  // cleared so that a reload does not jump back to that tab.
+  function openTabFromHash() {
+    var name = location.hash.slice(1);
+    if (!Object.prototype.hasOwnProperty.call(tabs, name)) return;
+    history.replaceState(null, "", location.pathname + location.search);
+    showTab(name);
+  }
+
   // ---- status tab -----------------------------------------------------------
 
   function kvRow(dl, key, value) {
@@ -845,7 +854,8 @@
           if (r.status === 401) {
             msg = "Signed out. Open the tokenized http://127.0.0.1:PORT/?token=… URL " +
               "from the agent log — scan controls always require the bootstrap token, " +
-              "even when reads are open.";
+              "even when reads are open. On Windows, the tray icon opens this page " +
+              "signed in: choose Open settings.";
           }
           throw new Error(msg);
         }
@@ -893,7 +903,8 @@
     ctlDisable(ctlEl("ctl-scan-now"), noScanPerm ||
       (s.central_suspended ? "suspended by central" : "") ||
       (s.local_paused ? "paused locally — resume first" : "") ||
-      (s.scan_running ? "a scan is already running" : ""));
+      (s.scan_running ? "a scan is already running" : "") ||
+      (s.no_folders ? "no folders are set up" : ""));
     if (s.central_suspended && perms.scan) {
       scanWhy = scanWhy || "This agent is suspended by central. A local resume cannot lift " +
         "that — resume it from the central console.";
@@ -1669,4 +1680,7 @@
       runSearch();
     });
   }
+
+  // Last: every tab's own code above must be ready.
+  openTabFromHash();
 })();

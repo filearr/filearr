@@ -41,7 +41,7 @@ func selfUpdateDisabled() bool {
 // mTLS-aware HTTP client. The pinned release-signing public key is baked in at
 // build time (update.PublicKeyBase64 via -ldflags); an unpinned build refuses
 // every update (fail-closed), logged once at startup.
-func newUpdater(certStore *enroll.CertStore, dataDir, centralURL, agentID string, httpClient *http.Client, serviceManaged bool) *update.Updater {
+func newUpdater(certStore *enroll.CertStore, dataDir, centralURL, agentID string, httpClient *http.Client, serviceManaged bool, beforeRestart func()) *update.Updater {
 	log := newLogger()
 	pubs, err := update.PinnedKeys()
 	if err != nil {
@@ -67,6 +67,7 @@ func newUpdater(certStore *enroll.CertStore, dataDir, centralURL, agentID string
 		// re-exec (and could end up running two instances). Interactive `run` keeps
 		// the historic self-re-exec path.
 		ServiceManaged: serviceManaged,
+		BeforeRestart:  beforeRestart,
 		Contact:        syncStatus.updateContact,
 		// Containerized agents (Docker/Unraid) update by image pull: never
 		// swap the binary in place — central also suppresses the offer once
@@ -86,7 +87,8 @@ type updateTriggerFn = func(ctx context.Context, beforeApply func(version string
 // (if a swapped-in update is on trial this boot) and the long-interval poll loop.
 // It returns the TriggerNow seam for the command poller (nil when self-update
 // is disabled) and a done-channel so the daemon waits for a clean stop.
-func startUpdater(ctx context.Context, dataDir string, certStore *enroll.CertStore, centralURL, agentID string, httpClient *http.Client, serviceManaged bool, updInterval *intervalRelay) (updateTriggerFn, <-chan struct{}) {
+// beforeRestart is update.Config.BeforeRestart.
+func startUpdater(ctx context.Context, dataDir string, certStore *enroll.CertStore, centralURL, agentID string, httpClient *http.Client, serviceManaged bool, updInterval *intervalRelay, beforeRestart func()) (updateTriggerFn, <-chan struct{}) {
 	log := newLogger()
 	if selfUpdateDisabled() {
 		log.Info("agent self-update disabled by configuration (container image? update by pulling a new image)",
@@ -95,7 +97,7 @@ func startUpdater(ctx context.Context, dataDir string, certStore *enroll.CertSto
 		close(done)
 		return nil, done
 	}
-	upd := newUpdater(certStore, dataDir, centralURL, agentID, httpClient, serviceManaged)
+	upd := newUpdater(certStore, dataDir, centralURL, agentID, httpClient, serviceManaged, beforeRestart)
 	// Policy's update_poll_interval_seconds (2026-08-19) live-retunes the poll
 	// loop; the env value above only seeds it. Bind delivers a value the policy
 	// poller may already have applied before this point.
@@ -159,7 +161,7 @@ func runUpdate(args []string) error {
 
 	// The one-shot `update` command always runs interactively (an operator typed
 	// it), so it uses the self-re-exec path regardless of any service.
-	upd := newUpdater(certStore, cfg.DataDir, centralURL, st.AgentID, httpClient, false)
+	upd := newUpdater(certStore, cfg.DataDir, centralURL, st.AgentID, httpClient, false, nil)
 	m, a, ok, err := upd.CheckForUpdate(ctx)
 	if err != nil {
 		return err

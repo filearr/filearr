@@ -3,9 +3,11 @@ package commands
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -229,5 +231,22 @@ func TestBackoffOnCentralDown(t *testing.T) {
 	p := NewPoller(Config{BaseURL: url, AgentID: "agent-1", AuthFn: func() string { return "fp" }, Executor: ex})
 	if _, err := p.PollOnce(context.Background()); err == nil {
 		t.Fatal("expected an error when central is unreachable")
+	}
+}
+
+// The local page and the tray icon tell a server that refuses from one that
+// does not answer by the *url.Error.
+func TestRequestInventoryFailures(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+	}))
+	p := newTestPoller(srv, nil, 0)
+	var noAnswer *url.Error
+	if _, err := p.RequestInventory(context.Background()); err == nil || errors.As(err, &noAnswer) {
+		t.Errorf("refused: %v", err)
+	}
+	srv.Close()
+	if _, err := p.RequestInventory(context.Background()); !errors.As(err, &noAnswer) {
+		t.Errorf("no answer: %v", err)
 	}
 }

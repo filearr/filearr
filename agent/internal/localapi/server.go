@@ -66,6 +66,9 @@ type PolicyView struct {
 	ScheduleControl bool // edit scan_cron / scan_interval_seconds / scan_on_start
 	RootsControl    bool // add/remove scan roots
 
+	TrayEnabled     bool // show the Windows tray icon
+	ControlAllUsers bool // every signed-in user may use the local controls, not only administrators
+
 	// CentralKeys is the set of policy keys the winning document EXPLICITLY
 	// set. A key in here is LOCKED for local editing — central re-applies its
 	// value every poll, so a local edit would silently revert within a poll

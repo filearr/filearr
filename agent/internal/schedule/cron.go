@@ -110,9 +110,13 @@ func parseField(src string, lo, hi int) (mask uint64, star bool, err error) {
 // Matches reports whether t's minute satisfies the expression (seconds are
 // ignored; callers fire at most once per matching minute).
 func (c *Cron) Matches(t time.Time) bool {
-	if c.min&(1<<uint(t.Minute())) == 0 ||
-		c.hour&(1<<uint(t.Hour())) == 0 ||
-		c.mon&(1<<uint(int(t.Month()))) == 0 {
+	return c.min&(1<<uint(t.Minute())) != 0 &&
+		c.hour&(1<<uint(t.Hour())) != 0 &&
+		c.matchesDate(t)
+}
+
+func (c *Cron) matchesDate(t time.Time) bool {
+	if c.mon&(1<<uint(int(t.Month()))) == 0 {
 		return false
 	}
 	domHit := c.dom&(1<<uint(t.Day())) != 0
@@ -123,4 +127,29 @@ func (c *Cron) Matches(t time.Time) bool {
 		return domHit || dowHit
 	}
 	return domHit && dowHit
+}
+
+// Next returns the first matching minute after the given time, in its time zone.
+// false: no match within 5 years.
+//
+// It only ever adds real time, so a clock change can neither stop it nor turn it
+// back: a minute the change skips does not match, a repeated one matches twice.
+func (c *Cron) Next(after time.Time) (time.Time, bool) {
+	t := after.Round(0) // the wall clock decides, not the monotonic one
+	t = t.Add(time.Minute - time.Duration(t.Second())*time.Second - time.Duration(t.Nanosecond()))
+	for end := t.AddDate(5, 0, 0); t.Before(end); {
+		switch {
+		case c.Matches(t):
+			return t, true
+		case !c.matchesDate(t) && t.Hour() < 20:
+			// Skip the day, but stop hours before its end: a day can be shorter
+			// than 24 hours, and midnight may not exist.
+			t = t.Add(time.Duration(20-t.Hour()) * time.Hour)
+		case !c.matchesDate(t) || c.hour&(1<<uint(t.Hour())) == 0:
+			t = t.Add(time.Duration(60-t.Minute()) * time.Minute)
+		default:
+			t = t.Add(time.Minute)
+		}
+	}
+	return time.Time{}, false
 }

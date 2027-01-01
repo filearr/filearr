@@ -114,6 +114,25 @@ function Merge-JsonFile([string]$path, [hashtable]$updates) {
   Write-JsonFile $path ($obj | ConvertTo-Json -Depth 8)
 }
 
+# The exe runs as SYSTEM, and as the person signed in for the tray icon: SYSTEM
+# and Administrators may do all, Users may read and execute, and nothing comes
+# from the folder. The same as programSDDL in agent/internal/install, which a
+# test compares. SDDL names the accounts in every Windows language. No cmdlets:
+# File.SetAccessControl is missing in PowerShell 7, and Set-Acl may ask for more
+# than the two parts that change here.
+function Set-ProgramRights([string]$path) {
+  $rights = [Security.AccessControl.FileSecurity]::new()
+  $rights.SetSecurityDescriptorSddlForm(
+    "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)",
+    [Security.AccessControl.AccessControlSections]"Owner, Access")
+  $file = [IO.FileInfo]::new($path)
+  if ($PSVersionTable.PSVersion.Major -ge 6) {
+    [IO.FileSystemAclExtensions]::SetAccessControl($file, $rights)
+  } else {
+    $file.SetAccessControl($rights)
+  }
+}
+
 # The windows/amd64 artifact from central's agent-dist manifest, downloaded to
 # $dest and sha256-verified against the manifest.
 function Save-VerifiedBinary([string]$dest) {
@@ -190,6 +209,11 @@ if (-not $installed) {
     $updatedFrom = $running
     Copy-Item $bin "$bin.old" -Force        # manual rollback: copy back + start
     Copy-Item $staged $bin -Force
+    # A copy keeps the rights of the old exe. An earlier self-update may have left
+    # some that shut out everyone but administrators: then there is no tray icon.
+    try { Set-ProgramRights $bin } catch {
+      Write-Warning "could not set the permissions of ${bin}: $($_.Exception.Message). The agent works, but the tray icon may be missing."
+    }
     Remove-Item $staged -ErrorAction SilentlyContinue
   } else {
     Write-Host "binary already current (use -Force to reinstall anyway)"

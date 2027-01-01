@@ -44,7 +44,14 @@ const envWebUIAllowRemote = "FILEARR_AGENT_WEBUI_ALLOW_REMOTE"
 // grace, takes the UI down within one gate interval with no central push (R4
 // fail-closed asymmetry); the query socket transport is unaffected. A
 // never-contacted agent starts with the web UI OFF.
-func startWebUI(ctx context.Context, cfg *config, webAddr string, idx *index.Store, hist *history.Store, ops *opState) <-chan struct{} {
+//
+// seams are the actions behind the page's controls, which the tray icon shares.
+// The server is nil when the page could not start; the tray icon asks it for
+// sign-in links.
+func startWebUI(
+	ctx context.Context, cfg *config, webAddr string, idx *index.Store, hist *history.Store,
+	ops *opState, seams *localapi.ControlSeams,
+) (*localapi.WebUIServer, <-chan struct{}) {
 	dataDir := cfg.DataDir
 	done := make(chan struct{})
 	log := newLogger()
@@ -53,7 +60,7 @@ func startWebUI(ctx context.Context, cfg *config, webAddr string, idx *index.Sto
 	if err != nil {
 		log.Error("local web UI disabled: cannot open read-only index", "err", err)
 		close(done)
-		return done
+		return nil, done
 	}
 
 	allowRemote, _ := strconv.ParseBool(os.Getenv(envWebUIAllowRemote))
@@ -123,7 +130,7 @@ func startWebUI(ctx context.Context, cfg *config, webAddr string, idx *index.Sto
 		// its scanning, edit its schedule, manage its roots — under central's
 		// three permission gates. They never write to the catalog: the local
 		// surface stays read-only over items and metadata by invariant.
-		Controls: webControlSeams(ctx, cfg, ops, log),
+		Controls: seams,
 		Logger:   log,
 	}
 	// The web UI records history but is given only the write-side Recorder — it
@@ -136,7 +143,7 @@ func startWebUI(ctx context.Context, cfg *config, webAddr string, idx *index.Sto
 		log.Error("local web UI disabled: cannot initialize server", "err", err)
 		searcher.Close()
 		close(done)
-		return done
+		return nil, done
 	}
 
 	go func() {
@@ -146,7 +153,7 @@ func startWebUI(ctx context.Context, cfg *config, webAddr string, idx *index.Sto
 			log.Error("local web UI loop exited", "err", err)
 		}
 	}()
-	return done
+	return srv, done
 }
 
 // webSettingsSnapshot assembles the Status panel's read-only snapshot from

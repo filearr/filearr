@@ -130,6 +130,7 @@ EXAMPLES:
 			legacyCommand("uninstall", "Stop + deregister the service and remove the installed binary [--purge also deletes data/logs/config]", runUninstall),
 			legacyCommand("service", "Manage the installed service: service status|start|stop|restart", runService),
 			queryCommand(),
+			trayCommand(runTray),
 			versionCommand(),
 		},
 	}

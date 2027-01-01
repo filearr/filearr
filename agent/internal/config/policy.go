@@ -105,6 +105,13 @@ type Policy struct {
 	LocalScheduleControl *bool `json:"local_schedule_control"`
 	LocalRootsControl    *bool `json:"local_roots_control"`
 
+	// Windows tray icon. TrayEnabled shows it (absent = ON).
+	// LocalControlAllUsers lets every signed-in user use the local controls, not
+	// only Windows administrators (absent = OFF); it never widens what the
+	// local_*_control gates above allow.
+	TrayEnabled          *bool `json:"tray_enabled"`
+	LocalControlAllUsers *bool `json:"local_control_all_users"`
+
 	// W8-E central File Extension Similarity Taxonomy version. Central injects this
 	// computed key into every policy doc; the daemon version-gates its compact
 	// taxonomy fetch off it (fetch when this exceeds the cached snapshot's
@@ -213,6 +220,23 @@ func (p Policy) LocalRootsControlValue() bool {
 		return false
 	}
 	return *p.LocalRootsControl
+}
+
+// TrayEnabledValue reports whether the tray icon is shown. Absent default TRUE.
+func (p Policy) TrayEnabledValue() bool {
+	if p.TrayEnabled == nil {
+		return true
+	}
+	return *p.TrayEnabled
+}
+
+// LocalControlAllUsersValue reports whether every signed-in user may use the
+// local controls, not only Windows administrators. Absent default FALSE.
+func (p Policy) LocalControlAllUsersValue() bool {
+	if p.LocalControlAllUsers == nil {
+		return false
+	}
+	return *p.LocalControlAllUsers
 }
 
 // TaxonomyVersionValue reports the central taxonomy version the policy advertises,
@@ -504,6 +528,10 @@ type LocalSurface struct {
 	ScanControl     bool
 	ScheduleControl bool
 	RootsControl    bool
+	// TrayEnabled shows the tray icon; ControlAllUsers opens the local controls
+	// to every signed-in user.
+	TrayEnabled     bool
+	ControlAllUsers bool
 	// CentralKeys is the set of top-level keys the winning policy document
 	// EXPLICITLY set (from PolicyKeys, so unknown keys are included too). A key
 	// in here is LOCKED for local editing: central re-applies its value on every
@@ -539,6 +567,8 @@ func (d PolicyDoc) LocalSurface(now time.Time, def time.Duration) LocalSurface {
 		ScanControl:        pol.LocalScanControlValue(),
 		ScheduleControl:    pol.LocalScheduleControlValue(),
 		RootsControl:       pol.LocalRootsControlValue(),
+		TrayEnabled:        pol.TrayEnabledValue(),
+		ControlAllUsers:    pol.LocalControlAllUsersValue(),
 		CentralKeys:        central,
 	}
 }

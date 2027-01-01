@@ -78,12 +78,13 @@ func countActiveItems(ctx context.Context, idx *index.Store) (int, error) {
 // loadPolicyView reads the cached central policy and derives the localapi gate
 // view, including the P7-T4 freshness (offline-grace) computation and the
 // path-scope predicate list. A never-contacted agent (no cache) defaults to local
-// access ENABLED, web UI DISABLED, no scope (CLI default-on, brief §5.2). The
+// access ENABLED, web UI DISABLED, no scope (CLI default-on, brief §5.2), and
+// the tray icon on with control for administrators only. The
 // offline-grace default is DefaultOfflineGrace (== defaultReconcileInterval, R4).
 func loadPolicyView(cache *agentcfg.ETagCache) localapi.PolicyView {
 	doc, ok, err := cache.Load()
 	if err != nil || !ok {
-		return localapi.PolicyView{LocalAccessEnabled: true}
+		return localapi.PolicyView{LocalAccessEnabled: true, TrayEnabled: true}
 	}
 	ls := doc.LocalSurface(time.Now(), agentcfg.DefaultOfflineGrace)
 	pv := localapi.PolicyView{
@@ -102,6 +103,8 @@ func loadPolicyView(cache *agentcfg.ETagCache) localapi.PolicyView {
 		ScheduleControl: ls.ScheduleControl,
 		RootsControl:    ls.RootsControl,
 		CentralKeys:     ls.CentralKeys,
+		TrayEnabled:     ls.TrayEnabled,
+		ControlAllUsers: ls.ControlAllUsers,
 		PolicySource:    policySourceLabel(ls.Scope, ls.Version),
 		// Roots have no top-level policy key: they are centrally MANAGED only
 		// when a config group's scan_selections derives them (the same document

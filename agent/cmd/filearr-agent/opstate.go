@@ -28,6 +28,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 
 	agentcfg "github.com/filearr/filearr/agent/internal/config"
@@ -41,6 +42,7 @@ type opState struct {
 	suspended    atomic.Bool
 	centralMaint atomic.Bool
 	localPaused  atomic.Bool
+	pauseMu      sync.Mutex // see SetLocalScanPaused
 }
 
 type suspendState struct {
@@ -99,13 +101,18 @@ func (s *opState) SetCentralMaintenance(active bool) {
 // It touches ONLY the local flag: clearing it never clears a central suspend, so
 // a local operator cannot resume an agent the fleet paused. The persisted state
 // lives in local-settings.json (a read-modify-write that preserves the local
-// schedule overrides stored alongside it).
+// schedule overrides stored alongside it). When that fails, the flag stays as it
+// was: the person is told that nothing changed, and a restart reads the file.
 func (s *opState) SetLocalScanPaused(paused bool) error {
-	s.localPaused.Store(paused)
-	_, err := agentcfg.UpdateLocalSettings(s.dataDir, func(ls *agentcfg.LocalSettings) {
+	s.pauseMu.Lock() // page and tray may both set it; file and flag must agree
+	defer s.pauseMu.Unlock()
+	if _, err := agentcfg.UpdateLocalSettings(s.dataDir, func(ls *agentcfg.LocalSettings) {
 		ls.ScanPaused = paused
-	})
-	return err
+	}); err != nil {
+		return err
+	}
+	s.localPaused.Store(paused)
+	return nil
 }
 
 // Suspended reports the operator-suspend flag (gates scans AND replication).

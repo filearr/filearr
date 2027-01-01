@@ -7,6 +7,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/filearr/filearr/agent/internal/atomicfile"
 )
 
 // policyFileName is the cached policy document under the agent data dir.
@@ -33,7 +35,7 @@ func (c *ETagCache) Path() string { return c.path }
 // Load reads the cached policy document. ok is false (with a nil error) when no
 // cache file exists yet — the normal first-run state.
 func (c *ETagCache) Load() (doc PolicyDoc, ok bool, err error) {
-	buf, err := os.ReadFile(c.path)
+	buf, err := atomicfile.ReadFile(c.path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return PolicyDoc{}, false, nil
@@ -63,8 +65,8 @@ func (c *ETagCache) Save(doc PolicyDoc) error {
 
 // atomicWrite writes to a temp file in the same directory then renames over the
 // target. Mirrors enroll.CertStore.atomicWrite (temp+sync+rename): a reader
-// never sees a partial file, and on Windows os.Rename replaces the target
-// atomically for same-volume files.
+// never sees a partial file. Replace waits a moment for readers, which every
+// tray icon makes more of.
 func atomicWrite(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".tmp-policy-*")
@@ -87,7 +89,7 @@ func atomicWrite(path string, data []byte, perm os.FileMode) error {
 	if err := os.Chmod(tmpName, perm); err != nil {
 		return err
 	}
-	return os.Rename(tmpName, path)
+	return atomicfile.Replace(tmpName, path)
 }
 
 // LoadCachedPolicy is a convenience for one-shot readers (the `scan` path): it

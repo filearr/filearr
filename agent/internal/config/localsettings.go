@@ -27,6 +27,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -118,10 +119,14 @@ func SaveLocalSettings(dataDir string, s LocalSettings) error {
 	return atomicWrite(filepath.Join(dataDir, LocalSettingsName), append(buf, '\n'), 0o644)
 }
 
+var updateMu sync.Mutex // see UpdateLocalSettings
+
 // UpdateLocalSettings applies mutate to the current document and persists the
-// result. Read-modify-write is safe here because every writer is the single
-// daemon process serving the local web UI.
+// result. Every writer is the daemon, but the local page and the tray icon may
+// write at the same time, so one waits for the other.
 func UpdateLocalSettings(dataDir string, mutate func(*LocalSettings)) (LocalSettings, error) {
+	updateMu.Lock()
+	defer updateMu.Unlock()
 	s, err := LoadLocalSettings(dataDir)
 	if err != nil {
 		return LocalSettings{}, err

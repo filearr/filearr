@@ -52,6 +52,8 @@ export interface AgentPolicyDoc {
   local_scan_control?: boolean;
   local_schedule_control?: boolean;
   local_roots_control?: boolean;
+  tray_enabled?: boolean;
+  local_control_all_users?: boolean;
   [key: string]: unknown;
 }
 
@@ -98,9 +100,9 @@ export const POLICY_SECTIONS: { id: PolicySection; label: string; blurb: string 
     id: "local",
     label: "Local access",
     blurb:
-      "The agent's on-device query surfaces (CLI socket + read-only web UI), what " +
-      "they are allowed to return, and how much of the agent's OWN administration " +
-      "(pause, schedule, scan roots) its local operator may change. The catalog " +
+      "The agent's on-device surfaces (CLI socket, read-only web UI and, on Windows, " +
+      "the tray icon), what they are allowed to return, and how much of the agent's OWN " +
+      "administration (pause, schedule, scan roots) people at the PC may change. The catalog " +
       "stays read-only locally whatever these say.",
   },
   { id: "updates", label: "Updates", blurb: "Self-update offers." },
@@ -360,6 +362,25 @@ export const POLICY_FIELDS: PolicyFieldSpec[] = [
     section: "local",
     hint: "Lets the agent's own web UI add and remove ITS scan roots (its local scan.json). Refused anyway when the agent's config group derives roots from scan_selections. Removing a root only stops future scans of it — already-indexed items are left alone. Agent self-administration only; never catalog edits.",
     fallback: "off — roots come from the agent's own config or its config group",
+    enforcedBy: "agent",
+  },
+  // --- Windows tray icon ---------------------------------------------------
+  {
+    key: "tray_enabled",
+    label: "Show the tray icon (Windows)",
+    kind: "bool",
+    section: "local",
+    hint: "An icon in the notification area of everyone signed in to the PC, showing what the agent is doing. Windows agents only.",
+    fallback: "on",
+    enforcedBy: "agent",
+  },
+  {
+    key: "local_control_all_users",
+    label: "Everyone at the PC may use the local controls",
+    kind: "bool",
+    section: "local",
+    hint: "Treats every signed-in user as a Windows administrator for the local controls. It changes who may use them, not what the other policies allow.",
+    fallback: "off — Windows administrators only",
     enforcedBy: "agent",
   },
   // --- Updates -------------------------------------------------------------

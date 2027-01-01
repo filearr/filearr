@@ -11,6 +11,9 @@ type OSFS struct{}
 
 func (OSFS) MkdirAll(path string, perm os.FileMode) error { return os.MkdirAll(path, perm) }
 
+// RestrictProgram sets the rights of the installed program.
+func (OSFS) RestrictProgram(path string) error { return RestrictProgram(path) }
+
 func (OSFS) Remove(path string) error    { return os.Remove(path) }
 func (OSFS) RemoveAll(path string) error { return os.RemoveAll(path) }
 

@@ -1106,7 +1106,7 @@ category gates) overlay `scan.json` per §9 exactly as on a host install.
   binds loopback-only by default — unreachable through a Docker port
   mapping — so the template sets `FILEARR_AGENT_WEBUI_ALLOW_REMOTE=true` and
   maps 8686. Serving is still centrally gated: enable **Local web UI** under
-  *Local surface* in a config group the container's agent belongs to (§9 — the
+  *Local access* in a config group the container's agent belongs to (§9 — the
   **Global** group for the whole fleet, a higher-priority group for just these
   hosts; the key layers per key like everything else). Management stays
   in the central console; the local UI is READ-ONLY. Five tabs (2026-07-27):
@@ -1396,3 +1396,45 @@ existing rows). Nothing durable is lost: the sweep's progress lives in the
 agent's own `rehash_state` cursor, so a re-upgrade and a re-issued command
 resumes exactly where it stopped. What is lost is the console's history of the
 run, not the run.
+
+## 15. Windows tray icon
+
+For users see [Tray icon (Windows)](https://filearr.com/agents/#tray-icon). Here is what
+an administrator needs when it does not work.
+
+- The service (SYSTEM) starts `filearr-agent.exe tray` in every signed-in session, with
+  that person's ordinary rights. There is no autostart entry. Started by hand with
+  `filearr-agent run`, the agent shows no icon.
+- The icons talk to the service over the pipe `\\.\pipe\filearr-agent-tray`. It is open
+  to people signed in at the PC and closed to the network. Windows tells the service who
+  is calling. Every request goes through the same rules as the local page.
+- Everything about it in the log starts with `tray icon:`. Actions are logged with where
+  they came from, for example `from="tray icon (administrator)"` or `from="local page"`.
+- **Permissions of the program.** People must be able to run it. `install`, and the
+  service while an update is on trial (§8.3), set them to SYSTEM and Administrators full,
+  Users read and execute, without anything inherited. At other times the service leaves
+  them alone. `manage-windows-agent.ps1` sets the same when it replaces the program.
+- **Repairing them.** If the log says that a person may not run the program, look at its
+  permissions in an elevated PowerShell. There must be exactly three entries, for
+  SYSTEM (F), Administrators (F) and Users (RX), and none with `(I)`:
+
+  ```powershell
+  $exe = "$env:ProgramFiles\Filearr Agent\filearr-agent.exe"
+  icacls $exe
+  ```
+
+  This sets them again. The numbers stand for the same three groups in every language
+  of Windows:
+
+  ```powershell
+  icacls $exe /reset
+  icacls $exe /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" "*S-1-5-32-545:RX"
+  ```
+
+  Running `manage-windows-agent.ps1 -Force` does it too. The icon appears by itself
+  within about ten minutes, or at once after a restart of the service.
+- **Restarts.** An icon that ended by itself comes back within 20 seconds, at most three
+  times in ten minutes. Stopping the service and a self-update end the icons first and
+  wait 10 seconds at most.
+- `tray-hidden.json` in the data folder holds the sign-ins that chose *Hide until next
+  sign-in*. Signing out and in again shows the icon.

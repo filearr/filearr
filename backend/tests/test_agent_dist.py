@@ -8,6 +8,8 @@ refusal, and the templated install scripts.
 from __future__ import annotations
 
 import hashlib
+import re
+from pathlib import Path
 
 import httpx
 import pytest
@@ -215,3 +217,21 @@ async def test_manage_script_names_the_way_without_an_admin_key(client):
     assert "$base/api/v1/agent-dist/install.ps1" in text
     # A list goes in one -ScanRoot: PowerShell refuses the same parameter twice.
     assert text.count("-ScanRoot D:\\media -ScanRoot") == 0
+
+
+async def test_manage_script_sets_the_rights_of_the_program(client):
+    """Copying over the exe keeps its old rights, and a self-update by an older
+    agent left some that shut out the people signed in."""
+    c, _, _ = client
+    text = (await c.get("/api/v1/agent-dist/manage-windows-agent.ps1")).text
+    agent = Path(__file__).parents[2] / "agent/internal/install/program_windows.go"
+    sddl = re.search(r'programSDDL = "([^"]+)"', agent.read_text(encoding="utf-8"))
+    assert sddl, "programSDDL not found"
+    assert f'"{sddl[1]}"' in text  # the same as the agent itself sets
+
+    copied = text.index("Copy-Item $staged $bin -Force")
+    call = text.index("Set-ProgramRights $bin", copied)
+    assert call < text.index("Start-Service filearr-agent", copied)
+    line = text[text.rindex("\n", 0, call) + 1 : text.index("\n", call)]
+    # A failure must not keep the service from starting again.
+    assert line.strip().startswith("try {") and "Write-Warning" in text[call : call + 200]

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/filearr/filearr/agent/internal/tray"
 	"github.com/filearr/filearr/agent/internal/update"
 )
 
@@ -25,10 +26,12 @@ type syncChannel struct {
 	LastAttempt time.Time
 	LastError   string
 	Failures    int
-	NextRetry   time.Time
-	Backoff     time.Duration
-	ServerFault bool   // the error names an HTTP 5xx
-	Class       string // "", unreachable, timeout, overloaded, maintenance, auth, error
+	// FailingSince is the first failure of the current streak; zero: none.
+	FailingSince time.Time
+	NextRetry    time.Time
+	Backoff      time.Duration
+	ServerFault  bool   // the error names an HTTP 5xx
+	Class        string // "", unreachable, timeout, overloaded, maintenance, auth, error
 }
 
 // syncTracker is the process-wide registry. Cheap to report into (one mutex);
@@ -56,8 +59,11 @@ func (t *syncTracker) report(channel string, err error, backoff time.Duration) {
 	if err == nil {
 		c.LastSuccess = now
 		c.LastError, c.Failures, c.Backoff, c.Class = "", 0, 0, ""
-		c.NextRetry = time.Time{}
+		c.NextRetry, c.FailingSince = time.Time{}, time.Time{}
 		return
+	}
+	if c.Failures == 0 {
+		c.FailingSince = now
 	}
 	c.Failures++
 	c.LastError = err.Error()
@@ -89,6 +95,22 @@ func (t *syncTracker) updateContact() update.Contact {
 		return update.ContactRefused
 	}
 	return update.ContactNone
+}
+
+// contact reports the newest success on any channel (zero: none yet) and each
+// channel's failures, for the tray icon.
+func (t *syncTracker) contact() (time.Time, map[string]tray.Channel) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var last time.Time
+	channels := make(map[string]tray.Channel, len(t.channels))
+	for name, c := range t.channels {
+		if c.LastSuccess.After(last) {
+			last = c.LastSuccess
+		}
+		channels[name] = tray.Channel{Failures: c.Failures, FailingSince: c.FailingSince, Class: c.Class}
+	}
+	return last, channels
 }
 
 var serverErrorStatus = regexp.MustCompile(`\b5\d\d\b`)
