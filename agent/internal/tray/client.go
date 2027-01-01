@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -73,6 +74,9 @@ func (c *Client) Do(ctx context.Context, a localapi.Action) (string, error) {
 func (c *Client) PageLink(ctx context.Context, tab string) (string, error) {
 	var reply linkReply
 	err := c.call(ctx, http.MethodPost, pathPage, pageRequest{Tab: tab}, &reply)
+	if err == nil && reply.Link == "" {
+		err = errors.New("the service sent no link")
+	}
 	return reply.Link, err
 }
 

@@ -69,12 +69,18 @@ func mySID(t *testing.T) string {
 	return user.User.Sid.String()
 }
 
-// needAdministrator skips where the rights to set up the test are missing.
+// needAdministrator skips where the rights to set up the test are missing. On
+// GitHub they must be there, so that a green run proves that the test ran.
 func needAdministrator(t *testing.T) {
 	t.Helper()
-	if !windows.GetCurrentProcessToken().IsElevated() {
-		t.Skip("this test needs to run as an elevated administrator to set up its pipe or token")
+	if windows.GetCurrentProcessToken().IsElevated() {
+		return
 	}
+	const why = "this test needs to run as an elevated administrator to set up its pipe or token"
+	if os.Getenv("GITHUB_ACTIONS") == "true" {
+		t.Fatal(why)
+	}
+	t.Skip(why)
 }
 
 // ownRights is a pipe that belongs to this account and that only it may use.

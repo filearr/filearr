@@ -34,3 +34,9 @@ type Channel struct {
 	FailingSince time.Time // first failure of this row; zero while Failures is 0
 	Class        string    // "", unreachable, timeout, overloaded, maintenance, auth, error
 }
+
+// Exit codes of the tray for the service that started it.
+const (
+	ExitOK     = 0
+	ExitHidden = 10 // "Hide until next sign-in": do not start it again
+)

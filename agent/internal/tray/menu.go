@@ -228,6 +228,7 @@ var reasons = map[string]string{
 	"central_suspended":    "suspended by the server",
 	"scan_paused":          "paused",
 	"scan_running":         "scan is running",
+	"central_refused":      "the server did not accept it",
 }
 
 func items(st *Status) []Item {

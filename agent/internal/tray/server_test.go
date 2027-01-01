@@ -502,6 +502,15 @@ func TestClientReturnsTheRefusal(t *testing.T) {
 	}
 }
 
+func TestClientNeedsALink(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"link":""}`) }))
+	defer srv.Close()
+	link, err := tcpClient(srv.Listener.Addr().String()).PageLink(context.Background(), "logs")
+	if err == nil || link != "" {
+		t.Errorf("got %q, %v, want an error", link, err)
+	}
+}
+
 // What answers is checked to be the service, but the client still does only
 // what it was asked: no redirects, no proxy, no endless answers.
 func TestClientIsStrict(t *testing.T) {

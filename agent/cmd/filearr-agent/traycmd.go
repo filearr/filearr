@@ -1,12 +1,17 @@
 package main
 
-// The service's side of the Windows tray icon: the status it reports.
+// The Windows tray icon: the command that shows it, and the status the service
+// reports to it.
 
 import (
+	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
+
+	cli "github.com/urfave/cli/v3"
 
 	"github.com/filearr/filearr/agent/internal/jsonfile"
 	"github.com/filearr/filearr/agent/internal/localapi"
@@ -20,6 +25,29 @@ const scanSilence = 10 * time.Minute
 // trayActions are the actions the tray's menu offers.
 var trayActions = []localapi.Action{
 	localapi.ActionPause, localapi.ActionResume, localapi.ActionScan, localapi.ActionInventory, localapi.ActionPage,
+}
+
+// trayCommand shows the icon in the session it runs in. The service starts it,
+// so the help does not list it. It leaves out setupRuntime: the person it runs
+// as may have no access to the agent's folder and log. run returns the exit
+// code.
+func trayCommand(run func(context.Context) (int, error)) *cli.Command {
+	return &cli.Command{
+		Name:            "tray",
+		Usage:           "Show the tray icon (started by the service)",
+		Hidden:          true,
+		HideHelpCommand: true,
+		Action: func(ctx context.Context, _ *cli.Command) error {
+			code, err := run(ctx)
+			if err != nil {
+				return fmt.Errorf("tray: %w", err)
+			}
+			if code != tray.ExitOK {
+				return cli.Exit("", code)
+			}
+			return nil
+		},
+	}
 }
 
 // trayStatus reports the live state to one caller. Each signed-in session asks
