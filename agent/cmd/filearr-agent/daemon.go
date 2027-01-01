@@ -199,6 +199,10 @@ func (p *daemonProgram) run(ctx context.Context, s service.Service, store *enrol
 		}
 	}
 
+	// A scan that ended with the last run of the service: before anyone can ask
+	// for the status, and before the scheduler starts the next one.
+	endLeftoverScans(p.cfg.DataDir, p.log)
+
 	// The operator's configured central URL (sidecar/env/flag) outranks the
 	// enrollment-time copy — the seam the mTLS migration switches through.
 	adoptConfiguredCentralURL(p.cfg, store, id, p.log)

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/filearr/filearr/agent/internal/atomicfile"
 	"github.com/filearr/filearr/agent/internal/tray"
 )
 
@@ -277,7 +278,7 @@ func (s *supervisor) save() {
 	s.unsaved = err != nil
 }
 
-// writeJSON replaces the file as a whole.
+// writeJSON replaces the file as a whole, also while someone reads it.
 func writeJSON(path string, v any) error {
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -291,7 +292,7 @@ func writeJSON(path string, v any) error {
 		err = f.Sync()
 	}
 	if err = errors.Join(err, f.Close()); err == nil {
-		err = os.Rename(f.Name(), path)
+		err = atomicfile.Replace(f.Name(), path)
 	}
 	if err != nil {
 		_ = os.Remove(f.Name())

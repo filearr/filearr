@@ -87,6 +87,8 @@ type ControlsState struct {
 	// ScanRunning is true while any scan runs on this machine, also one started
 	// on the command line.
 	ScanRunning bool `json:"scan_running"`
+	// NoFolders is true when a scan would find no folder to scan.
+	NoFolders bool `json:"no_folders,omitempty"`
 
 	ScanCron                 string `json:"scan_cron"`
 	ScanCronSource           string `json:"scan_cron_source"`
@@ -179,7 +181,8 @@ type ControlSeams struct {
 	// (2026-08-25). Inventory results only have a home on central, so the run
 	// stays a central command that this agent's poller picks up; the returned
 	// map is central's queued-command body. An error carries central's detail
-	// (409 already queued/running, 422 nothing configured, or unreachable).
+	// (409 already queued/running, 422 nothing configured), or wraps a
+	// *url.Error when there was no HTTP answer.
 	InventoryNow func(ctx context.Context) (map[string]any, error)
 	// SetSchedule persists the local schedule overrides.
 	SetSchedule func(ctx context.Context, edit ScheduleEdit) error

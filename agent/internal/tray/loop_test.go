@@ -308,6 +308,8 @@ func TestLoopSaysWhyItFailed(t *testing.T) {
 		{"pause", refusal("administrators_only"), "Scanning not paused (administrators only)"},
 		{"resume", refusal("local_control_denied"), "Scanning not resumed (managed by server)"},
 		{"inventory", refusal("central_refused"), "Inventory not started (the server did not accept it)"},
+		{"inventory", refusal("server_unreachable"), "Inventory not started (the server could not be reached)"},
+		{"scan", refusal("no_folders"), "Scan not started (no folders are set up)"},
 		{"inventory", refusal("central_suspended"), "Inventory not started (suspended by the server)"},
 		{"settings", refusal("web_ui_disabled"), "Page not opened (local page is turned off)"},
 		{"logs", refusal("policy_stale"), "Page not opened (no contact with the server for too long)"},

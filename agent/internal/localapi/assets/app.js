@@ -903,7 +903,8 @@
     ctlDisable(ctlEl("ctl-scan-now"), noScanPerm ||
       (s.central_suspended ? "suspended by central" : "") ||
       (s.local_paused ? "paused locally — resume first" : "") ||
-      (s.scan_running ? "a scan is already running" : ""));
+      (s.scan_running ? "a scan is already running" : "") ||
+      (s.no_folders ? "no folders are set up" : ""));
     if (s.central_suspended && perms.scan) {
       scanWhy = scanWhy || "This agent is suspended by central. A local resume cannot lift " +
         "that — resume it from the central console.";

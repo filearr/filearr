@@ -44,10 +44,10 @@ func (rs *recordingSeams) seams() *ControlSeams {
 		},
 		ScanNow: func(context.Context) error { rs.scanNow++; return nil },
 		InventoryNow: func(context.Context) (map[string]any, error) {
-			rs.inventoryNow++
 			if rs.inventoryErr != nil {
 				return nil, rs.inventoryErr
 			}
+			rs.inventoryNow++
 			return map[string]any{"id": "cmd-1"}, nil
 		},
 		SetSchedule: func(_ context.Context, e ScheduleEdit) error { rs.schedule = append(rs.schedule, e); return nil },

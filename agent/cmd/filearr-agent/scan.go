@@ -71,6 +71,10 @@ const scanLockName = "scan.lock"
 
 const scanLockRetry = 15 * time.Second
 
+// scanLockGrace is how long a starting scan waits for the lock. The service holds
+// it for a moment to end leftover scans (endLeftoverScans).
+const scanLockGrace = 2 * time.Second
+
 var errScanRunning = errors.New("another scan is already running on this machine")
 
 // indexDBName is the local SQLite catalog under the data dir.
@@ -214,14 +218,12 @@ func runScan(args []string) error {
 		// One scanner at a time, across processes: a scan left over from before a
 		// restart, or started by hand, would compare the same folders against its
 		// own older picture of the index and contradict this one.
-		lock, err := filelock.TryAcquire(filepath.Join(cfg.DataDir, scanLockName))
-		if errors.Is(err, filelock.ErrLocked) {
-			return errScanRunning
-		}
+		lock, err := acquireScanLock(cfg.DataDir)
 		if err != nil {
 			return err
 		}
 		defer lock.Release()
+		markLeftoversStopped(cfg.DataDir, newLogger())
 		for _, root := range sc.Roots {
 			activeScanRoot.Store(root)
 			started := time.Now().UTC()
@@ -280,6 +282,20 @@ func runScan(args []string) error {
 
 	fmt.Printf("watching %d root(s) (settle %s); Ctrl-C to stop\n", len(sc.Roots), *settle)
 	return watchRoots(ctx, sc.Roots, *settle, func() { rescanWhenFree(ctx, scanAll, scanLockRetry) })
+}
+
+// acquireScanLock takes the lock of the running scan. The error is errScanRunning
+// when another scan keeps it.
+func acquireScanLock(dataDir string) (*filelock.Lock, error) {
+	for deadline := time.Now().Add(scanLockGrace); ; time.Sleep(50 * time.Millisecond) {
+		lock, err := filelock.TryAcquire(filepath.Join(dataDir, scanLockName))
+		if !errors.Is(err, filelock.ErrLocked) {
+			return lock, err
+		}
+		if time.Now().After(deadline) {
+			return nil, errScanRunning
+		}
+	}
 }
 
 // rescanWhenFree runs a rescan after a change. A busy lock is waited out, not
@@ -437,7 +453,7 @@ func writeScanConfig(path string, sc scanConfig) error {
 	if err := os.WriteFile(tmp, buf, 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return atomicfile.Replace(tmp, path)
 }
 
 // --- local scan-root controls (2026-08-10) -----------------------------------
@@ -552,6 +568,8 @@ func reportScan(root string, res scan.Result) {
 // tiny JSON file in the data dir. Best-effort by construction: a write
 // failure never affects the scan itself.
 
+const scanStatusFile = "scan-status.json"
+
 type scanStatus struct {
 	Root      string `json:"root"`
 	Running   bool   `json:"running"`
@@ -575,13 +593,20 @@ func currentRoot() string {
 }
 
 func writeScanStatus(dataDir string, st scanStatus) {
-	b, err := json.Marshal(st)
+	writeStateFile(dataDir, scanStatusFile, st)
+}
+
+// writeStateFile replaces one of the scan's JSON files. Only the holder of the
+// scan lock may write them.
+func writeStateFile(dataDir, name string, v any) {
+	b, err := json.Marshal(v)
 	if err != nil {
 		return
 	}
-	tmp := filepath.Join(dataDir, "scan-status.json.tmp")
+	path := filepath.Join(dataDir, name)
+	tmp := path + ".tmp"
 	if os.WriteFile(tmp, b, 0o644) == nil {
-		_ = atomicfile.Replace(tmp, filepath.Join(dataDir, "scan-status.json"))
+		_ = atomicfile.Replace(tmp, path)
 	}
 }
 
@@ -603,22 +628,18 @@ type rootScanStat struct {
 const scanRootsFile = "scan-roots.json"
 
 // updateScanRoots read-modify-writes one root's entry in scan-roots.json
-// (atomic tmp+rename; only the scan process writes it, the daemon only reads).
+// (atomic tmp+rename). A scan that starts keeps the end of the one before it, so
+// that this is still known if the new one is killed.
 func updateScanRoots(dataDir, root string, st rootScanStat) {
-	path := filepath.Join(dataDir, scanRootsFile)
 	m := map[string]rootScanStat{}
-	if b, err := os.ReadFile(path); err == nil {
+	if b, err := os.ReadFile(filepath.Join(dataDir, scanRootsFile)); err == nil {
 		_ = json.Unmarshal(b, &m)
 	}
+	if st.Status == "running" {
+		st.FinishedAt = m[root].FinishedAt
+	}
 	m[root] = st
-	b, err := json.Marshal(m)
-	if err != nil {
-		return
-	}
-	tmp := path + ".tmp"
-	if os.WriteFile(tmp, b, 0o644) == nil {
-		_ = atomicfile.Replace(tmp, path)
-	}
+	writeStateFile(dataDir, scanRootsFile, m)
 }
 
 // progressLogEvery bounds how often the "scan progress" INFO line is emitted.

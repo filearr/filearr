@@ -19,7 +19,8 @@ import (
 )
 
 // scanSilence is how long a scan may go without a sign of life before the
-// status stops calling it running. A killed scan leaves "running" in its files.
+// status stops calling it running. A killed scan leaves "running" in its files
+// until endLeftoverScans runs.
 const scanSilence = 10 * time.Minute
 
 // trayActions are the actions the tray's menu offers.
@@ -68,7 +69,8 @@ func trayStatus(dataDir string, ops *opState, pv localapi.PolicyView, who locala
 		st.Maintenance = ops.CentralMaintenance()
 	}
 	scan := readScanReport(dataDir, now)
-	state := actionState(scan, ops)
+	// Looking for the folders could take longer than the icon waits.
+	state := actionState(scan, ops, noFolders(dataDir, false))
 	st.Suspended, st.Paused, st.ScanRunning = state.CentralSuspended, state.LocalPaused, state.ScanRunning
 	st.ScanRoot, st.ScanSeen = scan.root, scan.seen
 	st.LastScanEnd, st.LastScanResult = lastScan(scan.roots)
@@ -118,7 +120,7 @@ func reportedScan(dataDir string, roots map[string]rootScanStat, now time.Time) 
 		return true
 	}
 	var progress scanStatus
-	readStateFile(dataDir, "scan-status.json", &progress)
+	readStateFile(dataDir, scanStatusFile, &progress)
 	if progress.Running && alive(progress.UpdatedAt) {
 		running, root, seen = true, progress.Root, progress.Seen
 	}
@@ -131,7 +133,8 @@ func reportedScan(dataDir string, roots map[string]rootScanStat, now time.Time) 
 }
 
 // lastScan is the end and the result of the scan that ended last, of any root.
-// When several ended in the same second, the worst result counts.
+// When several ended in the same second, the worst result counts. The result is
+// "" when that folder is being scanned again, which keeps only the time.
 func lastScan(roots map[string]rootScanStat) (end time.Time, result string) {
 	badness := map[string]int{"finished": 1, "stopped": 2, "failed": 3}
 	for _, r := range roots {
@@ -142,6 +145,9 @@ func lastScan(roots map[string]rootScanStat) (end time.Time, result string) {
 		if t.After(end) || t.Equal(end) && badness[r.Status] > badness[result] {
 			end, result = t, r.Status
 		}
+	}
+	if result == "running" {
+		result = ""
 	}
 	return end, result
 }

@@ -6,9 +6,11 @@ package localapi
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 )
 
 // Action is something a person at the PC can ask the agent for.
@@ -116,6 +118,9 @@ func Decide(pv PolicyView, who Caller, a Action, st ControlsState) *Refusal {
 	if a == ActionScan && st.ScanRunning {
 		return &Refusal{Status: http.StatusConflict, Code: "scan_running", Message: "a scan is already running"}
 	}
+	if a == ActionScan && st.NoFolders {
+		return &Refusal{Status: http.StatusConflict, Code: "no_folders", Message: "no folders are set up to scan"}
+	}
 	return nil
 }
 
@@ -214,9 +219,17 @@ func (c *ControlSeams) inventory(ctx context.Context) (map[string]any, *Refusal)
 	queued, err := c.InventoryNow(ctx)
 	if err != nil {
 		c.logger().Warn("local controls: inventory request refused or failed", "from", Origin(ctx), "err", err)
-		// Central's own refusals (already queued, nothing configured) and an
-		// unreachable central all surface verbatim: the operator standing at
-		// this machine needs the reason, not a generic failure.
+		// The reason surfaces verbatim: the operator standing at this machine
+		// needs it, not a generic failure. net/http returns a *url.Error when
+		// no HTTP answer came; its own text would add the server's address.
+		var noAnswer *url.Error
+		if errors.As(err, &noAnswer) {
+			return nil, &Refusal{
+				Status: http.StatusBadGateway, Code: "server_unreachable",
+				Message: "the server could not be reached: " + noAnswer.Err.Error(),
+			}
+		}
+		// Central's own refusals: already queued, nothing configured.
 		return nil, &Refusal{
 			Status: http.StatusBadGateway, Code: "central_refused",
 			Message: "central did not queue the inventory run: " + err.Error(),

@@ -243,7 +243,9 @@ var reasons = map[string]string{
 	"central_suspended":    "suspended by the server",
 	"scan_paused":          "paused",
 	"scan_running":         "scan is running",
+	"no_folders":           "no folders are set up",
 	"central_refused":      "the server did not accept it",
+	"server_unreachable":   "the server could not be reached",
 }
 
 func items(st *Status) []Item {

@@ -416,6 +416,25 @@ func TestHiddenFileIsWrittenLater(t *testing.T) {
 	})
 }
 
+// Windows refuses to replace a file that someone has open.
+func TestWriteJSONWaitsForAReader(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tray-hidden.json")
+	if err := os.WriteFile(path, []byte("[]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(50*time.Millisecond, func() { reader.Close() })
+	if err := writeJSON(path, []int{1}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "[1]" {
+		t.Errorf("%q, %v", got, err)
+	}
+}
+
 func TestCrashIsRestartedThreeTimes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBench(t, anna, bert)

@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func TestReplaceTriesAgainWhileBusy(t *testing.T) {
+func TestTriesAgainWhileBusy(t *testing.T) {
 	inUse, other := errors.New("in use"), errors.New("disk full")
 	busy := func(err error) bool { return errors.Is(err, inUse) }
 	for _, tc := range []struct {
@@ -19,12 +19,12 @@ func TestReplaceTriesAgainWhileBusy(t *testing.T) {
 	}{
 		{"free", []error{nil}, nil, 1},
 		{"free after a moment", []error{inUse, inUse, nil}, nil, 3},
-		{"never free", []error{inUse}, inUse, maxTries},
+		{"never free", []error{inUse}, inUse, replaceTries},
 		{"another error", []error{inUse, other}, other, 2},
 	} {
 		tries := 0
 		var slept time.Duration
-		err := replace(func() error {
+		err := retry(replaceTries, func() error {
 			tries++
 			return tc.answers[min(tries, len(tc.answers))-1]
 		}, busy, func(d time.Duration) { slept += d })
@@ -59,5 +59,27 @@ func TestReplace(t *testing.T) {
 	}
 	if err := Replace(from, to); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("nothing to move: %v", err)
+	}
+}
+
+func TestReadFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	started := time.Now()
+	if _, err := ReadFile(path); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("no file: %v", err)
+	}
+	if waited := time.Since(started); waited >= pause {
+		t.Errorf("waited %s for a file that does not exist", waited)
+	}
+	// A folder cannot be read as a file, whoever the test runs as.
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	started = time.Now()
+	if _, err := ReadFile(path); err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a folder: %v", err)
+	}
+	if waited := time.Since(started); waited < (readTries-1)*pause || waited > time.Second {
+		t.Errorf("gave up after %s", waited)
 	}
 }

@@ -79,6 +79,8 @@ func triggerScanNow(
 		defer scanInFlight.Store(false)
 		t0 := time.Now()
 		err := run(daemonCtx, cfg)
+		// Before the guard opens, so that the next scan does not meet the lock.
+		endLeftoverScans(cfg.DataDir, log)
 		if err != nil && daemonCtx.Err() == nil {
 			log.Error("scan scheduler: scan failed", "reason", reason,
 				"duration", time.Since(t0).Round(time.Second).String(), "err", err)
@@ -294,6 +296,8 @@ func runScanScheduler(
 			t0 := time.Now()
 			err := run(ctx, cfg)
 			endNs := time.Now().UnixNano()
+			// Before the guard opens, so that the next scan does not meet the lock.
+			endLeftoverScans(cfg.DataDir, log)
 			lastEndNs.Store(endNs)
 			ended := time.Unix(0, endNs)
 			schedBase.Store(&ended)

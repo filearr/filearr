@@ -703,7 +703,7 @@ Three rules cover the whole model.
 
 The split is about which validator runs, not about what the setting means. The
 console's group dialog presents both by topic — *General*, *Scanning*,
-*Inventory*, *Extraction & privacy*, *Local surface*, *Advanced* — so you rarely
+*Inventory*, *Extraction & privacy*, *Local access*, *Advanced* — so you rarely
 have to know which half a field lands in. It matters in exactly two places:
 
 - a typo in `settings` is a 422, while a typo in `policy` is stored and shipped.
@@ -1884,6 +1884,11 @@ The icon has four shapes: normal, scanning, paused, and attention. Attention mea
 that the agent failed to reach the server three times in a row, or that the service
 does not answer.
 
+If an action does not work, the menu says why for a moment, in place of the line about
+the scan. For example, *Inventory not started (the server could not be reached)* means
+that the server gave no answer, and *(the server did not accept it)* that it refused,
+perhaps because an inventory is waiting already.
+
 An entry that cannot be used is grey, with the reason in brackets:
 
 | Reason | What it means |
@@ -1895,6 +1900,7 @@ An entry that cannot be used is grey, with the reason in brackets:
 | suspended by the server | You suspended this agent on the server. Resume it there. |
 | paused | Scanning is paused. Choose **Resume scanning** first. |
 | scan is running | A scan is running already, perhaps one started on the command line. |
+| no folders are set up | This agent has no folders to scan. Add one on the agent's [own page](#local-scan-controls), or choose folders on the server. |
 | service is not answering | The Filearr service does not run or is just starting. |
 
 #### Who may do what {#tray-permissions}
@@ -1925,10 +1931,10 @@ minute after the agent has received the change, and comes back the same way.
 #### Signing in through the icon {#tray-sign-in}
 
 The link that **Open settings** and **View logs** open works once and for one minute.
-After that the browser stays signed in for 8 hours. You are signed out earlier when
-the agent restarts, when its page is turned off, or, if you were only let in by
-`local_control_all_users`, when that policy is turned off. Then open the page from the
-icon again.
+After that the browser stays signed in until you close it, for 8 hours at most. You are
+signed out earlier when the agent restarts, when its page is turned off, or, if you were
+only let in by `local_control_all_users`, when that policy is turned off. Then open the
+page from the icon again.
 
 If you remove someone from the administrators of the PC, a page they have open can
 still be used for the rest of those 8 hours. Restart the agent's service to end it at

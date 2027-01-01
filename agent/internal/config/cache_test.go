@@ -78,3 +78,19 @@ func TestCacheEmptyPolicyNormalized(t *testing.T) {
 		t.Errorf("empty policy body must normalize to {}, got %s", got.Policy)
 	}
 }
+
+// On Windows a file that is being replaced or checked for viruses cannot be read
+// for a moment. That must not count as "no policy".
+func TestCacheLoadOutlastsAMomentaryFailure(t *testing.T) {
+	cache := NewETagCache(t.TempDir())
+	if err := cache.Save(PolicyDoc{Scope: "library", Version: 11}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(cache.Path(), 0); err != nil { // no obstacle for root or on Windows
+		t.Fatal(err)
+	}
+	time.AfterFunc(60*time.Millisecond, func() { _ = os.Chmod(cache.Path(), 0o600) })
+	if doc, ok, err := cache.Load(); err != nil || !ok || doc.Version != 11 {
+		t.Errorf("version %d, %v, %v", doc.Version, ok, err)
+	}
+}

@@ -19,7 +19,9 @@ import (
 	"time"
 
 	agentcfg "github.com/filearr/filearr/agent/internal/config"
+	"github.com/filearr/filearr/agent/internal/inventory"
 	"github.com/filearr/filearr/agent/internal/localapi"
+	"github.com/filearr/filearr/agent/internal/pathspec"
 )
 
 // webControlSeams builds the localapi control seams for the running daemon.
@@ -124,8 +126,8 @@ func stampRootsEdited(dataDir string) error {
 
 // actionState is the part of the state that decides whether an action may happen.
 // Page and tray icon both ask here, so that they agree.
-func actionState(scan scanReport, ops *opState) localapi.ControlsState {
-	st := localapi.ControlsState{ScanRunning: scan.running}
+func actionState(scan scanReport, ops *opState, noFolders bool) localapi.ControlsState {
+	st := localapi.ControlsState{ScanRunning: scan.running, NoFolders: noFolders}
 	if ops != nil {
 		st.LocalPaused = ops.LocalScanPaused()
 		st.CentralSuspended = ops.Suspended()
@@ -133,12 +135,33 @@ func actionState(scan scanReport, ops *opState) localapi.ControlsState {
 	return st
 }
 
+// noFolders reports whether a scan would end because no folder is set up. It
+// finds them like the scan does: in scan.json, where folders given by flag are
+// kept too, or in the server's selections, which the scan copies there when it
+// starts. Whether a pattern among those matches a folder is known only with look,
+// which may have to wait for a network drive. When in doubt the answer is false:
+// the scan then says itself what is wrong.
+func noFolders(dataDir string, look bool) bool {
+	sc, err := readScanConfig(dataDir)
+	if err != nil || len(sc.Roots) > 0 {
+		return false
+	}
+	doc, ok, err := agentcfg.NewETagCache(dataDir).Load()
+	if err != nil {
+		return false
+	}
+	if !ok || !hasGroupScanSelections(doc) {
+		return true
+	}
+	return look && len(inventory.ExpandScanSelections(pathspec.OSHost(), doc.Policy).Roots) == 0
+}
+
 // controlsState assembles the live snapshot: the pause flags, the resolved
 // schedule with the surface each value came from, the local overrides as
 // stored, and the configured roots.
 func controlsState(dataDir string, ops *opState) localapi.ControlsState {
 	roots := scanRoots(dataDir)
-	st := actionState(readScanReport(dataDir, time.Now()), ops)
+	st := actionState(readScanReport(dataDir, time.Now()), ops, noFolders(dataDir, true))
 	st.Roots = roots
 	// Per-root share locations, resolved by the same resolver a scan uses, so
 	// the page cannot show a location the scan would not attach.

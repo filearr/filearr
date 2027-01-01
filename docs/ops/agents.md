@@ -1106,7 +1106,7 @@ category gates) overlay `scan.json` per §9 exactly as on a host install.
   binds loopback-only by default — unreachable through a Docker port
   mapping — so the template sets `FILEARR_AGENT_WEBUI_ALLOW_REMOTE=true` and
   maps 8686. Serving is still centrally gated: enable **Local web UI** under
-  *Local surface* in a config group the container's agent belongs to (§9 — the
+  *Local access* in a config group the container's agent belongs to (§9 — the
   **Global** group for the whole fleet, a higher-priority group for just these
   hosts; the key layers per key like everything else). Management stays
   in the central console; the local UI is READ-ONLY. Five tabs (2026-07-27):

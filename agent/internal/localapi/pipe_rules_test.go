@@ -71,7 +71,7 @@ func TestPageAndPipeObeyTheRules(t *testing.T) {
 			}
 
 			b := &rowBackend{row: row}
-			controls, count := localapi.RecordedControls(row.State)
+			controls, count := localapi.RecordedControls(row)
 			b.controls = controls
 			path, body, onPipe := pipeRequest(row.Action)
 			if row.Action == localapi.ActionPage {

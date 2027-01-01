@@ -51,7 +51,7 @@ func newTrayBackend(
 	// The page's own state includes the shared folders of this PC, and Windows
 	// may take longer to list those than the icon waits for an answer.
 	quick.State = func(context.Context) (localapi.ControlsState, error) {
-		return actionState(readScanReport(dataDir, time.Now()), ops), nil
+		return actionState(readScanReport(dataDir, time.Now()), ops, noFolders(dataDir, true)), nil
 	}
 	return &trayBackend{ctx: ctx, dataDir: dataDir, ops: ops, seams: &quick, web: web, policy: policy, log: log}
 }

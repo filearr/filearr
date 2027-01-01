@@ -12,9 +12,9 @@ import (
 // They are outside because they use package tray, which imports this one.
 // The rows themselves are PermissionRows in decide_test.go.
 
-// RecordedControls returns controls in state st that only count what they ran.
-func RecordedControls(st ControlsState) (c *ControlSeams, ran func() int) {
-	rs := &recordingSeams{state: st}
+// RecordedControls returns controls for the row that only count what they ran.
+func RecordedControls(row PermissionRow) (c *ControlSeams, ran func() int) {
+	rs := &recordingSeams{state: row.State, inventoryErr: row.ServerErr}
 	return rs.seams(), func() int { return seamCalls(rs) + len(rs.schedule) + len(rs.removeRoot) }
 }
 
@@ -31,7 +31,7 @@ func AskPage(t *testing.T, row PermissionRow) (status int, code string, ran int,
 	case ActionRoots:
 		path, body = pathControlRoots, `{"action":"remove","path":"/media"}`
 	}
-	controls, count := RecordedControls(row.State)
+	controls, count := RecordedControls(row)
 	ws := controlWebUI(t, func() PolicyView { return row.Policy }, controls)
 	auth, err := newWebAuth()
 	if err != nil {

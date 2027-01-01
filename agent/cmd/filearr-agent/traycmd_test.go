@@ -26,7 +26,8 @@ var (
 	trayAdmin   = localapi.Caller{Admin: true}
 )
 
-// trayDir gives an empty data dir and a process in its starting state.
+// trayDir gives a data dir with one folder to scan and a process in its starting
+// state.
 func trayDir(t *testing.T) string {
 	t.Helper()
 	for _, k := range []string{envScanCron, envScanEvery, envScanOnBoot} {
@@ -41,7 +42,9 @@ func trayDir(t *testing.T) string {
 	old := syncStatus
 	syncStatus = &syncTracker{channels: map[string]*syncChannel{}, now: time.Now}
 	t.Cleanup(func() { syncStatus = old })
-	return t.TempDir()
+	dir := t.TempDir()
+	writeFolders(t, dir, dir)
+	return dir
 }
 
 func ago(d time.Duration) string { return trayNow.Add(-d).UTC().Format(time.RFC3339) }
@@ -52,8 +55,11 @@ func adminStatus(dir string) tray.Status {
 
 func TestStatusOfAFreshAgent(t *testing.T) {
 	dir := trayDir(t)
+	if err := os.Remove(filepath.Join(dir, scanConfigName)); err != nil {
+		t.Fatal(err)
+	}
 	host, _ := os.Hostname()
-	want := tray.Status{Host: host, Channels: map[string]tray.Channel{}, Refused: map[string]string{}}
+	want := tray.Status{Host: host, Channels: map[string]tray.Channel{}, Refused: map[string]string{"scan": "no_folders"}}
 	if got := adminStatus(dir); !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}

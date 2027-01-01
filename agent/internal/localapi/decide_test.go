@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -22,6 +24,9 @@ type PermissionRow struct {
 	State  ControlsState
 	Action Action
 	Code   string
+	// ServerErr is what asking the server gives. Decide allows such a row, and
+	// its Code comes from Do.
+	ServerErr error
 }
 
 // PermissionRows is the table every way in must obey. It is exported so the
@@ -56,6 +61,7 @@ func permissionRows() []PermissionRow {
 	suspended := ControlsState{CentralSuspended: true}
 	paused := ControlsState{LocalPaused: true}
 	running := ControlsState{ScanRunning: true}
+	noFolders := ControlsState{NoFolders: true}
 
 	var rows []PermissionRow
 	add := func(name string, who Caller, pv PolicyView, st ControlsState, code string, actions ...Action) {
@@ -85,10 +91,30 @@ func permissionRows() []PermissionRow {
 	add("administrator, paused", admin, allOn, paused, "", ActionResume, ActionInventory)
 	add("administrator, running", admin, allOn, running, "scan_running", ActionScan)
 	add("administrator, running", admin, allOn, running, "", ActionPause, ActionInventory)
+	add("administrator, no folders", admin, allOn, noFolders, "no_folders", ActionScan)
+	add("administrator, no folders", admin, allOn, noFolders, "", ActionPause, ActionInventory, ActionRoots)
 	// The order: caller, then policy, then state.
 	add("other, scan control off and suspended", other, noScan, suspended, "administrators_only", ActionScan)
 	add("administrator, scan control off and suspended", admin, noScan, suspended, "local_control_denied", ActionScan)
+	// What the server says counts last.
+	for _, server := range []struct {
+		name string
+		err  error
+		code string
+	}{
+		{"server refuses", errors.New("central returned 409: already queued"), "central_refused"},
+		{"server gives no answer", noAnswer, "server_unreachable"},
+	} {
+		rows = append(rows, PermissionRow{
+			Name: server.name, Caller: admin, Policy: allOn, Action: ActionInventory, Code: server.code, ServerErr: server.err,
+		})
+	}
 	return rows
+}
+
+// noAnswer is what net/http returns when no HTTP answer came.
+var noAnswer = &url.Error{
+	Op: "Post", URL: "https://server.example/api", Err: errors.New("dial tcp: connection refused"),
 }
 
 var refusalStatus = map[string]int{
@@ -99,6 +125,9 @@ var refusalStatus = map[string]int{
 	"central_suspended":    http.StatusConflict,
 	"scan_paused":          http.StatusConflict,
 	"scan_running":         http.StatusConflict,
+	"no_folders":           http.StatusConflict,
+	"central_refused":      http.StatusBadGateway,
+	"server_unreachable":   http.StatusBadGateway,
 }
 
 func checkRefusal(t *testing.T, ref *Refusal, code string) {
@@ -121,7 +150,11 @@ func checkRefusal(t *testing.T, ref *Refusal, code string) {
 func TestDecide(t *testing.T) {
 	for _, row := range PermissionRows {
 		t.Run(row.Name, func(t *testing.T) {
-			checkRefusal(t, Decide(row.Policy, row.Caller, row.Action, row.State), row.Code)
+			want := row.Code
+			if row.ServerErr != nil {
+				want = ""
+			}
+			checkRefusal(t, Decide(row.Policy, row.Caller, row.Action, row.State), want)
 		})
 	}
 }
@@ -194,11 +227,11 @@ func TestPageAndDoAgree(t *testing.T) {
 		}
 		compared++
 		t.Run(row.Name, func(t *testing.T) {
-			viaDo := &recordingSeams{state: row.State}
+			viaDo := &recordingSeams{state: row.State, inventoryErr: row.ServerErr}
 			reply, ref := viaDo.seams().Do(context.Background(), row.Policy, row.Caller, row.Action)
 			checkRefusal(t, ref, row.Code)
 
-			viaPage := &recordingSeams{state: row.State}
+			viaPage := &recordingSeams{state: row.State, inventoryErr: row.ServerErr}
 			ws := controlWebUI(t, func() PolicyView { return row.Policy }, viaPage.seams())
 			auth, _ := newWebAuth()
 			h := ws.buildHandler(auth)
@@ -328,6 +361,16 @@ func TestDoFailures(t *testing.T) {
 				t.Errorf("the cause is missing from the log: %s", log.String())
 			}
 		})
+	}
+}
+
+// The person reads what went wrong, without the address of the server.
+func TestInventoryWithoutAnAnswer(t *testing.T) {
+	rs := &recordingSeams{inventoryErr: fmt.Errorf("asking: %w", noAnswer)}
+	_, ref := rs.seams().Do(context.Background(), allControlsPolicy(), Caller{Admin: true}, ActionInventory)
+	checkRefusal(t, ref, "server_unreachable")
+	if want := "the server could not be reached: dial tcp: connection refused"; ref != nil && ref.Message != want {
+		t.Errorf("message %q, want %q", ref.Message, want)
 	}
 }
 

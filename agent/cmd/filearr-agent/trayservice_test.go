@@ -119,6 +119,32 @@ func runPage(t *testing.T, web *localapi.WebUIServer) (stop func()) {
 	return stop
 }
 
+// askPage signs in on a page with the bench's controls and asks for a scan.
+func askPage(t *testing.T, b *trayBench) (status int, body string) {
+	t.Helper()
+	web := testPage(t, trayAllowed, b.seams)
+	runPage(t, web)
+	link, err := web.SignInLink("controls", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar, Timeout: 30 * time.Second}
+	resp, err := client.Get(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	u, _ := url.Parse(link)
+	resp, err = client.Post("http://"+u.Host+"/api/control/scan-now", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(raw)
+}
+
 func TestTrayWorksWithPageOff(t *testing.T) {
 	stopped := testPage(t, trayAllowed, nil)
 	runPage(t, stopped)()
@@ -300,28 +326,9 @@ func TestManualScanBlocksPageAndPipe(t *testing.T) {
 	writeScanStatus(b.dir, scanStatus{
 		Root: `D:\media`, Running: true, Seen: 500, UpdatedAt: time.Now().UTC().Format(time.RFC3339),
 	})
-	web := testPage(t, trayAllowed, b.seams)
-	runPage(t, web)
-	link, err := web.SignInLink("controls", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	jar, _ := cookiejar.New(nil)
-	client := &http.Client{Jar: jar, Timeout: 30 * time.Second}
-	resp, err := client.Get(link)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	u, _ := url.Parse(link)
-	resp, err = client.Post("http://"+u.Host+"/api/control/scan-now", "application/json", strings.NewReader("{}"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusConflict || !strings.Contains(string(body), "scan_running") {
-		t.Errorf("page: %d %s", resp.StatusCode, body)
+	status, body := askPage(t, b)
+	if status != http.StatusConflict || !strings.Contains(body, "scan_running") {
+		t.Errorf("page: %d %s", status, body)
 	}
 	if code, reply := askPipe(b.backend, true, "POST", "/scan", ""); code != http.StatusConflict || reply["code"] != "scan_running" {
 		t.Errorf("pipe: %d %v", code, reply)

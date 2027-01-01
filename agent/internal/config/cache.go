@@ -35,7 +35,7 @@ func (c *ETagCache) Path() string { return c.path }
 // Load reads the cached policy document. ok is false (with a nil error) when no
 // cache file exists yet — the normal first-run state.
 func (c *ETagCache) Load() (doc PolicyDoc, ok bool, err error) {
-	buf, err := os.ReadFile(c.path)
+	buf, err := atomicfile.ReadFile(c.path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return PolicyDoc{}, false, nil
